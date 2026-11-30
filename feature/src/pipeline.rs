@@ -331,6 +331,7 @@ impl WaterSimPass {
     /// The pass with the host's water settings ([`crate::WaterSettings`]).
     pub fn with_settings(mut self, settings: &crate::WaterSettings) -> Self {
         self.reflection_scale = settings.reflection_scale.clamp(0.25, 1.0);
+        self.set_spray_settings(settings.spray);
         self
     }
 

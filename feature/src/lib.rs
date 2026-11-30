@@ -63,7 +63,7 @@ const FOAM_MIP_LEVELS: u32 = 10;
 const MAX_DROPS_BUFFERED: usize = 16;
 const MAX_WATER_SPRAY_IMPACTS: usize = 16;
 const MAX_WATER_SPRAY_IMPACT_AGE: f32 = 1.6;
-const MAX_WATER_SPRAY_EMITTERS: u32 = 150_000;
+pub(crate) const MAX_WATER_SPRAY_EMITTERS: u32 = 150_000;
 const WATER_SPRAY_EMITTER_STRIDE: u64 = 16;
 pub(crate) const CASCADE_COUNT: usize = 3;
 pub const MAX_SIM_VOLUMES: u32 = 8;
@@ -395,7 +395,7 @@ pub struct WaterSimPass {
 /// Controls the water spray port. Breaker spray is active only when an
 /// authored [`WaterShoreMap`] is installed. The default grid evaluates 128²
 /// candidate emitters; each is culled in the vertex shader before rasterization.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaterSpraySettings {
     pub enabled: bool,
     /// Scales alpha for both breaker spray and impact droplets.
