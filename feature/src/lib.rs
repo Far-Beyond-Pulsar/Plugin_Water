@@ -54,10 +54,6 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 ";
 
 const SIM_SIZE: u32 = 256;
-const CAUSTICS_SIZE: u32 = 512;
-const CAUSTICS_DEEP_SIZE: u32 = 256;
-const CAUSTICS_NEAR_MIPS: u32 = 10;
-const CAUSTICS_DEEP_MIPS: u32 = 9;
 const FOAM_TEXTURE_SIZE: u32 = 512;
 const FOAM_MIP_LEVELS: u32 = 10;
 const MAX_DROPS_BUFFERED: usize = 16;
@@ -374,6 +370,8 @@ pub struct WaterSimPass {
     pub(crate) spray_emitters_dirty: bool,
     pub(crate) spray_live_emitter_count: u32,
     pub(crate) spray_settings: WaterSpraySettings,
+    /// The near caustic tile's side in texels (the deep one's is half).
+    pub(crate) caustics_size: u32,
     pub(crate) spray_impacts: std::collections::VecDeque<WaterSprayImpact>,
     pub(crate) spray_live_impact_count: u32,
 
@@ -1285,12 +1283,12 @@ impl RenderPass for WaterSimPass {
                     pass.set_viewport(
                         0.0,
                         0.0,
-                        CAUSTICS_SIZE as f32,
-                        CAUSTICS_SIZE as f32,
+                        self.caustics_size as f32,
+                        self.caustics_size as f32,
                         0.0,
                         1.0,
                     );
-                    pass.set_scissor_rect(0, 0, CAUSTICS_SIZE, CAUSTICS_SIZE);
+                    pass.set_scissor_rect(0, 0, self.caustics_size, self.caustics_size);
                     pass.set_bind_group(0, self.caustics_bgs[0].as_ref().unwrap(), &[]);
                     pass.set_vertex_buffer(0, self.caustics_vbufs[0].slice(..));
                     pass.set_index_buffer(
@@ -1323,12 +1321,12 @@ impl RenderPass for WaterSimPass {
                     pass.set_viewport(
                         0.0,
                         0.0,
-                        CAUSTICS_DEEP_SIZE as f32,
-                        CAUSTICS_DEEP_SIZE as f32,
+                        (self.caustics_size / 2) as f32,
+                        (self.caustics_size / 2) as f32,
                         0.0,
                         1.0,
                     );
-                    pass.set_scissor_rect(0, 0, CAUSTICS_DEEP_SIZE, CAUSTICS_DEEP_SIZE);
+                    pass.set_scissor_rect(0, 0, self.caustics_size / 2, self.caustics_size / 2);
                     for slice in 1..3 {
                         pass.set_bind_group(0, self.caustics_bgs[slice].as_ref().unwrap(), &[]);
                         pass.set_vertex_buffer(0, self.caustics_vbufs[slice].slice(..));

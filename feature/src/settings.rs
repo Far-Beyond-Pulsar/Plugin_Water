@@ -4,9 +4,9 @@
 //! `features`).
 
 use helio_feature_api::BuildEnv;
-use helio_settings::{choice, number, pick, toggle, Choice, Group, Resolved};
+use helio_settings::{Choice, Group, Resolved, choice, number, pick, toggle};
 
-use crate::{WaterSpraySettings, MAX_WATER_SPRAY_EMITTERS};
+use crate::{MAX_WATER_SPRAY_EMITTERS, WaterSpraySettings};
 
 const SPRAY_DENSITIES: &[Choice] = &[
     choice("low", "Low"),
@@ -29,6 +29,42 @@ pub static WATER: Group = Group {
             0.5,
             "The planar reflection's resolution, a fraction of the frame's internal resolution: \
              its capture renders the scene again at that size while water is in view",
+        ),
+        pick(
+            "caustics",
+            "Caustics Resolution",
+            "Water",
+            &[
+                choice("256", "Low (256)"),
+                choice("512", "High (512)"),
+                choice("1024", "Ultra (1024)"),
+            ],
+            "512",
+            "Texels on a side of the caustic tile over 12 m near the surface (the deeper tile has \
+             half): higher keeps finer light patterns and costs more to splat",
+        ),
+        pick(
+            "underwater_shafts",
+            "Underwater Light Shafts",
+            "Water",
+            &[
+                choice("off", "Off"),
+                choice("low", "Low"),
+                choice("medium", "Medium"),
+                choice("high", "High"),
+            ],
+            "medium",
+            "Samples along each shaft of sunlight seen under water: Off, 12, 24 or 48. More are \
+             less noisy and cost more",
+        ),
+        number(
+            "shaft_distance",
+            "Light Shaft Distance (m)",
+            "Water",
+            (5.0, 100.0, 5.0),
+            40.0,
+            "Metres from the eye the underwater shafts are traced; the same samples cover a \
+             longer distance more coarsely",
         ),
         toggle(
             "spray",
@@ -81,6 +117,12 @@ pub struct WaterSettings {
     pub reflection_scale: f32,
     /// Shoreline breaker spray and splash droplets.
     pub spray: WaterSpraySettings,
+    /// The near caustic tile's side in texels (a power of two).
+    pub caustics_resolution: u32,
+    /// Samples along each underwater shaft (0: no shafts).
+    pub shaft_steps: u32,
+    /// Metres the shafts are traced.
+    pub shaft_distance: f32,
 }
 
 impl Default for WaterSettings {
@@ -88,6 +130,9 @@ impl Default for WaterSettings {
         Self {
             reflection_scale: 0.5,
             spray: WaterSpraySettings::default(),
+            caustics_resolution: 512,
+            shaft_steps: 24,
+            shaft_distance: 40.0,
         }
     }
 }
@@ -98,6 +143,14 @@ impl WaterSettings {
         debug_assert!(std::ptr::eq(settings.group(), &WATER));
         Self {
             reflection_scale: (settings.number("reflection_scale") as f32).clamp(0.25, 1.0),
+            caustics_resolution: settings.text("caustics").parse().unwrap_or(512),
+            shaft_steps: match settings.text("underwater_shafts") {
+                "off" => 0,
+                "low" => 12,
+                "high" => 48,
+                _ => 24,
+            },
+            shaft_distance: settings.number("shaft_distance") as f32,
             spray: WaterSpraySettings {
                 enabled: settings.bool("spray"),
                 emitter_count: match settings.text("spray_density") {

@@ -259,8 +259,8 @@ fn water_caustics(scene_pos: vec3f, vol: WaterVolume, screen_uv: vec2f, vol_inde
     let tile_uv = fract((scene_pos.xz + ocean_phase.patches[2].xy) / OCEAN_PATCH_SIZES[2]);
     let depth = clamp(depth_below, 1.5, 10.0);
     let footprint = max(length(dpdx(scene_pos.xz)), length(dpdy(scene_pos.xz)));
-    let near_lod = clamp(log2(max(footprint * 512.0 / 12.0, 1.0)), 0.0, 9.0);
-    let deep_lod = clamp(log2(max(footprint * 256.0 / 12.0, 1.0)), 0.0, 8.0);
+    let near_lod = caustic_lod(caustics_tex, footprint);
+    let deep_lod = caustic_lod(caustics_deep_tex, footprint);
     var caustic: f32;
     if depth <= 4.0 {
         let shallow = textureSampleLevel(caustics_tex, caustics_samp,
@@ -1073,4 +1073,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     }
     if front { discard; }
     return fs_under(in);
+}
+
+// The mip of caustic tile `tile` (12 m, whatever its resolution) for a
+// footprint of `footprint` metres.
+fn caustic_lod(tile: texture_2d<f32>, footprint: f32) -> f32 {
+    let texels = footprint * f32(textureDimensions(tile).x) / 12.0;
+    return clamp(log2(max(texels, 1.0)), 0.0, f32(textureNumLevels(tile) - 1u));
 }

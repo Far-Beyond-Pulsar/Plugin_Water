@@ -30,7 +30,9 @@ const NODES: &[(&str, &str, &str, bool)] = &[
         "helio.pass.water_reactivity",
         "helio.water",
         "WaterReactivityPass",
-        true,
+        // The probe's frame has no reactive mask, so the node builds no
+        // pass there and declares nothing.
+        false,
     ),
 ];
 
@@ -155,8 +157,10 @@ fn plugin_passes(asset: &helio_graph_asset::GraphAsset) -> Option<Vec<&'static s
     let graph = helio_graph_asset::compile(asset, &registry(), &mut env)
         .unwrap_or_else(|errors| panic!("the graph builds: {errors:?}"));
     Some(
-        (0..graph.pass_count())
-            .filter_map(|index| graph.pass_declaration(index))
+        graph
+            .build_order_declarations()
+            .into_iter()
+            .map(|(pass, _)| pass)
             .filter_map(|pass| {
                 NODES
                     .iter()

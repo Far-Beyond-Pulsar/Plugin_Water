@@ -27,11 +27,10 @@ struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f
 
 /// Scattering coefficient of the water (1/m): UnderwaterPass `params.scattering`.
 const UNDER_SCATTERING: f32 = 0.03;
-/// How far the beams are traced (m): `params.shaftRange`.
-const SHAFT_RANGE: f32 = 40.0;
-const SHAFT_STEPS: i32 = 24;
-/// Texels per metre of the near caustic target (512 texels over 12 m).
-const CAUSTIC_TEXELS_PER_M: f32 = 512.0 / 12.0;
+/// How far the beams are traced (m): `params.shaftRange`; the host's.
+override SHAFT_RANGE: f32 = 40.0;
+/// Samples along each beam (0: no shafts); the host's.
+override SHAFT_STEPS: i32 = 24;
 const IOR_WATER: f32 = 1.33;
 
 @vertex
@@ -94,7 +93,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // horizon throws no shafts.
     let rs = refract(-sun, vec3f(0.0, 1.0, 0.0), 1.0 / IOR_WATER);
     var acc = vec3f(0.0);
-    if rs.y < -0.05 {
+    if SHAFT_STEPS > 0 && rs.y < -0.05 {
         let range = min(dist, SHAFT_RANGE);
         let step_l = range / f32(SHAFT_STEPS);
         // Interleaved gradient noise, shifted by the golden ratio each frame.
@@ -108,7 +107,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         // haze, rays along the light keep shafts.
         let to_entry = rs.xz / rs.y;
         let dbase = dir.xz - to_entry * dir.y;
-        let lod = max(log2(max(length(dbase) * step_l * CAUSTIC_TEXELS_PER_M, 1.0)), 1.0);
+        // Texels per metre of the near caustic tile (12 m).
+        let texels_per_m = f32(textureDimensions(caustics_tex).x) / 12.0;
+        let lod = max(log2(max(length(dbase) * step_l * texels_per_m, 1.0)), 1.0);
         for (var i = 0; i < SHAFT_STEPS; i++) {
             let s = (f32(i) + jit) * step_l;
             let p = cam + dir * s;

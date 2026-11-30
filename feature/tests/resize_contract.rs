@@ -4,6 +4,7 @@ use helio_core::{
     GpuCameraUniforms, PassContext, RenderGraph, RenderPass, ResourceKey, Result as HelioResult,
     SceneInput,
 };
+use helio_pass_water_sim::WaterSettings;
 use helio_pass_water_sim::WaterSimPass;
 use std::sync::Arc;
 
@@ -127,34 +128,52 @@ fn cached_water_output_is_reacquired_after_graph_resize() {
         let queue = Arc::new(queue);
         let scene = TestSceneInput::new(Arc::clone(&device), Arc::clone(&queue));
         let camera = scene.camera.clone();
-        let mut graph = RenderGraph::new(&device, &queue);
-        graph.add_pass(Box::new(PreAaProducer));
-        graph.add_pass(Box::new(WaterSimPass::new(
-            &device,
-            &camera,
-            32,
-            24,
-            wgpu::TextureFormat::Rgba8Unorm,
-        )));
-        graph.add_pass(Box::new(PreAaDepthConsumer));
-        graph.lock(32, 24);
+        // The default settings, and each end of the caustic size and the
+        // shafts: every texture, mip chain and shader constant a host can pick.
+        for settings in [
+            WaterSettings::default(),
+            WaterSettings {
+                caustics_resolution: 256,
+                shaft_steps: 0,
+                ..WaterSettings::default()
+            },
+            WaterSettings {
+                caustics_resolution: 1024,
+                shaft_steps: 48,
+                shaft_distance: 100.0,
+                ..WaterSettings::default()
+            },
+        ] {
+            let mut graph = RenderGraph::new(&device, &queue);
+            graph.add_pass(Box::new(PreAaProducer));
+            graph.add_pass(Box::new(WaterSimPass::new_for(
+                &device,
+                &camera,
+                32,
+                24,
+                wgpu::TextureFormat::Rgba8Unorm,
+                &settings,
+            )));
+            graph.add_pass(Box::new(PreAaDepthConsumer));
+            graph.lock(32, 24);
 
-        let (target, depth) = frame_views(&device, 32, 24);
-        graph
-            .execute(&scene, &target, &depth)
-            .expect("initial water graph frame must execute");
+            let (target, depth) = frame_views(&device, 32, 24);
+            graph
+                .execute(&scene, &target, &depth)
+                .expect("initial water graph frame must execute");
 
-        graph.set_render_size(64, 48);
-        let (target, depth) = frame_views(&device, 64, 48);
-        graph
-            .execute(&scene, &target, &depth)
-            .expect("water output and resized depth must have matching extents");
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .expect("water resize validation work must complete");
+            graph.set_render_size(64, 48);
+            let (target, depth) = frame_views(&device, 64, 48);
+            graph
+                .execute(&scene, &target, &depth)
+                .expect("water output and resized depth must have matching extents");
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .expect("water resize validation work must complete");
+        }
     });
 }
 

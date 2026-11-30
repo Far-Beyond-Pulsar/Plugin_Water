@@ -1,6 +1,6 @@
 use crate::{
-    make_caustics_grid, make_top_grid, vec4_vbl, WaterSimPass, BLIT_WGSL, CASCADE_COUNT,
-    MAX_SIM_VOLUMES,
+    BLIT_WGSL, CASCADE_COUNT, MAX_SIM_VOLUMES, WaterSimPass, make_caustics_grid, make_top_grid,
+    vec4_vbl,
 };
 use bytemuck::Zeroable;
 use wgpu::util::DeviceExt;
@@ -327,21 +327,63 @@ impl CausticsProjection {
 }
 
 impl WaterSimPass {
-    #[allow(clippy::too_many_arguments)]
-    /// The pass with the host's water settings ([`crate::WaterSettings`]).
-    pub fn with_settings(mut self, settings: &crate::WaterSettings) -> Self {
-        self.reflection_scale = settings.reflection_scale.clamp(0.25, 1.0);
-        self.set_spray_settings(settings.spray);
-        self
+    /// The pass with the default water settings.
+    pub fn new(
+        device: &wgpu::Device,
+        camera_buf: &wgpu::Buffer,
+        internal_width: u32,
+        internal_height: u32,
+        surface_format: wgpu::TextureFormat,
+    ) -> Self {
+        Self::new_for(
+            device,
+            camera_buf,
+            internal_width,
+            internal_height,
+            surface_format,
+            &crate::WaterSettings::default(),
+        )
     }
 
-    pub fn new(
+    /// The pass with the host's water settings ([`crate::WaterSettings`]):
+    /// its caustic tiles' size and its underwater shafts are fixed when it is
+    /// built.
+    pub fn new_for(
+        device: &wgpu::Device,
+        camera_buf: &wgpu::Buffer,
+        internal_width: u32,
+        internal_height: u32,
+        surface_format: wgpu::TextureFormat,
+        settings: &crate::WaterSettings,
+    ) -> Self {
+        let mut pass = Self::build(
+            device,
+            camera_buf,
+            internal_width,
+            internal_height,
+            surface_format,
+            settings,
+        );
+        pass.reflection_scale = settings.reflection_scale.clamp(0.25, 1.0);
+        pass.set_spray_settings(settings.spray);
+        pass
+    }
+
+    fn build(
         device: &wgpu::Device,
         _camera_buf: &wgpu::Buffer,
         internal_width: u32,
         internal_height: u32,
         surface_format: wgpu::TextureFormat,
+        settings: &crate::WaterSettings,
     ) -> Self {
+        // The near caustic tile's side; the deep one's is half.
+        let caustics_size = settings.caustics_resolution;
+        let caustics_deep_size = caustics_size / 2;
+        let shaft_constants = [
+            ("SHAFT_STEPS", f64::from(settings.shaft_steps)),
+            ("SHAFT_RANGE", f64::from(settings.shaft_distance)),
+        ];
         // Placeholders until water exists (see `allocate_content`).
         let SimTextures {
             tex_a: sim_tex_a,
@@ -1015,7 +1057,10 @@ impl WaterSimPass {
                 fragment: Some(wgpu::FragmentState {
                     module: &shafts_shader,
                     entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &shaft_constants,
+                        ..Default::default()
+                    },
                     targets: &[Some(wgpu::ColorTargetState {
                         format: wgpu::TextureFormat::Rgba16Float,
                         blend: None,
@@ -1456,15 +1501,19 @@ impl WaterSimPass {
             make_caustics_grid(device, 64, 7),
             make_caustics_grid(device, 32, 8),
         ];
-        let [(caustics_vbuf_near, caustics_ibuf_near, caustics_index_near), (caustics_vbuf_mid, caustics_ibuf_mid, caustics_index_mid), (caustics_vbuf_deep, caustics_ibuf_deep, caustics_index_deep)] =
-            caustics_meshes;
+        let [
+            (caustics_vbuf_near, caustics_ibuf_near, caustics_index_near),
+            (caustics_vbuf_mid, caustics_ibuf_mid, caustics_index_mid),
+            (caustics_vbuf_deep, caustics_ibuf_deep, caustics_index_deep),
+        ] = caustics_meshes;
         let caustics_vbufs = [caustics_vbuf_near, caustics_vbuf_mid, caustics_vbuf_deep];
         let caustics_ibufs = [caustics_ibuf_near, caustics_ibuf_mid, caustics_ibuf_deep];
         let caustics_index_counts = [caustics_index_near, caustics_index_mid, caustics_index_deep];
+        let (near, deep) = (caustics_size as f32, caustics_deep_size as f32);
         let caustics_slice_params = [
-            [1.5f32, 128.0, 1.0, 5.0 / 128.0, 512.0, 0.0, 0.0, 0.0],
-            [4.0f32, 64.0, 2.0, 6.0 / 64.0, 256.0, 0.0, 0.0, 0.0],
-            [10.0f32, 32.0, 3.0, 7.0 / 32.0, 256.0, 1.0, 0.0, 0.0],
+            [1.5f32, 128.0, 1.0, 5.0 / 128.0, near, 0.0, 0.0, 0.0],
+            [4.0f32, 64.0, 2.0, 6.0 / 64.0, deep, 0.0, 0.0, 0.0],
+            [10.0f32, 32.0, 3.0, 7.0 / 32.0, deep, 1.0, 0.0, 0.0],
         ]
         .map(|values| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1509,15 +1558,15 @@ impl WaterSimPass {
         };
         let (caustics_near_tex, caustics_near_view, caustics_near_mip_views) =
             make_caustics_texture(
-                "Water Near Caustics 512 Mip Chain",
-                crate::CAUSTICS_SIZE,
-                crate::CAUSTICS_NEAR_MIPS,
+                "Water Near Caustics Mip Chain",
+                caustics_size,
+                caustics_size.ilog2() + 1,
             );
         let (caustics_deep_tex, caustics_deep_view, caustics_deep_mip_views) =
             make_caustics_texture(
-                "Water Deep Caustics 256 Mip Chain",
-                crate::CAUSTICS_DEEP_SIZE,
-                crate::CAUSTICS_DEEP_MIPS,
+                "Water Deep Caustics Mip Chain",
+                caustics_deep_size,
+                caustics_deep_size.ilog2() + 1,
             );
         let make_msaa_target = |label: &'static str, size: u32| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1538,11 +1587,9 @@ impl WaterSimPass {
             (texture, view)
         };
         let (caustics_near_msaa_tex, caustics_near_msaa_view) =
-            make_msaa_target("Water Near Caustics 4x Splat Target", crate::CAUSTICS_SIZE);
-        let (caustics_deep_msaa_tex, caustics_deep_msaa_view) = make_msaa_target(
-            "Water Deep Caustics 4x Splat Target",
-            crate::CAUSTICS_DEEP_SIZE,
-        );
+            make_msaa_target("Water Near Caustics 4x Splat Target", caustics_size);
+        let (caustics_deep_msaa_tex, caustics_deep_msaa_view) =
+            make_msaa_target("Water Deep Caustics 4x Splat Target", caustics_deep_size);
 
         let shore_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Water Shoreline Input Fields"),
@@ -1683,6 +1730,7 @@ impl WaterSimPass {
             spray_emitters_dirty: false,
             spray_live_emitter_count: 0,
             spray_settings: crate::WaterSpraySettings::default(),
+            caustics_size,
             spray_impacts: std::collections::VecDeque::new(),
             spray_live_impact_count: 0,
             wave_spring: 1.2,
