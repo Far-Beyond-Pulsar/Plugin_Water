@@ -1619,7 +1619,7 @@ impl WaterSimPass {
         });
 
         Self {
-            ocean_fft: crate::ocean_fft::OceanFft::new(device),
+            ocean_fft: crate::ocean_fft::LazyOcean::default(),
             surface_queries: crate::surface_query::WaterSurfaceQueries::new(device),
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,

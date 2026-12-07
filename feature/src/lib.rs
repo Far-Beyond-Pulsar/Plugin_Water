@@ -215,7 +215,7 @@ fn vec4_vbl() -> wgpu::VertexBufferLayout<'static> {
 pub struct WaterSimPass {
     /// Ultra-Water's four-cascade spectral ocean. Its output is published for
     /// the surface stage and remains independent of volume-local hitbox data.
-    pub(crate) ocean_fft: ocean_fft::OceanFft,
+    pub(crate) ocean_fft: ocean_fft::LazyOcean,
     /// Sparse asynchronous queries sample this pass's current rendered
     /// spectrum, shoreline and localized interaction fields.
     pub(crate) surface_queries: WaterSurfaceQueries,
@@ -814,6 +814,7 @@ impl RenderPass for WaterSimPass {
     fn on_leave(&mut self, device: &wgpu::Device) {
         // Re-created at full size when water returns.
         self.set_content_allocated(device, false);
+        self.ocean_fft.release();
     }
 
     fn render_pass_descriptor<'a>(
@@ -919,20 +920,22 @@ impl RenderPass for WaterSimPass {
                 "WaterSim",
             );
         }
-        let displacement: &'a wgpu::TextureView =
-            unsafe { std::mem::transmute(self.ocean_fft.displacement_view()) };
-        frame.write(
-            helio_core::ResourceKey::new("water_ocean_displacement"),
-            displacement,
-            "WaterSim",
-        );
-        let slopes: &'a wgpu::TextureView =
-            unsafe { std::mem::transmute(self.ocean_fft.slopes_view()) };
-        frame.write(
-            helio_core::ResourceKey::new("water_ocean_slopes"),
-            slopes,
-            "WaterSim",
-        );
+        if self.ocean_fft.is_allocated() {
+            let displacement: &'a wgpu::TextureView =
+                unsafe { std::mem::transmute(self.ocean_fft.displacement_view()) };
+            frame.write(
+                helio_core::ResourceKey::new("water_ocean_displacement"),
+                displacement,
+                "WaterSim",
+            );
+            let slopes: &'a wgpu::TextureView =
+                unsafe { std::mem::transmute(self.ocean_fft.slopes_view()) };
+            frame.write(
+                helio_core::ResourceKey::new("water_ocean_slopes"),
+                slopes,
+                "WaterSim",
+            );
+        }
         let caustics_near: &'a wgpu::TextureView =
             unsafe { std::mem::transmute(&self.caustics_near_view) };
         frame.write(
@@ -996,6 +999,7 @@ impl RenderPass for WaterSimPass {
         if !self.content_allocated {
             self.set_content_allocated(ctx.device, true);
         }
+        self.ocean_fft.ensure(ctx.device);
         // Fixed steps on the host's frame clock: none while it is frozen.
         self.step_clock += ctx.time_delta.max(0.0);
         let steps = ((self.step_clock / SIM_STEP_SECONDS) + 1e-3)
