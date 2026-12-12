@@ -20,6 +20,9 @@ pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_scene_model = { workspace = true }
 helio_component = { workspace = true }
+# The project root a volume's surface file is relative to, and the file's read.
+engine_state = { workspace = true }
+engine_fs = { workspace = true }
 # The engine-class derive logs through it.
 tracing = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

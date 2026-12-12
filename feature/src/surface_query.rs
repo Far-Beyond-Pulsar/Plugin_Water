@@ -224,6 +224,12 @@ impl WaterSurfaceQueries {
         );
     }
 
+    /// Whether a request is waiting for the next frame: its points read the
+    /// ocean fields wherever they are.
+    pub fn has_requests(&self) -> bool {
+        !self.requested.is_empty()
+    }
+
     /// Release request and velocity history when an opted-in body is removed.
     pub fn remove_body(&mut self, body_key: u64) {
         self.requested.retain(|point| point.body_key != body_key);

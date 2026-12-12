@@ -211,6 +211,11 @@ pub struct OceanFft {
     outputs_valid: bool,
     spectrum_dirty: bool,
     prepared_dt: f32,
+    /// Phase the frames since the last update that were not run advanced: the
+    /// foam history recovers over all of it at the next one.
+    skipped_dt: f32,
+    /// Whether this frame updates the fields ([`Self::prepare`]).
+    run_this_frame: bool,
 }
 
 impl OceanFft {
@@ -615,6 +620,8 @@ impl OceanFft {
             outputs_valid: false,
             spectrum_dirty: true,
             prepared_dt: 0.0,
+            skipped_dt: 0.0,
+            run_this_frame: true,
         }
     }
 
@@ -652,9 +659,27 @@ impl OceanFft {
 
     /// Advance the loop-stable phase and upload the small frame controls before
     /// the graph records this pass's render work.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, time_delta: f32, world_origin: glam::DVec3) {
-        self.prepared_dt = time_delta.max(0.0) * self.spectrum.time_scale.max(0.0);
-        self.time = (self.time + self.prepared_dt) % LOOP_SECONDS;
+    ///
+    /// `run` false: nothing reads the fields this frame (`crate::reach`). The
+    /// phase still advances, so the fields are the same function of time when
+    /// they are next updated (every cascade is evaluated at the absolute
+    /// phase); the recovery of the foam history, which is the one state they
+    /// carry, is given the phase of every frame that was skipped.
+    pub fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        time_delta: f32,
+        world_origin: glam::DVec3,
+        run: bool,
+    ) {
+        let step = time_delta.max(0.0) * self.spectrum.time_scale.max(0.0);
+        self.time = (self.time + step) % LOOP_SECONDS;
+        self.run_this_frame = run;
+        if !run {
+            self.skipped_dt += step;
+            return;
+        }
+        self.prepared_dt = step + std::mem::take(&mut self.skipped_dt);
         if self.spectrum_dirty {
             queue.write_buffer(
                 &self.spectrum_uniform,
@@ -700,8 +725,17 @@ impl OceanFft {
         }
     }
 
-    /// Encode one complete spectrum/evolution/IFFT/assembly/mip update.
+    /// Whether [`Self::execute`] updates the fields this frame.
+    pub fn runs_this_frame(&self) -> bool {
+        self.run_this_frame
+    }
+
+    /// Encode one complete spectrum/evolution/IFFT/assembly/mip update (none
+    /// on a frame [`Self::prepare`] was told not to run).
     pub fn execute(&mut self, encoder: &mut helio_core::CommandRecorder<'_>) {
+        if !self.run_this_frame {
+            return;
+        }
         if !self.initialized {
             let attachments = [Some(color_attachment(&self.h0_view))];
             let mut pass =

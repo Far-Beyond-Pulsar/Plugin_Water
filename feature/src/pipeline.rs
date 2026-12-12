@@ -31,6 +31,65 @@ fn storage_read_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// The surface's render pipeline from `vertex_entry`: the shared `fs_main`,
+/// no culling (the camera's side is decided per fragment), and its own depth
+/// so near swells hide far ones.
+fn surface_pipeline_for(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    label: &'static str,
+    vertex_entry: &'static str,
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+) -> helio_core::shader::DeferredRender {
+    helio_core::shader::create_render_pipeline_deferred(
+        device,
+        wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(vertex_entry),
+                buffers,
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(helio_core::depth::NEARER),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        },
+    )
+}
+
+fn vertex_storage_read_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        visibility: wgpu::ShaderStages::VERTEX,
+        ..storage_read_entry(binding)
+    }
+}
+
 fn uniform_buffer_entry(binding: u32, min_size: u64) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -644,6 +703,23 @@ impl WaterSimPass {
                     wgpu::TextureViewDimension::D2,
                 ),
                 storage_read_entry(28),
+                // The frame's aerial-perspective volume (`SKY_AERIAL`).
+                texture_entry(
+                    21,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::TextureViewDimension::D3,
+                ),
+                texture_entry(
+                    22,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::TextureViewDimension::D3,
+                ),
+                // The surface meshes (`helio_water_api::surface`): vertices,
+                // indices and their handle tables, pulled by `vs_mesh`.
+                vertex_storage_read_entry(29),
+                vertex_storage_read_entry(30),
+                vertex_storage_read_entry(31),
+                vertex_storage_read_entry(32),
             ],
         });
         let fallback_sky_view_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -662,6 +738,24 @@ impl WaterSimPass {
         });
         let fallback_sky_view =
             fallback_sky_view_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        // Bound until a sky publishes its aerial-perspective volume; the
+        // shader reads it only with a sky (`planet.w`).
+        let fallback_aerial_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Water No Aerial Perspective"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let fallback_aerial =
+            fallback_aerial_tex.create_view(&wgpu::TextureViewDescriptor::default());
         // Bound until an atmosphere publishes (planet.w = 0: no sky).
         let fallback_lights = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Water No Local Lights"),
@@ -1247,44 +1341,25 @@ impl WaterSimPass {
             },
         );
 
-        let surface_pipeline = helio_core::shader::create_render_pipeline_deferred(
+        let surface_pipeline = surface_pipeline_for(
             &device,
-            wgpu::RenderPipelineDescriptor {
-                label: Some("Water Surface Pipeline"),
-                layout: Some(&render_pl_layout),
-                vertex: wgpu::VertexState {
-                    module: &surface_shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[Some(vbl.clone())],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &surface_shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: surface_format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                // Writes the surface's own depth so near swells hide far ones.
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(helio_core::depth::NEARER),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            },
+            &render_pl_layout,
+            &surface_shader,
+            surface_format,
+            "Water Surface Pipeline",
+            "vs_main",
+            &[Some(vbl.clone())],
+        );
+        // The surfaces given as meshes: the same fragment stage and depth,
+        // the vertices pulled from the surface pools (no vertex buffer).
+        let surface_mesh_pipeline = surface_pipeline_for(
+            &device,
+            &render_pl_layout,
+            &surface_shader,
+            surface_format,
+            "Water Surface Mesh Pipeline",
+            "vs_mesh",
+            &[],
         );
 
         let spray_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1624,6 +1699,7 @@ impl WaterSimPass {
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,
             water_in_view: crate::capture_schedule::WaterInView::new(),
+            reach: crate::reach::Reach::ALL,
             ocean_rest_height: 0.0,
             shore_swell: 1.0,
             shore_map: None,
@@ -1666,6 +1742,8 @@ impl WaterSimPass {
             fallback_lights,
             _fallback_sky_view_tex: fallback_sky_view_tex,
             fallback_sky_view,
+            _fallback_aerial_tex: fallback_aerial_tex,
+            fallback_aerial,
             _foam_texture: foam_texture,
             foam_view,
             foam_mip_views,
@@ -1678,6 +1756,7 @@ impl WaterSimPass {
             render_bgl,
             caustics_pipeline: caustics.pipeline,
             surface_pipeline,
+            surface_mesh_pipeline,
             _pre_aa_fallback_tex: pre_aa_fallback_tex,
             pre_aa_fallback_view,
             _gbuffer_fallback_tex: gbuffer_fallback_tex,

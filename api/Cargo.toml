@@ -2,7 +2,7 @@
 name = "helio-water-api"
 version = "0.1.0"
 edition = "2021"
-description = "The water feature's public contract: the terrain elevation seam its shoreline bakes from."
+description = "The water feature's public contract: the terrain elevation seam its shoreline bakes from, and the water surface mesh file and its pools."
 license = "MIT OR Apache-2.0"
 
 [dependencies]

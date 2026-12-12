@@ -5,6 +5,7 @@ use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::subsystems::render::helio_renderer::project_settings;
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
+use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 use water_component::WaterVolumeComponent;
 
@@ -21,6 +22,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     p.components()
         .class::<WaterVolumeComponent>(ClassSpec::default());
+
+    // A volume's surface file decodes on a SceneDB worker; the binding hands
+    // the finished mesh to the component on the frame thread.
+    water_component::register_surface_binding();
+    p.add(AssetLoaderRegistration {
+        origin: p.origin(),
+        kind: water_component::WATER_SURFACE_ASSET_KIND,
+        load: water_component::load_surface,
+        size: Some(water_component::surface_payload_size),
+        compose: None,
+    });
 
     // ── Rendering ───────────────────────────────────────────────────────────
 

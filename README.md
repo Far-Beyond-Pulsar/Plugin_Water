@@ -20,7 +20,7 @@ draw phases and api crates.
 | Crate | Path | What |
 |---|---|---|
 | `water_plugin` | `./` | Water (`pulsar.water`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`) |
-| `helio-water-api` | `api/` | The water feature's public contract: the terrain elevation seam its shoreline bakes from. |
+| `helio-water-api` | `api/` | The water feature's public contract: the terrain elevation seam its shoreline bakes from, and the `.watersurface` file and pools of a surface given as a mesh. |
 | `water_component` | `component/` | Water (pulsar.water): the water volume component, its rows, its row join and the plugin's Helio feature set (the water simulation and draw); the plugin's root crate registers them |
 | `water_editor` | `editor/` | Water (pulsar.water): the editor crate -- the level editor's water entries, over the plugin's component crate |
 | `water-examples` | `examples/` | The water plugin's standalone hosts on Helio: the cathedral water and the oil rig at night |
@@ -35,7 +35,7 @@ draw phases and api crates.
 - **Requires**: nothing. A project enables or disables the plugin in its
   `Pulsar.toml` (`[plugins]`); disabled, the kind is absent and the frame
   draws without it.
-- **Reads other kinds through**: `helio-foliage-api` (foliage); `helio-light-api` (lights). Its planar reflection is a mirrored capture view of the frame (`helio_core::view`): every feature the frame places at the capture's slots and phases draws in it, and water names none of them.
+- **Reads other kinds through**: `helio-foliage-api` (foliage); `helio-light-api` (lights); the frame's sky contracts (`helio_frame_api::lighting::sky`: sky frame, sky view, aerial perspective). Its planar reflection is a mirrored capture view of the frame (`helio_core::view`): every feature the frame places at the capture's slots and phases draws in it, and water names none of them.
 - **Its standalone hosts also compose**: `helio-pass-volumetric-fog` (fog); `helio-pass-gi` (gi); `helio-pass-flare, helio-pass-lens` (lens); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-asset-compat, helio-mesh-api, helio-mesh-host, helio-pass-forward-lit, helio-pass-vg, helio-vg-build, helio-vg-format, helio-vg-stream` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
@@ -48,6 +48,22 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.water_transmission` | Water: Caustics | Lighting-inputs slot, order 20 (builds nothing where lighting runs before the inputs) |
 | `helio.pass.water_sim` | Water: Simulate + Draw | Overlay phase drawer, order 30 |
 | `helio.pass.water_reactivity` | Water: TSR Reactivity | Transparent phase drawer, order 50 (builds only when the frame resolves temporally; runs only while the scene holds water) |
+
+## Surfaces given as meshes (rivers)
+
+A volume's surface is a flat rest height (an ocean, or a lake inside its box)
+unless `WaterVolumeComponent::surface_file` names a `.watersurface` file
+(`helio-water-api::surface`: vertices `[x, y, z, depth]` in the owner's space and
+triangle indices). Then the surface is that mesh, placed at the owner's position:
+a river that falls along its course. The file decodes on a SceneDB worker into two
+pools (`water_surface_vertices`, `water_surface_indices`, with their `::handles`
+tables by the volume's row); the surface pass draws every mesh surface in one
+non-indexed draw over the index pool (`vs_mesh` finds each index's volume by its
+range) with the same `fs_main`. A mesh surface is seen from above only: no planar
+capture (it has no one plane: the sky and screen-space reflections stand in), no
+underwater medium, no caustics. Rows past the placed volumes are zero and hold no
+water (`water_volume_live`). Water takes the frame's aerial perspective
+(`helio_frame_api::lighting::sky::SKY_AERIAL`), as the ground beside it does.
 
 ## Water simulation and GPU profiling
 
