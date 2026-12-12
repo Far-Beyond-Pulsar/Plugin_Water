@@ -28,4 +28,9 @@ fn placement_write(row: u32, output: u32) {
 
     rows_out[output + WATER_PHASE_WORD] = bitcast<u32>(u.phase.x);
     rows_out[output + WATER_PHASE_WORD + 1u] = bitcast<u32>(u.phase.y);
+    // A volume whose surface is a mesh (its source's `w` 1): the row it came
+    // from + 1, where the surface pools' `::handles` tables have its ranges.
+    if bitcast<f32>(rows_out[output + WATER_PHASE_WORD + 3u]) > 0.5 {
+        rows_out[output + WATER_PHASE_WORD + 3u] = bitcast<u32>(f32(row + 1u));
+    }
 }

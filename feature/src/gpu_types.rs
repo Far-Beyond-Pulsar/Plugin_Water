@@ -36,9 +36,9 @@ pub const WATER_VOLUME_SNIPPET: helio_core::shader::ShaderSnippet =
 /// 5  extinction              → (r, g, b, Jacobian foam scale) [rgb absorption is Beer-Lambert]
 /// 6  reflection_refraction   → (refl_strength, refr_strength, fresnel_power, foam brightness)
 /// 7  caustics_params         → (enabled, intensity, scale, speed)
-/// 8  fog_params              → (density, god_rays, _, _)
+/// 8  fog_params              → (density, god_rays, mesh surface reach in metres, _)
 /// 9  sim_params              → (ior, caustic_intensity, fresnel_min, density)
-/// 10 shadow_params           → (rim, hitbox_shadow, ao, _)
+/// 10 shadow_params           → (rim, hitbox_shadow, ao, shallow white-water depth)
 /// 11 sun_direction           → (dx, dy, dz, found)  [toward the sun]
 /// 12 ssr_params              → (enable, max_steps, step_size, thickness)
 /// 13 sim_dynamics            → (spring, damping, wave_scale, _)
@@ -79,7 +79,8 @@ pub struct GpuWaterVolume {
     /// Heightfield simulation surface params: (ior, caustic_intensity, fresnel_min, density)
     pub sim_params: [f32; 4],
 
-    /// Shadow parameters: (rim_light, hitbox_shadow, ambient_occlusion, padding)
+    /// Shadow parameters: (rim_light, hitbox_shadow, ambient_occlusion, shallow
+    /// white-water depth in metres on a mesh surface; 0 = none)
     pub shadow_params: [f32; 4],
 
     /// Direction toward the sun (dx, dy, dz) and 1 in `w` when the scene

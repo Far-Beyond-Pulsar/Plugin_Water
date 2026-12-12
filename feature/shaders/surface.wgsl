@@ -59,6 +59,20 @@ struct OceanPhase { patches: array<vec4f, 4> }
 fn water_sky_lut(uv: vec2f) -> vec3f {
     return textureSampleLevel(sky_view_lut, shared_samp, uv, 0.0).rgb;
 }
+// The surfaces given as meshes (`helio_water_api::surface`): every volume's
+// vertices (`[x, y, z, depth]` in its owner's space) and triangle indices in
+// two pools, each volume's range by its source row in the handle tables
+// (`{offset, count}` in elements).
+@group(0) @binding(29) var<storage, read> surface_vertices: array<vec4f>;
+@group(0) @binding(30) var<storage, read> surface_indices: array<u32>;
+@group(0) @binding(31) var<storage, read> surface_vertex_handles: array<vec2u>;
+@group(0) @binding(32) var<storage, read> surface_index_handles: array<vec2u>;
+// The frame's aerial-perspective volume (`SKY_AERIAL`): the air between the
+// eye and the surface, which the sky's composite gave the opaque scene
+// before the water was drawn.
+@group(0) @binding(21) var sky_aerial: texture_3d<f32>;
+// Its transmittance per channel (SKY_AERIAL_TRANSMITTANCE).
+@group(0) @binding(22) var sky_aerial_transmittance: texture_3d<f32>;
 @group(0) @binding(23) var caustics_deep_tex: texture_2d<f32>;
 @group(0) @binding(24) var caustics_samp: sampler;
 
@@ -179,6 +193,27 @@ fn water_total_normal_fragment(world_xz: vec2f, vol: WaterVolume, vol_index: u32
     }
     total_slope += shore_wave(world_xz).slope;
     return normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
+}
+
+/// A river's ripples: the two short FFT cascades (12 m and 2.1 m) carried
+/// downstream along `flow` (m/s, world XZ) by two phases half a cycle apart,
+/// each weighted to zero as it resets, so the pattern travels with the water
+/// without stretching.
+fn water_river_normal(world_xz: vec2f, flow: vec2f) -> vec3f {
+    let seconds = cameras[0].jitter_frame.z * 0.016;
+    var slope = vec2f(0.0);
+    for (var phase = 0u; phase < 2u; phase++) {
+        let p = fract(seconds / WATER_RIVER_FLOW_CYCLE + 0.5 * f32(phase));
+        let weight = 1.0 - abs(2.0 * p - 1.0);
+        let carried = world_xz - flow * (p - 0.5) * WATER_RIVER_FLOW_CYCLE
+            + vec2f(0.37, 0.61) * f32(phase) * OCEAN_PATCH_SIZES[2];
+        for (var i = 2u; i < 4u; i++) {
+            let uv = water_tiling_xz(carried, i) / OCEAN_PATCH_SIZES[i];
+            slope += textureSample(ocean_slope_moments, water_samp, uv, i).xy * weight;
+        }
+    }
+    slope *= WATER_RIVER_RIPPLE;
+    return normalize(vec3f(-slope.x, 1.0, -slope.y));
 }
 
 /// World XZ → grid UV in [0,1].
@@ -445,6 +480,12 @@ fn water_inscatter(view_dir: vec3f, sun_dir: vec3f, vol: WaterVolume) -> vec3f {
 /// full strength right up to the contact. Fading it is what removes the edge,
 /// and it keeps the surface opaque so no alpha blending is needed.
 fn water_shore_factor(path: f32, vol: WaterVolume) -> f32 {
+    // A mesh surface (a river) is shallow nearly everywhere: fading over half
+    // a metre removed its reflection from the whole river. Its edge fades as
+    // a whole instead (`WATER_MESH_EDGE_FADE`, in `fs_above`).
+    if water_volume_is_mesh(vol) {
+        return 1.0;
+    }
     let fade = max(water_wave_amplitude(vol) * 3.0, 0.5);
     return smoothstep(0.0, fade, path);
 }
@@ -722,7 +763,10 @@ fn water_reflection(
     // baseline and let screen-space hits refine it when enabled.
     // The capture is a mirrored view (`helio_core::view`); a camera left
     // without the flag means none rendered this frame.
-    let capture_valid = (reflection_cameras[0].view_info.y & HELIO_VIEW_MIRRORED) != 0u;
+    // A mesh surface has no one plane: the capture (mirrored about the flat
+    // surface's rest height) is not its reflection.
+    let capture_valid = (reflection_cameras[0].view_info.y & HELIO_VIEW_MIRRORED) != 0u
+        && !water_volume_is_mesh(vol);
     if !capture_valid {
         if vol.ssr_params.x <= 0.5 {
             return sky;
@@ -766,16 +810,36 @@ fn water_reflection(
 
 // ── Vertex ───────────────────────────────────────────────────────────────────
 
+/// The volume the flat surface draws: the first live one whose surface is not
+/// a mesh (a volume with no extent is an unused row). `MAX_SIM_VOLUMES` when
+/// there is none: the flat surface then draws nothing.
+fn water_flat_volume() -> u32 {
+    let count = min(arrayLength(&volumes), 8u);
+    for (var i = 0u; i < count; i++) {
+        let vol = volumes[i];
+        if water_volume_live(vol) && !water_volume_is_mesh(vol) {
+            return i;
+        }
+    }
+    return 8u;
+}
+
 @vertex
 fn vs_main(
     @location(0) position: vec4f,
     @builtin(vertex_index) vertex_idx: u32,
     @builtin(instance_index) instance_idx: u32,
 ) -> VertexOutput {
-    let vol = volumes[instance_idx];
-
     var out: VertexOutput;
-    out.vol_index = instance_idx;
+    let flat_index = water_flat_volume();
+    if flat_index >= 8u {
+        // No flat surface: every vertex outside the clip volume.
+        out.position = vec4f(0.0, 0.0, 2.0, 1.0);
+        out.vol_index = 0u;
+        return out;
+    }
+    let vol = volumes[flat_index];
+    out.vol_index = flat_index;
 
     // Polar grid centred on the camera. Its inner rings expand with camera
     // height; the far skirt stays fixed so distant ocean coverage is stable.
@@ -799,7 +863,7 @@ fn vs_main(
     let xz = cameras[0].position_near.xz + local_xz * scale;
     let cell_size = max(position.z, 1.0 / 16.0) * scale * density_scale;
     let displacement = water_cascade_displacement(xz, cell_size);
-    let h_sum = water_cascade_height_sum(xz, instance_idx, cell_size);
+    let h_sum = water_cascade_height_sum(xz, flat_index, cell_size);
     let world = vec3f(
         xz.x + displacement.x,
         vol.bounds_max.w + h_sum,
@@ -813,13 +877,85 @@ fn vs_main(
     return out;
 }
 
+/// Vertex `pool_index` of the surface meshes' index pool: the volume whose
+/// range holds it, and its vertex placed at the volume's owner (the centre of
+/// the placed box, frame-relative). An index no volume's range holds (the
+/// pool's free space, or a volume no longer placed) is outside the clip volume.
+@vertex
+fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = vec4f(0.0, 0.0, 2.0, 1.0);
+    out.vol_index = 0u;
+    let count = min(arrayLength(&volumes), 8u);
+    for (var i = 0u; i < count; i++) {
+        let vol = volumes[i];
+        if !water_volume_is_mesh(vol) {
+            continue;
+        }
+        let row = u32(vol.world_phase.w + 0.5) - 1u;
+        if row >= arrayLength(&surface_index_handles) || row >= arrayLength(&surface_vertex_handles) {
+            continue;
+        }
+        let indices = surface_index_handles[row];
+        if pool_index < indices.x || pool_index >= indices.x + indices.y {
+            continue;
+        }
+        let vertices = surface_vertex_handles[row];
+        let local = surface_indices[pool_index];
+        if local >= vertices.y {
+            return out;
+        }
+        let v = surface_vertices[vertices.x + local];
+        let owner = 0.5 * (vol.bounds_min.xyz + vol.bounds_max.xyz);
+        let world = owner + v.xyz;
+        let distance_to_eye = distance(world, cameras[0].position_near.xyz);
+        out.vol_index = i;
+        out.position = cameras[0].view_proj * vec4f(world, 1.0);
+        out.world_pos = world;
+        // About a pixel's footprint: what the slope cascades are band-limited to.
+        out.cell_size = max(distance_to_eye * 2.0 / (cameras[0].proj[1][1] * 1000.0), 1.0 / 16.0);
+        out.surface_xz = world.xz;
+        out.unresolved_variance = water_unresolved_variance(vol);
+        return out;
+    }
+    return out;
+}
+
 // ── Fragment: above water ────────────────────────────────────────────────────
+
+// The most a river's shallows feed the foam material: below its fill point
+// (about 0.75 with the shipped pattern), so shallow foam stays lace.
+const WATER_SHALLOW_FOAM_PEAK: f32 = 0.6;
+// Water depth (m, straight down to the scene behind the pixel) over which a
+// mesh surface fades in from the bank: its edge is where the ground rises
+// through it, at pixel resolution, and dissolves rather than cuts.
+const WATER_MESH_EDGE_FADE: f32 = 0.05;
+// A river's ripple strength (scale on the short cascades' slopes), its flow
+// speed per unit of the surface's fall (m/s), the slowest and fastest flow,
+// and the flow map's cycle (s).
+const WATER_RIVER_RIPPLE: f32 = 0.6;
+const WATER_RIVER_FLOW_PER_SLOPE: f32 = 12.0;
+const WATER_RIVER_FLOW_MIN: f32 = 0.25;
+const WATER_RIVER_FLOW_MAX: f32 = 2.5;
+const WATER_RIVER_FLOW_CYCLE: f32 = 2.0;
 
 fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
 
-    let normal    = water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
+    var normal    = water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
+    if water_volume_is_mesh(vol) {
+        // A river flows down its surface's fall (the face's slope), faster
+        // where it falls faster; a level reach still drifts slowly.
+        var face = cross(dpdy(in.world_pos), dpdx(in.world_pos));
+        face = select(face, -face, face.y < 0.0);
+        // Downhill: the face normal leans the way the surface falls.
+        let fall = face.xz / max(face.y, 1e-4);
+        let steep = length(fall);
+        let along = select(vec2f(0.7071, 0.7071), fall / max(steep, 1e-6), steep > 1e-4);
+        let speed = clamp(steep * WATER_RIVER_FLOW_PER_SLOPE, WATER_RIVER_FLOW_MIN, WATER_RIVER_FLOW_MAX);
+        normal = water_river_normal(in.surface_xz, along * speed);
+    }
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     let screen_uv = in.position.xy * viewport.zw;
     let cascade_damp = shore_ocean_damp(in.surface_xz);
@@ -897,7 +1033,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // the crests (k1, strongest looking into the sun on lit-from-behind
     // peaks), a view-facing term (k2) and a small diffuse lift.
     let n_dot_v = max(dot(normal, -view_dir), 1e-4);
-    let crest_h = max(in.world_pos.y - vol.bounds_max.w, 0.0);
+    // (A mesh surface has no rest height to rise above: no crests.)
+    let crest_h = select(max(in.world_pos.y - vol.bounds_max.w, 0.0), 0.0, water_volume_is_mesh(vol));
     var sss = vec3f(0.0);
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
@@ -938,7 +1075,27 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Foam ─────────────────────────────────────────────────────────────────
     let shore = shore_wave(in.surface_xz);
-    let foam_source = water_foam(max(refr_z - view_z, 0.0), in.surface_xz, vol);
+    var foam_source = water_foam(max(refr_z - view_z, 0.0), in.surface_xz, vol);
+    let shallow_depth = vol.shadow_params.w;
+    // A mesh surface's depth at this pixel: straight down to the scene behind
+    // it (the bed or the bank), so shallows and the edge follow the ground at
+    // pixel resolution rather than the surface's cells.
+    var mesh_depth = 1e4;
+    if water_volume_is_mesh(vol) {
+        let behind = textureSampleLevel(depth_texture, depth_sampler, screen_uv, 0);
+        if !helio_is_sky(behind) {
+            let bed = helio_world_from_depth(cameras[0].view_proj_inv, screen_uv, behind);
+            mesh_depth = max(in.world_pos.y - bed.y, 0.0);
+        }
+    }
+    if water_volume_is_mesh(vol) && shallow_depth > 0.0 {
+        // White water where a river runs shallow (riffles, its edges).
+        // Aeration falls off with depth as (1 - d/threshold)^2, and the source
+        // stays under the foam material's fill point, so even at the waterline
+        // it is lace and filaments over open water, never a solid band.
+        let shallow_t = 1.0 - smoothstep(0.0, shallow_depth, mesh_depth);
+        foam_source = max(foam_source, WATER_SHALLOW_FOAM_PEAK * shallow_t * shallow_t);
+    }
     let foam = water_foam_material(in.surface_xz, foam_source, shore);
     let foam_density = foam.density;
     let foam_normal = normalize(normal - vec3f(foam.gradient.x, 0.0, foam.gradient.y)
@@ -976,6 +1133,22 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let foam_brightness = select(0.85, vol.reflection_refraction.w, vol.reflection_refraction.w > 0.0);
     let foam_color = foam_albedo * foam_brightness * foam_light * (0.94 + foam.billow * 0.12);
     color = mix(color, foam_color, foam.coverage * mix(0.8, 1.0, foam_solid));
+    // A mesh surface dissolves into the bank: over its last few centimetres
+    // of depth it gives way to the scene behind it, unrefracted and unlit by
+    // the water, so the shoreline is where the ground meets it, with no edge.
+    if water_volume_is_mesh(vol) {
+        let behind = textureSampleLevel(scene_color, shared_samp, screen_uv, 0.0).rgb;
+        color = mix(behind, color, smoothstep(0.0, WATER_MESH_EDGE_FADE, mesh_depth));
+    }
+
+
+    // The air between the eye and the surface, as the ground beside it has.
+    if sky_frame.planet.w >= 0.5 {
+        let km = distance(in.world_pos, cameras[0].position_near.xyz) * 0.001;
+        let air = aerial_perspective_at(sky_aerial, shared_samp, screen_uv, km, sky_frame.sun_illuminance.w);
+        let through = aerial_transmittance_at(sky_aerial_transmittance, shared_samp, screen_uv, km, sky_frame.sun_illuminance.w);
+        color = color * through + air.rgb;
+    }
 
     return vec4f(color, 1.0);
 }
@@ -1047,6 +1220,15 @@ fn fs_under(in: VertexOutput) -> vec4f {
 
 // ── Combined entry point ─────────────────────────────────────────────────────
 
+// What the surface leaves its pass with: a channel that is not finite (a
+// NaN or an infinity from a degenerate input) becomes 0 here, one dark
+// pixel, instead of reaching the frame's reductions (exposure, bloom, the
+// temporal history) and spreading over the whole picture.
+fn water_finite(c: vec4f) -> vec4f {
+    let exponent = bitcast<vec4<u32>>(c) & vec4<u32>(0x7f800000u);
+    return select(c, vec4f(0.0), exponent == vec4<u32>(0x7f800000u));
+}
+
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     // Which side of the sea the camera is on is a property of the camera, not
@@ -1055,11 +1237,23 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // the underwater look. Far from the surface the answer is obvious; near
     // it, compare with the exact displaced height at the camera.
     let vol = volumes[in.vol_index];
-    // A lake or pool draws inside its box only.
-    if !water_volume_covers(vol, in.surface_xz) { discard; }
+    let mesh = water_volume_is_mesh(vol);
+    // A lake or pool draws inside its box only; a mesh is its own extent.
+    if !mesh && !water_volume_covers(vol, in.surface_xz) { discard; }
     // Resolve opaque occlusion before evaluating waves, normals and optics.
     if water_surface_occluded(in.position.xy * viewport.zw, in.world_pos) { discard; }
     let cam = cameras[0].position_near.xyz;
+    // A mesh surface (a river falling along its course) has no one rest
+    // height and no medium the camera can be in: it is seen from above.
+    // (Either winding: a file's triangles may face either way.) Only a view
+    // ray coming down meets it, as in the references (`main.rgen`: water only
+    // where `dir.y < 0`): a river on a hillside above the eye is seen through
+    // its banks, from under its surface, where the sky's tables have no
+    // answer for the downward mirrored ray.
+    if mesh {
+        if in.world_pos.y >= cam.y - 1e-3 { discard; }
+        return water_finite(fs_above(in));
+    }
     let rest = vol.bounds_max.w;
     var cam_above = cam.y > rest || !water_volume_contains(vol, cam);
     if abs(cam.y - rest) < 24.0 {
@@ -1069,10 +1263,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // side (the top face is the front face).
     if cam_above {
         if !front { discard; }
-        return fs_above(in);
+        return water_finite(fs_above(in));
     }
     if front { discard; }
-    return fs_under(in);
+    return water_finite(fs_under(in));
 }
 
 // The mip of caustic tile `tile` (12 m, whatever its resolution) for a

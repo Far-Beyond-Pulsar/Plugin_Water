@@ -19,6 +19,7 @@ pub mod components;
 pub mod gpu_types;
 pub mod ocean_fft;
 pub mod reactivity;
+mod reach;
 mod reflection_capture;
 pub mod settings;
 pub use settings::{water_settings, WaterSettings};
@@ -198,6 +199,14 @@ fn make_top_grid(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
     (vbuf, ibuf, indices.len() as u32)
 }
 
+/// Vertices the surface-mesh draw runs for an index pool of `pool_bytes`: one
+/// a pool index, whole triangles. Indices outside every volume's range (the
+/// pool's free space) make degenerate triangles.
+fn surface_mesh_draw_count(pool_bytes: u64) -> u32 {
+    let indices = (pool_bytes / 4).min(u64::from(u32::MAX));
+    (indices - indices % 3) as u32
+}
+
 fn vec4_vbl() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: 16,
@@ -227,6 +236,9 @@ pub struct WaterSimPass {
     pub(crate) reflection_scale: f32,
     /// Whether any water volume is in view: the capture renders only then.
     pub(crate) water_in_view: capture_schedule::WaterInView,
+    /// What of the water can show in this frame's view (`reach`), judged in
+    /// `prepare`: the spectrum and surface, and the caustics.
+    pub(crate) reach: reach::Reach,
     /// Absolute-world rest plane for planar capture, in sync with the authored
     /// water volume's `bounds_max.w` value.
     pub(crate) ocean_rest_height: f64,
@@ -290,6 +302,8 @@ pub struct WaterSimPass {
     pub(crate) fallback_lights: wgpu::Buffer,
     pub(crate) _fallback_sky_view_tex: wgpu::Texture,
     pub(crate) fallback_sky_view: wgpu::TextureView,
+    pub(crate) _fallback_aerial_tex: wgpu::Texture,
+    pub(crate) fallback_aerial: wgpu::TextureView,
 
     /// Startup-baked, tileable RGBA foam material and its mip chain.
     pub(crate) _foam_texture: wgpu::Texture,
@@ -308,6 +322,10 @@ pub struct WaterSimPass {
 
     pub(crate) caustics_pipeline: helio_core::shader::DeferredRender,
     pub(crate) surface_pipeline: helio_core::shader::DeferredRender,
+    /// The surfaces given as meshes (`helio_water_api::surface`): `vs_mesh`
+    /// pulls every volume's triangles from the surface pools in one draw,
+    /// shaded by the same `fs_main`.
+    pub(crate) surface_mesh_pipeline: helio_core::shader::DeferredRender,
 
     pub(crate) _pre_aa_fallback_tex: wgpu::Texture,
     pub(crate) pre_aa_fallback_view: wgpu::TextureView,
@@ -798,6 +816,11 @@ impl RenderPass for WaterSimPass {
             WATER_HITBOXES.name(),
             WATER_VOLUMES.name(),
             helio_light_api::SCENE_LIGHTS.name(),
+            // Volumes whose surface is a mesh (`helio_water_api::surface`).
+            helio_water_api::SURFACE_VERTICES_BUFFER,
+            helio_water_api::SURFACE_INDICES_BUFFER,
+            helio_water_api::SURFACE_VERTICES_HANDLES,
+            helio_water_api::SURFACE_INDICES_HANDLES,
         ];
         LIST
     }
@@ -856,6 +879,9 @@ impl RenderPass for WaterSimPass {
             // The sky the sea reflects and scatters.
             helio_frame_api::lighting::sky::SKY_FRAME,
             helio_frame_api::lighting::sky::SKY_VIEW,
+            // The air between the eye and the surface.
+            helio_frame_api::lighting::sky::SKY_AERIAL,
+            helio_frame_api::lighting::sky::SKY_AERIAL_TRANSMITTANCE,
         ]
     }
     fn writes(&self) -> &'static [&'static str] {
@@ -1008,8 +1034,27 @@ impl RenderPass for WaterSimPass {
         self.steps_this_frame = steps.min(MAX_SIM_STEPS_PER_FRAME);
         self.step_clock =
             (self.step_clock - steps as f32 * SIM_STEP_SECONDS).clamp(0.0, SIM_STEP_SECONDS);
-        self.ocean_fft
-            .prepare(ctx.queue, ctx.time_delta.max(0.0), ctx.world_origin);
+        // The spectrum, the surface draw and the caustics are output only: a
+        // frame whose view cannot see water, and that nothing else samples
+        // (floating bodies' queries, the breaker and impact spray), skips them
+        // (`reach`). The phase advances regardless.
+        let planes = helio_core::depth::frustum_planes(ctx.camera_data.view_proj);
+        let spectrum = self.ocean_fft.spectrum();
+        self.reach = self.water_in_view.reach(&planes, ctx.world_origin, |amplitude| {
+            reach::displacement_reach(&spectrum, amplitude)
+        });
+        let spray_live = self.spray_settings.enabled
+            && (!self.spray_emitters_pending.is_empty() || !self.spray_impacts.is_empty());
+        let ocean_read = self.reach.surface
+            || self.reach.caustics
+            || spray_live
+            || self.surface_queries.has_requests();
+        self.ocean_fft.prepare(
+            ctx.queue,
+            ctx.time_delta.max(0.0),
+            ctx.world_origin,
+            ocean_read,
+        );
         if self.spray_emitters_dirty {
             let limits = ctx.device.limits();
             let binding_limit =
@@ -1181,9 +1226,11 @@ impl RenderPass for WaterSimPass {
         // supplies wind-sea waves.
         {
             let mut encoder = ctx.graphics_cmds();
-            ctx.begin_gpu_scope(&mut encoder, "Water: FFT");
-            self.ocean_fft.execute(&mut encoder);
-            ctx.end_gpu_scope(&mut encoder, "Water: FFT");
+            if self.ocean_fft.runs_this_frame() {
+                ctx.begin_gpu_scope(&mut encoder, "Water: FFT");
+                self.ocean_fft.execute(&mut encoder);
+                ctx.end_gpu_scope(&mut encoder, "Water: FFT");
+            }
         }
         // The water row join places both tables on the GPU. Classify
         // live interaction slots from those same rows without a CPU readback.
@@ -1224,8 +1271,9 @@ impl RenderPass for WaterSimPass {
             }
         }
 
-        // Global FFT caustics by area-ratio triangle splats.
-        if sim_live {
+        // Global FFT caustics by area-ratio triangle splats, while a receiver
+        // they fall on can show (`reach`).
+        if sim_live && self.reach.caustics {
             if let Some(vols_buf) = water_volumes_buf {
                 let mut cmds = ctx.graphics_cmds();
                 ctx.begin_gpu_scope(&mut cmds, "Water: caustics");
@@ -1597,12 +1645,47 @@ impl RenderPass for WaterSimPass {
                         helio_frame_api::lighting::sky::SKY_VIEW,
                     ))
                     .unwrap_or(&self.fallback_sky_view);
+                let aerial_tex = ctx
+                    .registry
+                    .get::<&wgpu::TextureView>(helio_core::ResourceKey::new(
+                        helio_frame_api::lighting::sky::SKY_AERIAL,
+                    ))
+                    .unwrap_or(&self.fallback_aerial);
+                let aerial_transmittance_tex = ctx
+                    .registry
+                    .get::<&wgpu::TextureView>(helio_core::ResourceKey::new(
+                        helio_frame_api::lighting::sky::SKY_AERIAL_TRANSMITTANCE,
+                    ))
+                    .unwrap_or(&self.fallback_aerial);
 
                 let lights_buf = ctx
                     .scene_buffers
                     .get(helio_light_api::SCENE_LIGHTS.key())
                     .map(|handle| &handle.buffer)
                     .unwrap_or(&self.fallback_lights);
+
+                // The surface meshes' pools and their handle tables (the
+                // empty fallback where no volume has loaded one: nothing draws).
+                let surface_pool = |name: &'static str| {
+                    ctx.scene_buffers
+                        .get(helio_core::BufferKey::of(name))
+                        .map(|handle| &handle.buffer)
+                };
+                let surface_vertices = surface_pool(helio_water_api::SURFACE_VERTICES_BUFFER);
+                let surface_indices = surface_pool(helio_water_api::SURFACE_INDICES_BUFFER);
+                let surface_vertex_handles = surface_pool(helio_water_api::SURFACE_VERTICES_HANDLES);
+                let surface_index_handles = surface_pool(helio_water_api::SURFACE_INDICES_HANDLES);
+                let surface_index_count = match (
+                    surface_vertices,
+                    surface_indices,
+                    surface_vertex_handles,
+                    surface_index_handles,
+                ) {
+                    (Some(_), Some(indices), Some(_), Some(_)) => {
+                        surface_mesh_draw_count(indices.size())
+                    }
+                    _ => 0,
+                };
 
                 // Rebuilt whenever anything it binds changes.
                 let render_bg = self
@@ -1741,6 +1824,38 @@ impl RenderPass for WaterSimPass {
                                     binding: 28,
                                     resource: lights_buf.as_entire_binding(),
                                 },
+                                wgpu::BindGroupEntry {
+                                    binding: 21,
+                                    resource: wgpu::BindingResource::TextureView(aerial_tex),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 22,
+                                    resource: wgpu::BindingResource::TextureView(aerial_transmittance_tex),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 29,
+                                    resource: surface_vertices
+                                        .unwrap_or(&self.fallback_lights)
+                                        .as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 30,
+                                    resource: surface_indices
+                                        .unwrap_or(&self.fallback_lights)
+                                        .as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 31,
+                                    resource: surface_vertex_handles
+                                        .unwrap_or(&self.fallback_lights)
+                                        .as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 32,
+                                    resource: surface_index_handles
+                                        .unwrap_or(&self.fallback_lights)
+                                        .as_entire_binding(),
+                                },
                             ],
                         },
                     )
@@ -1779,11 +1894,21 @@ impl RenderPass for WaterSimPass {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    pass.set_pipeline(&self.surface_pipeline);
-                    pass.set_bind_group(0, &render_bg, &[]);
-                    pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
-                    pass.set_index_buffer(self.top_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..self.top_index_count, 0, 0..1);
+                    // The pass itself stays (it clears the surface depth the
+                    // reactivity pass reads); no draw while no surface can show.
+                    if self.reach.surface {
+                        pass.set_pipeline(&self.surface_pipeline);
+                        pass.set_bind_group(0, &render_bg, &[]);
+                        pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
+                        pass.set_index_buffer(self.top_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..self.top_index_count, 0, 0..1);
+                        // Every volume whose surface is a mesh, in one draw: a
+                        // vertex a pool index, each finding its volume by range.
+                        if surface_index_count > 0 {
+                            pass.set_pipeline(&self.surface_mesh_pipeline);
+                            pass.draw(0..surface_index_count, 0..1);
+                        }
+                    }
                     drop(pass);
                     ctx.end_gpu_scope(&mut cmds, "Water: surface");
                 }
@@ -2196,5 +2321,18 @@ impl RenderPass for WaterSimPass {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod surface_mesh_tests {
+    use super::surface_mesh_draw_count;
+
+    #[test]
+    fn the_mesh_draw_covers_whole_triangles_of_the_pool() {
+        assert_eq!(surface_mesh_draw_count(0), 0);
+        assert_eq!(surface_mesh_draw_count(8), 0, "two indices are no triangle");
+        assert_eq!(surface_mesh_draw_count(12), 3);
+        assert_eq!(surface_mesh_draw_count(4 * 1000), 999);
     }
 }
