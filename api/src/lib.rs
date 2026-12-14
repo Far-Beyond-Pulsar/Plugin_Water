@@ -8,6 +8,11 @@
 //!   [`WATER_HITBOX_SOURCES_BUFFER`], laid out as
 //!   [`WATER_HITBOX_SOURCE_ROW_BYTES`] describes; water's row join bounds
 //!   each by its owner's meshes.
+//! - A volume's surface may be a mesh ([`surface`]): a river or lake whose
+//!   surface follows the land, from a `.watersurface` file.
+
+pub mod surface;
+pub use surface::{WaterSurfaceMesh, SURFACE_INDICES_BUFFER, SURFACE_INDICES_HANDLES, SURFACE_VERTICES_BUFFER, SURFACE_VERTICES_HANDLES};
 
 /// The buffer bodies' water hitbox source rows live in.
 pub const WATER_HITBOX_SOURCES_BUFFER: &str = "water_hitbox_sources";

@@ -106,6 +106,8 @@ pulsar_scenedb::pulsar_reflection::inventory::submit! {
 /// Registers the volumes' source rows (the scene rows' columns).
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     WaterVolumeSourceRow::register_gpu_columns_growable(store, 8, device);
+    // The volumes' surface meshes (`surface_file`): two pools and their handles.
+    WaterVolumeComponent::register_gpu_columns_growable(store, 8, device);
 }
 
 /// The plugin's row join: places the volumes, writes their sun and wind

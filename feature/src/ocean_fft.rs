@@ -211,6 +211,11 @@ pub struct OceanFft {
     outputs_valid: bool,
     spectrum_dirty: bool,
     prepared_dt: f32,
+    /// Phase the frames since the last update that were not run advanced: the
+    /// foam history recovers over all of it at the next one.
+    skipped_dt: f32,
+    /// Whether this frame updates the fields ([`Self::prepare`]).
+    run_this_frame: bool,
 }
 
 impl OceanFft {
@@ -616,6 +621,8 @@ impl OceanFft {
             outputs_valid: false,
             spectrum_dirty: true,
             prepared_dt: 0.0,
+            skipped_dt: 0.0,
+            run_this_frame: true,
         }
     }
 
@@ -653,9 +660,27 @@ impl OceanFft {
 
     /// Advance the loop-stable phase and upload the small frame controls before
     /// the graph records this pass's render work.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, time_delta: f32, world_origin: glam::DVec3) {
-        self.prepared_dt = time_delta.max(0.0) * self.spectrum.time_scale.max(0.0);
-        self.time = (self.time + self.prepared_dt) % LOOP_SECONDS;
+    ///
+    /// `run` false: nothing reads the fields this frame (`crate::reach`). The
+    /// phase still advances, so the fields are the same function of time when
+    /// they are next updated (every cascade is evaluated at the absolute
+    /// phase); the recovery of the foam history, which is the one state they
+    /// carry, is given the phase of every frame that was skipped.
+    pub fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        time_delta: f32,
+        world_origin: glam::DVec3,
+        run: bool,
+    ) {
+        let step = time_delta.max(0.0) * self.spectrum.time_scale.max(0.0);
+        self.time = (self.time + step) % LOOP_SECONDS;
+        self.run_this_frame = run;
+        if !run {
+            self.skipped_dt += step;
+            return;
+        }
+        self.prepared_dt = step + std::mem::take(&mut self.skipped_dt);
         if self.spectrum_dirty {
             queue.write_buffer(
                 &self.spectrum_uniform,
@@ -701,8 +726,17 @@ impl OceanFft {
         }
     }
 
-    /// Encode one complete spectrum/evolution/IFFT/assembly/mip update.
+    /// Whether [`Self::execute`] updates the fields this frame.
+    pub fn runs_this_frame(&self) -> bool {
+        self.run_this_frame
+    }
+
+    /// Encode one complete spectrum/evolution/IFFT/assembly/mip update (none
+    /// on a frame [`Self::prepare`] was told not to run).
     pub fn execute(&mut self, encoder: &mut helio_core::CommandRecorder<'_>) {
+        if !self.run_this_frame {
+            return;
+        }
         if !self.initialized {
             let attachments = [Some(color_attachment(&self.h0_view))];
             let mut pass =
@@ -993,5 +1027,95 @@ fn render_desc<'a>(
         timestamp_writes: None,
         occlusion_query_set: None,
         multiview_mask: None,
+    }
+}
+
+/// The ocean's GPU state, held only while the scene has water.
+///
+/// [`OceanFft`] is about 27 MiB of textures (the spectrum, two FFT atlas
+/// pairs, the displacement and slope outputs with mips, the foam history), so a
+/// scene with no water must not pay for it. The pass allocates it when it first
+/// joins the frame ([`Self::ensure`]) and drops it on leaving
+/// ([`Self::release`]); the authored spectrum is kept meanwhile and applied to
+/// the next one. Dereferencing while released is a bug: only a member pass
+/// uses it.
+pub struct LazyOcean {
+    spectrum: OceanSpectrum,
+    fft: Option<OceanFft>,
+}
+
+impl Default for LazyOcean {
+    fn default() -> Self {
+        Self {
+            spectrum: OceanSpectrum::default().sanitized(),
+            fft: None,
+        }
+    }
+}
+
+impl LazyOcean {
+    /// Allocate the ocean if it is not (with the kept spectrum).
+    pub fn ensure(&mut self, device: &wgpu::Device) {
+        if self.fft.is_none() {
+            let mut fft = OceanFft::new(device);
+            fft.set_spectrum(self.spectrum);
+            self.fft = Some(fft);
+        }
+    }
+
+    /// Free its textures; the spectrum stays.
+    pub fn release(&mut self) {
+        self.fft = None;
+    }
+
+    pub fn is_allocated(&self) -> bool {
+        self.fft.is_some()
+    }
+
+    pub fn set_spectrum(&mut self, spectrum: OceanSpectrum) {
+        self.spectrum = spectrum.sanitized();
+        if let Some(fft) = self.fft.as_mut() {
+            fft.set_spectrum(spectrum);
+        }
+    }
+
+    pub fn spectrum(&self) -> OceanSpectrum {
+        self.spectrum
+    }
+}
+
+impl std::ops::Deref for LazyOcean {
+    type Target = OceanFft;
+
+    fn deref(&self) -> &OceanFft {
+        self.fft
+            .as_ref()
+            .expect("the ocean is allocated while the water pass is a member of the frame")
+    }
+}
+
+impl std::ops::DerefMut for LazyOcean {
+    fn deref_mut(&mut self) -> &mut OceanFft {
+        self.fft
+            .as_mut()
+            .expect("the ocean is allocated while the water pass is a member of the frame")
+    }
+}
+
+#[cfg(test)]
+mod lazy_tests {
+    use super::*;
+
+    #[test]
+    fn a_released_ocean_keeps_its_authored_spectrum_without_gpu_state() {
+        let mut ocean = LazyOcean::default();
+        assert!(!ocean.is_allocated(), "nothing is allocated before water joins");
+        let mut spectrum = OceanSpectrum::default();
+        spectrum.wind_speed = 17.5;
+        ocean.set_spectrum(spectrum);
+        assert_eq!(ocean.spectrum().wind_speed, spectrum.sanitized().wind_speed);
+        ocean.release();
+        assert!(!ocean.is_allocated());
+        assert_eq!(ocean.spectrum().wind_speed, spectrum.sanitized().wind_speed);
     }
 }

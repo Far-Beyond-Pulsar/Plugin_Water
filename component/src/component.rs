@@ -27,11 +27,26 @@
 
 use engine_class_derive::{engine_class, world_component};
 use helio_pass_water_sim::GpuWaterVolume;
+use pulsar_scenedb::{AssetId, AssetPayload, AssetView};
+use std::sync::Arc;
 
 pub const WATER_VOLUME_CLASS_NAME: &str = "WaterVolumeComponent";
+/// The SceneDB asset kind of a `.watersurface` file (`helio_water_api::surface`).
+pub const WATER_SURFACE_ASSET_KIND: &str = "pulsar.water.surface";
+
+/// Which loaded surface file a volume's surface pools hold: the content id
+/// SceneDB interns their GPU copy under (zero without one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct WaterSurfaceKey(pub u128);
+
+impl pulsar_scenedb::handle_ledger::ContentAddressed for WaterSurfaceKey {
+    fn content_id(&self) -> pulsar_scenedb::handle_ledger::HandleId {
+        pulsar_scenedb::handle_ledger::HandleId(self.0)
+    }
+}
 
 /// Heightfield-simulation water volume, centered on the owning object.
-#[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
+#[engine_class(category = "Rendering", clone, debug, serialize, deserialize, scene_store)]
 #[category("Bounds", category_color = "#3AA0FF")]
 #[category("Waves", category_color = "#3AA0FF")]
 #[category("Wind", category_color = "#3AA0FF")]
@@ -60,6 +75,30 @@ pub struct WaterVolumeComponent {
     /// the local interaction heightfield).
     #[property(category = "Bounds")]
     pub bounded: bool,
+    /// A river's or lake's surface that follows the land: a `.watersurface`
+    /// file (`helio_water_api::surface`), relative to the project. Set, the
+    /// volume draws that surface, in the owner's space (its translation),
+    /// instead of a flat surface at the rest height; it is seen from above
+    /// (no underwater view) and reflects the sky and the screen, not a
+    /// planar capture. Empty: a flat surface.
+    #[property(category = "Bounds")]
+    pub surface_file: String,
+
+    /// The surface file as the world resolves it: set from `surface_file`,
+    /// never saved.
+    #[serde(skip)]
+    pub surface_asset: AssetId,
+    /// Which file the surface pools hold; the id their GPU copy is interned under.
+    #[serde(skip)]
+    pub surface_key: WaterSurfaceKey,
+    /// The surface's vertices, `[x, y, z, depth]` in the owner's space.
+    #[gpu(buffer = "water_surface_vertices", mirror = Once, content_id = "surface_key")]
+    #[serde(skip)]
+    pub surface_vertices: Arc<[[f32; 4]]>,
+    /// The surface's triangles, three indices each into `surface_vertices`.
+    #[gpu(buffer = "water_surface_indices", mirror = Once, content_id = "surface_key")]
+    #[serde(skip)]
+    pub surface_indices: Arc<[u32]>,
 
     // ── Waves ───────────────────────────────────────────────────────────
     /// Peak wave displacement in metres, above and below the rest height.
@@ -128,6 +167,11 @@ pub struct WaterVolumeComponent {
     pub foam_threshold: f32,
     #[property(min = 0.0, max = 5.0, step = 0.01, category = "Visual")]
     pub foam_amount: f32,
+    /// White water where the water is shallower than this (m), on a surface
+    /// given as a mesh (a river): depth per pixel, the surface down to the
+    /// ground behind it. 0 = none; 0.14 is a rapid's riffles and edges.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Visual")]
+    pub shallow_foam_depth: f32,
 
     // ── Reflection / refraction ─────────────────────────────────────────
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Reflection")]
@@ -193,6 +237,11 @@ impl Default for WaterVolumeComponent {
             size: [200.0, 60.0, 200.0],
             surface_height_offset: 0.0,
             bounded: false,
+            surface_file: String::new(),
+            surface_asset: AssetId::ZERO,
+            surface_key: WaterSurfaceKey::default(),
+            surface_vertices: Arc::from([]),
+            surface_indices: Arc::from([]),
             wave_amplitude: 0.5,
             wave_frequency: 0.3,
             wave_speed: 1.5,
@@ -214,6 +263,7 @@ impl Default for WaterVolumeComponent {
             // Jacobian bias / scale of Ultra-Water's whitecap term.
             foam_threshold: 0.05,
             foam_amount: 1.3,
+            shallow_foam_depth: 0.0,
             reflection_strength: 0.8,
             refraction_strength: 0.06,
             fresnel_power: 5.0,
@@ -281,14 +331,24 @@ impl WaterVolumeComponent {
                 self.caustics_scale,
                 self.caustics_speed,
             ],
-            fog_params: [self.fog_density, self.god_rays_intensity, 0.0, 0.0],
+            fog_params: [
+                self.fog_density,
+                self.god_rays_intensity,
+                self.surface_reach(),
+                0.0,
+            ],
             sim_params: [
                 self.ior,
                 self.caustics_intensity,
                 self.fresnel_min,
                 self.density,
             ],
-            shadow_params: [self.shadow_rim, self.shadow_hitbox, self.shadow_ao, 0.0],
+            shadow_params: [
+                self.shadow_rim,
+                self.shadow_hitbox,
+                self.shadow_ao,
+                self.shallow_foam_depth.max(0.0),
+            ],
             sun_direction: [0.0; 4],
             ssr_params: [
                 self.ssr_enabled as u32 as f32,
@@ -303,15 +363,130 @@ impl WaterVolumeComponent {
                 self.wind_strength,
                 if self.use_global_wind { 0.0 } else { 1.0 },
             ],
-            // z: bounded (`water_volume_covers`); the join writes xy.
-            world_phase: [0.0, 0.0, if self.bounded { 1.0 } else { 0.0 }, 0.0],
+            // z: bounded (`water_volume_covers`); w: the surface is a mesh
+            // (the join replaces the 1 with the volume's row + 1, where its
+            // surface pools' handles are); the join writes xy.
+            world_phase: [
+                0.0,
+                0.0,
+                if self.bounded { 1.0 } else { 0.0 },
+                if self.has_surface_mesh() { 1.0 } else { 0.0 },
+            ],
         }
+    }
+
+    /// How far the surface mesh reaches from the owner, in metres: the
+    /// farthest vertex (zero without a mesh). The renderer reads it from the
+    /// row (`fog_params.z`) to tell where the surface can show.
+    pub fn surface_reach(&self) -> f32 {
+        self.surface_vertices
+            .iter()
+            .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
+            .fold(0.0, f32::max)
+    }
+
+    /// Whether the volume draws a loaded surface mesh (`surface_file`).
+    pub fn has_surface_mesh(&self) -> bool {
+        !self.surface_indices.is_empty()
     }
 }
 
 // The plugin's root crate registers the class (`submit_world_component!`).
-#[world_component]
+#[world_component(decode = decode, property_written = property_written)]
 impl WaterVolumeComponent {}
+
+/// Points the volume at the surface file `surface_file` names; the world
+/// loads and binds it.
+fn attach(component: &mut WaterVolumeComponent) {
+    let file = component.surface_file.trim();
+    component.surface_asset = if file.is_empty() {
+        AssetId::ZERO
+    } else {
+        match engine_state::get_project_path() {
+            Some(root) => surface_asset_of(&source_path(&root, file)),
+            None => {
+                tracing::warn!("WaterVolumeComponent: no project path, cannot resolve '{file}'");
+                AssetId::ZERO
+            }
+        }
+    };
+    if component.surface_asset == AssetId::ZERO {
+        clear_surface(component);
+    }
+}
+
+fn clear_surface(component: &mut WaterVolumeComponent) {
+    component.surface_key = WaterSurfaceKey::default();
+    component.surface_vertices = Arc::from([]);
+    component.surface_indices = Arc::from([]);
+}
+
+/// The absolute path of a project-relative file (an absolute one stays).
+fn source_path(project_root: &str, file: &str) -> String {
+    let path = std::path::Path::new(file);
+    let abs = if path.is_absolute() { path.to_path_buf() } else { std::path::Path::new(project_root).join(path) };
+    abs.to_string_lossy().into_owned()
+}
+
+fn decode(data: &serde_json::Value) -> Result<WaterVolumeComponent, String> {
+    let mut component: WaterVolumeComponent = pulsar_world_registry::decode_json(data)?;
+    attach(&mut component);
+    Ok(component)
+}
+
+/// A write to `surface_file` (or the whole value) loads the file it now names.
+fn property_written(component: &mut WaterVolumeComponent, property: Option<&str>) {
+    if matches!(property, None | Some("surface_file")) {
+        attach(component);
+    }
+}
+
+/// Decodes a `.watersurface` file (the asset loader; runs on a worker).
+pub fn load_surface(source: &str) -> Result<AssetPayload, String> {
+    let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source))
+        .map_err(|e| format!("reading '{source}': {e}"))?;
+    let mesh = helio_water_api::WaterSurfaceMesh::decode(&bytes).map_err(|e| format!("'{source}': {e}"))?;
+    Ok(Arc::new(mesh))
+}
+
+/// Bytes a decoded surface holds, for the cache budget.
+pub fn surface_payload_size(payload: &AssetPayload) -> usize {
+    payload
+        .downcast_ref::<helio_water_api::WaterSurfaceMesh>()
+        .map_or(0, |mesh| mesh.vertices.len() * 16 + mesh.indices.len() * 4)
+}
+
+/// Takes in the loaded (or failed) surface file.
+pub fn bind_surface(component: &mut WaterVolumeComponent, view: &AssetView) {
+    if view.id != component.surface_asset {
+        return;
+    }
+    let Some(mesh) = view.payload::<helio_water_api::WaterSurfaceMesh>() else {
+        tracing::warn!("WaterVolumeComponent: '{}' is unavailable ({:?})", component.surface_file, view.state);
+        clear_surface(component);
+        return;
+    };
+    // The key names this content: a rewritten file is a new key.
+    let bytes = mesh.encode();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in &bytes {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    component.surface_key = WaterSurfaceKey((u128::from(hash) << 64) | bytes.len() as u128);
+    component.surface_vertices = Arc::from(mesh.vertices.as_slice());
+    component.surface_indices = Arc::from(mesh.indices.as_slice());
+}
+
+/// Registers the surface asset kind's binding with SceneDB. The loader is the
+/// plugin root's `AssetLoaderRegistration`.
+pub fn register_surface_binding() {
+    pulsar_scenedb::register_binding::<WaterVolumeComponent>(WATER_SURFACE_ASSET_KIND, bind_surface);
+}
+
+/// The asset a volume's surface file names, declared so the world loads it.
+pub fn surface_asset_of(file: &str) -> AssetId {
+    helio_component::asset_component::declared_asset_id(WATER_SURFACE_ASSET_KIND, file)
+}
 
 #[cfg(test)]
 mod tests {
@@ -330,6 +505,14 @@ mod tests {
         assert_eq!(&row.bounds_min[0..3], &[-5.0, -2.0, -5.0]);
         assert_eq!(&row.bounds_max[0..3], &[5.0, 2.0, 5.0]);
         assert_eq!(row.bounds_max[3], 1.0);
+    }
+
+    #[test]
+    fn the_row_publishes_how_far_a_surface_mesh_reaches() {
+        let mut component = WaterVolumeComponent::default();
+        assert_eq!(component.local_gpu().fog_params[2], 0.0, "a flat surface has no mesh");
+        component.surface_vertices = Arc::from([[3.0, 0.0, 4.0, 1.0], [0.0, -1.0, 0.0, 1.0]]);
+        assert_eq!(component.local_gpu().fog_params[2], 5.0);
     }
 
     #[test]
@@ -352,6 +535,46 @@ mod tests {
             ..component
         };
         assert_eq!(own.local_gpu().wind_params[3], 1.0);
+    }
+
+    #[test]
+    fn a_loaded_surface_mesh_marks_the_row() {
+        let mut water = WaterVolumeComponent::default();
+        assert_eq!(water.local_gpu().world_phase[3], 0.0, "flat by default");
+        water.surface_vertices = Arc::from([[0.0, 0.0, 0.0, 1.0]; 3].as_slice());
+        water.surface_indices = Arc::from([0u32, 1, 2].as_slice());
+        assert_eq!(water.local_gpu().world_phase[3], 1.0);
+    }
+
+    #[test]
+    fn the_surface_file_round_trips_and_the_meshes_do_not_save() {
+        let water = WaterVolumeComponent {
+            surface_file: "scene/river.watersurface".into(),
+            surface_indices: Arc::from([0u32, 1, 2].as_slice()),
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(&water).unwrap();
+        assert_eq!(saved["surface_file"], "scene/river.watersurface");
+        assert!(saved.get("surface_indices").is_none());
+        let loaded: WaterVolumeComponent = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.surface_file, water.surface_file);
+        assert!(!loaded.has_surface_mesh(), "the mesh comes from the file, bound later");
+    }
+
+    #[test]
+    fn the_loader_decodes_a_surface_file() {
+        let mesh = helio_water_api::WaterSurfaceMesh {
+            vertices: vec![[0.0, 1.0, 0.0, 0.5], [1.0, 1.0, 0.0, 0.0], [0.0, 1.0, 1.0, 0.2]],
+            indices: vec![0, 2, 1],
+        };
+        let path = std::env::temp_dir().join(format!("water_surface_test_{}.watersurface", std::process::id()));
+        std::fs::write(&path, mesh.encode()).unwrap();
+        let payload = load_surface(path.to_str().unwrap()).unwrap();
+        assert_eq!(payload.downcast_ref::<helio_water_api::WaterSurfaceMesh>().unwrap(), &mesh);
+        assert_eq!(surface_payload_size(&payload), 3 * 16 + 3 * 4);
+        std::fs::write(&path, b"nonsense").unwrap();
+        assert!(load_surface(path.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

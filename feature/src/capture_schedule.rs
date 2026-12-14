@@ -13,6 +13,7 @@ use std::sync::Arc;
 use glam::{DVec3, Vec3};
 use helio_core::gpu_cache::{PooledBuffer, ReadbackPool};
 
+use crate::reach::{self, Reach, ReachRow};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES, WATER_VOLUMES};
 
 const ROW_BYTES: u64 = std::mem::size_of::<GpuWaterVolume>() as u64;
@@ -35,11 +36,7 @@ impl PlacedVolume {
         }
         let min = (self.min - origin).as_vec3();
         let max = (self.max - origin).as_vec3();
-        planes.iter().all(|plane| {
-            let normal = Vec3::new(plane[0], plane[1], plane[2]);
-            let farthest = Vec3::select(normal.cmpge(Vec3::ZERO), max, min);
-            normal.dot(farthest) + plane[3] >= 0.0
-        })
+        reach::box_in_frustum(planes, min, max)
     }
 }
 
@@ -57,6 +54,11 @@ pub(super) struct WaterInView {
     readbacks: ReadbackPool,
     pending: Option<Pending>,
     volumes: Option<Vec<PlacedVolume>>,
+    /// The same rows as what decides where the water can show
+    /// ([`reach`]), and the frame origin they were placed at.
+    reach_rows: Option<(DVec3, Vec<ReachRow>)>,
+    /// Consecutive readbacks that agreed on `reach_rows`.
+    reach_settled: u32,
 }
 
 impl WaterInView {
@@ -65,6 +67,8 @@ impl WaterInView {
             readbacks: ReadbackPool::new("Water Volume Bounds Readback"),
             pending: None,
             volumes: None,
+            reach_rows: None,
+            reach_settled: 0,
         }
     }
 
@@ -99,14 +103,17 @@ impl WaterInView {
             return;
         }
         let origin = pending.origin;
-        let volumes = match pending.buffer.slice(..).get_mapped_range() {
+        let (volumes, reach_rows) = match pending.buffer.slice(..).get_mapped_range() {
             Ok(bytes) => {
                 let whole = (bytes.len() as u64 / ROW_BYTES * ROW_BYTES) as usize;
-                bytemuck::pod_collect_to_vec::<u8, GpuWaterVolume>(&bytes[..whole])
-                    .iter()
-                    .take(MAX_SIM_VOLUMES as usize)
-                    .filter_map(|row| placed(row, origin))
-                    .collect()
+                let rows = bytemuck::pod_collect_to_vec::<u8, GpuWaterVolume>(&bytes[..whole]);
+                let rows = &rows[..rows.len().min(MAX_SIM_VOLUMES as usize)];
+                (
+                    rows.iter()
+                        .filter_map(|row| placed(row, origin))
+                        .collect::<Vec<_>>(),
+                    rows.iter().filter_map(ReachRow::of).collect::<Vec<_>>(),
+                )
             }
             // Unreadable: keep capturing every frame until a readback reads.
             Err(_) => {
@@ -118,6 +125,31 @@ impl WaterInView {
         pending.buffer.unmap();
         self.pending = None;
         self.volumes = Some(volumes);
+        let rows = Some((origin, reach_rows));
+        self.reach_settled = if rows == self.reach_rows {
+            self.reach_settled.saturating_add(1)
+        } else {
+            0
+        };
+        self.reach_rows = rows;
+    }
+
+    /// What of the water can show in the view of `planes` at `origin`
+    /// ([`reach::judge`]); everything until two readbacks of the volumes
+    /// agree (nothing known yet, or a volume is moving). `margin_of` is the
+    /// surface's displacement for a volume of the given wave amplitude.
+    pub(super) fn reach(
+        &self,
+        planes: &[[f32; 4]; 6],
+        origin: DVec3,
+        margin_of: impl Fn(f32) -> f64,
+    ) -> Reach {
+        match &self.reach_rows {
+            Some((row_origin, rows)) if self.reach_settled >= 1 => {
+                reach::judge(rows, *row_origin, planes, origin, margin_of)
+            }
+            _ => Reach::ALL,
+        }
     }
 
     fn request(&mut self, views: &mut helio_core::ViewContext<'_>) {
@@ -126,6 +158,9 @@ impl WaterInView {
         }
         let Some(rows) = views.scene_buffers.get(WATER_VOLUMES.key()) else {
             self.volumes = Some(Vec::new());
+            // No rows yet: nothing is known when they appear (two frames on).
+            self.reach_rows = None;
+            self.reach_settled = 0;
             return;
         };
         let size = (ROW_BYTES * u64::from(MAX_SIM_VOLUMES)).min(rows.buffer.size());
@@ -145,8 +180,13 @@ impl WaterInView {
     }
 }
 
-/// A placed row's world bounds; `None` for an empty row (no extent).
+/// A placed row's world bounds; `None` for an empty row (no extent) and for a
+/// volume whose surface is a mesh (`world_phase.w`): the capture mirrors the
+/// flat surface's plane, which a mesh surface does not reflect from.
 fn placed(row: &GpuWaterVolume, origin: DVec3) -> Option<PlacedVolume> {
+    if row.world_phase[3] > 0.5 {
+        return None;
+    }
     let min = DVec3::new(
         f64::from(row.bounds_min[0]),
         f64::from(row.bounds_min[1]),
@@ -206,5 +246,42 @@ mod tests {
         assert!(placed(&GpuWaterVolume::zeroed(), DVec3::ZERO).is_none());
     }
 
+    #[test]
+    fn a_mesh_surface_asks_for_no_capture() {
+        let mut row = GpuWaterVolume::zeroed();
+        row.bounds_min = [-5.0, -5.0, -5.0, 0.0];
+        row.bounds_max = [5.0, 5.0, 5.0, 0.0];
+        assert!(placed(&row, DVec3::ZERO).is_some());
+        row.world_phase[3] = 4.0;
+        assert!(placed(&row, DVec3::ZERO).is_none());
+    }
+
     use bytemuck::Zeroable;
+
+    #[test]
+    fn the_water_gate_opens_until_two_readbacks_agree_and_on_the_first_frame_back_in_view() {
+        let planes = planes_looking_down_negative_z();
+        let mut row = GpuWaterVolume::zeroed();
+        row.bounds_min = [-5.0, -5.0, 45.0, 0.0];
+        row.bounds_max = [5.0, 5.0, 55.0, 0.0];
+        row.world_phase[2] = 1.0;
+        let rows = vec![ReachRow::of(&row).unwrap()];
+        let mut gate = WaterInView::new();
+        let none = |_: f32| 0.0;
+        // Nothing read back yet: everything runs.
+        assert_eq!(gate.reach(&planes, DVec3::ZERO, none), Reach::ALL);
+        // One readback of a pool behind the camera: still unproven.
+        gate.reach_rows = Some((DVec3::ZERO, rows.clone()));
+        gate.reach_settled = 0;
+        assert_eq!(gate.reach(&planes, DVec3::ZERO, none), Reach::ALL);
+        // Two agree: the pool is behind the view, nothing runs.
+        gate.reach_settled = 1;
+        assert!(!gate.reach(&planes, DVec3::ZERO, none).surface);
+        // The camera turns to face it: the very next frame runs everything,
+        // with the same rows (a still volume needs no new readback).
+        let turned = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::Z, Vec3::Y);
+        let proj = helio_core::depth::perspective(1.0, 1.0, 0.1);
+        let facing = helio_core::depth::frustum_planes((proj * turned).to_cols_array());
+        assert!(gate.reach(&facing, DVec3::ZERO, none).surface);
+    }
 }

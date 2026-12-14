@@ -43,8 +43,7 @@ fn classify() {
         let bit = 1u << slot;
         var is_live = false;
         if slot < arrayLength(&volumes) {
-            let volume = volumes[slot];
-            is_live = any(volume.bounds_max.xyz - volume.bounds_min.xyz > vec3f(1e-4));
+            is_live = water_volume_live(volumes[slot]);
         }
         if is_live {
             mask |= bit;
