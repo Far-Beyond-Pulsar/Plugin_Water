@@ -1,4 +1,6 @@
 //!use helio_prelude
+//!use frame_surface
+//!use frame_bsdf
 //!use water_volume
 //!use water_shore_surface
 //!use helio_hiz
@@ -381,20 +383,22 @@ fn water_sun_specular(
     world_xz: vec2f,
     camera_distance: f32,
 ) -> vec3f {
-    let no_v = max(dot(normal, -view_dir), 1e-4);
     let no_l = max(dot(normal, light_dir), 0.0);
     if no_l <= 0.0 { return vec3f(0.0); }
-    let half_vec = normalize(light_dir - view_dir);
-    let no_h = max(dot(normal, half_vec), 0.0);
-    let vo_h = max(dot(-view_dir, half_vec), 0.0);
     let a = max(alpha, 0.015);
-    let a2 = a * a;
-    let d0 = no_h * no_h * (a2 - 1.0) + 1.0;
-    let distribution = a2 / (HELIO_PI * d0 * d0);
-    let visibility = 0.5 / (no_l * sqrt(no_v * no_v * (1.0 - a2) + a2)
-        + no_v * sqrt(no_l * no_l * (1.0 - a2) + a2) + 1e-5);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - vo_h, 5.0);
-    var specular = vec3f(distribution * visibility * fresnel * no_l * HELIO_PI);
+    let alpha2 = vec2f(a);
+    let surf = surface_data(vec3f(0.0), normal, sqrt(a), 0.0, vec3f(0.0));
+    let frame = bsdf_frame(surf);
+    let lo = bsdf_local_view(frame, -view_dir);
+    let li = bsdf_to_local(frame, light_dir);
+    if li.z <= 0.0 { return vec3f(0.0); }
+    let h = normalize(lo + li);
+    let no_h = max(h.z, 0.0);
+    let vo_h = max(dot(lo, h), 0.0);
+    let distribution = bsdf_ggx_d(h, alpha2);
+    let visibility = bsdf_ggx_v(lo, li, alpha2);
+    let fresnel = bsdf_fresnel(vo_h, vec3f(0.02));
+    var specular = fresnel * (distribution * visibility * li.z * HELIO_PI);
 
     // Finite-facet glints: a Poisson draw estimates the number of sun-mirroring
     // microfacets in each pixel footprint. Dividing by the expected count
@@ -454,9 +458,9 @@ fn water_eval_local_light(
     world_pos: vec3f,
     normal: vec3f,
     foam_normal: vec3f,
-    view_dir: vec3f,
-    no_v: f32,
-    a2: f32,
+    frame: BsdfFrame,
+    lo: vec3f,
+    alpha2: vec2f,
     primary_sun: vec3f,
     acc: WaterLocalLighting,
 ) -> WaterLocalLighting {
@@ -474,17 +478,11 @@ fn water_eval_local_light(
     }
     var out = acc;
     out.diffuse += radiance * max(dot(foam_normal, arrival.L), 0.0) / HELIO_PI;
-    let no_l = max(dot(normal, arrival.L), 0.0);
-    if no_l <= 0.0 { return out; }
-    let h = (arrival.L - view_dir) / max(length(arrival.L - view_dir), 1e-4);
-    let no_h = max(dot(normal, h), 0.0);
-    let vo_h = max(dot(-view_dir, h), 0.0);
-    let d0 = no_h * no_h * (a2 - 1.0) + 1.0;
-    let distribution = a2 / (HELIO_PI * d0 * d0);
-    let visibility = 0.5 / (no_l * sqrt(no_v * no_v * (1.0 - a2) + a2)
-        + no_v * sqrt(no_l * no_l * (1.0 - a2) + a2) + 1e-5);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - vo_h, 5.0);
-    out.specular += radiance * distribution * visibility * fresnel * no_l;
+    let li = bsdf_to_local(frame, arrival.L);
+    if li.z <= 0.0 { return out; }
+    let h = normalize(lo + li);
+    let fresnel = bsdf_fresnel(max(dot(lo, h), 0.0), vec3f(0.02));
+    out.specular += radiance * bsdf_specular(alpha2, lo, li, fresnel);
     return out;
 }
 
@@ -499,14 +497,15 @@ fn water_local_lighting(
     sun_direction: vec3f,
 ) -> WaterLocalLighting {
     var result = WaterLocalLighting(vec3f(0.0), vec3f(0.0));
-    let no_v = max(dot(normal, -view_dir), 1e-4);
     let a = max(alpha, 0.015);
-    let a2 = a * a;
+    let alpha2 = vec2f(a);
+    let frame = bsdf_frame(surface_data(vec3f(0.0), normal, sqrt(a), 0.0, vec3f(0.0)));
+    let lo = bsdf_local_view(frame, -view_dir);
     let primary_sun = normalize(sun_direction);
     let h = light_zbin_header();
     for (var i = 0u; i < h.dir_count; i++) {
         let light = lights[light_zbin_dir_index(i)];
-        result = water_eval_local_light(light, world_pos, normal, foam_normal, view_dir, no_v, a2, primary_sun, result);
+        result = water_eval_local_light(light, world_pos, normal, foam_normal, frame, lo, alpha2, primary_sun, result);
     }
     if h.local_count == 0u || h.num_tiles_x == 0u || h.words_per_tile == 0u {
         return result;
@@ -525,7 +524,7 @@ fn water_local_lighting(
             let bit = countTrailingZeros(mask);
             mask &= mask - 1u;
             let light = lights[light_zbin_sorted_light(h, w * 32u + bit)];
-            result = water_eval_local_light(light, world_pos, normal, foam_normal, view_dir, no_v, a2, primary_sun, result);
+            result = water_eval_local_light(light, world_pos, normal, foam_normal, frame, lo, alpha2, primary_sun, result);
         }
     }
     return result;

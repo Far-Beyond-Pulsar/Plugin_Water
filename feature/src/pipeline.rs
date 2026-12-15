@@ -1197,6 +1197,8 @@ impl WaterSimPass {
             "Water Surface Shader",
             helio_core::include_wgsl!("../shaders/surface.wgsl"),
             &[
+                helio_frame_api::gbuffer::SURFACE_SNIPPET,
+                helio_frame_api::gbuffer::BSDF_SNIPPET,
                 crate::WATER_VOLUME_SNIPPET,
                 helio_pass_hiz::HIZ_SNIPPET,
                 WATER_SHORE_SNIPPET,

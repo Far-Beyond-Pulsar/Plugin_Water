@@ -58,6 +58,8 @@ fn local_lights_illuminate_water_without_a_sun() {
             .expect("test device");
         // Exercise the exact Z-bin + `light_arrival` evaluation path used in `surface.wgsl`.
         let source = r#"//!use helio_prelude
+//!use frame_surface
+//!use frame_bsdf
 //!use light_list
 //!use light_zbins
 //!use frame_sky
@@ -73,8 +75,8 @@ struct WaterLocalLighting {
 }
 
 fn eval_one(
-    light: GpuLight, world_pos: vec3f, normal: vec3f, foam_normal: vec3f,
-    view_dir: vec3f, no_v: f32, a2: f32, primary_sun: vec3f, acc: WaterLocalLighting,
+    light: GpuLight, world_pos: vec3f, foam_normal: vec3f,
+    frame: BsdfFrame, lo: vec3f, alpha2: vec2f, primary_sun: vec3f, acc: WaterLocalLighting,
 ) -> WaterLocalLighting {
     if light.color_intensity.w <= 0.0 || !helio_camera_sees_space(cameras[0], light_space(light)) {
         return acc;
@@ -86,17 +88,11 @@ fn eval_one(
     let arrival = light_arrival(light, world_pos);
     var out = acc;
     out.diffuse += arrival.radiance * max(dot(foam_normal, arrival.L), 0.0) / HELIO_PI;
-    let no_l = max(dot(normal, arrival.L), 0.0);
-    if no_l <= 0.0 { return out; }
-    let h = (arrival.L - view_dir) / max(length(arrival.L - view_dir), 1e-4);
-    let no_h = max(dot(normal, h), 0.0);
-    let vo_h = max(dot(-view_dir, h), 0.0);
-    let d0 = no_h * no_h * (a2 - 1.0) + 1.0;
-    let distribution = a2 / (HELIO_PI * d0 * d0);
-    let visibility = 0.5 / (no_l * sqrt(no_v * no_v * (1.0 - a2) + a2)
-        + no_v * sqrt(no_l * no_l * (1.0 - a2) + a2) + 1e-5);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - vo_h, 5.0);
-    out.specular += arrival.radiance * distribution * visibility * fresnel * no_l;
+    let li = bsdf_to_local(frame, arrival.L);
+    if li.z <= 0.0 { return out; }
+    let h = normalize(lo + li);
+    let fresnel = bsdf_fresnel(max(dot(lo, h), 0.0), vec3f(0.02));
+    out.specular += arrival.radiance * bsdf_specular(alpha2, lo, li, fresnel);
     return out;
 }
 
@@ -105,14 +101,15 @@ fn main() {
     let world_pos = vec3f(0.0);
     let normal = vec3f(0.0, 1.0, 0.0);
     let view_dir = vec3f(0.0, -1.0, 0.0);
-    let no_v = max(dot(normal, -view_dir), 1e-4);
     let a = max(0.1, 0.015);
-    let a2 = a * a;
+    let alpha2 = vec2f(a);
+    let frame = bsdf_frame(surface_data(vec3f(0.0), normal, sqrt(a), 0.0, vec3f(0.0)));
+    let lo = bsdf_local_view(frame, -view_dir);
     let primary_sun = vec3f(0.0, 1.0, 0.0);
     var lit = WaterLocalLighting(vec3f(0.0), vec3f(0.0));
     let h = light_zbin_header();
     for (var i = 0u; i < h.dir_count; i++) {
-        lit = eval_one(lights[light_zbin_dir_index(i)], world_pos, normal, normal, view_dir, no_v, a2, primary_sun, lit);
+        lit = eval_one(lights[light_zbin_dir_index(i)], world_pos, normal, frame, lo, alpha2, primary_sun, lit);
     }
     if h.local_count > 0u && h.num_tiles_x > 0u && h.words_per_tile > 0u {
         let range = light_zbin_range(light_zbin_of(h, 2.0));
@@ -125,7 +122,7 @@ fn main() {
                     let bit = countTrailingZeros(mask);
                     mask &= mask - 1u;
                     let light = lights[light_zbin_sorted_light(h, w * 32u + bit)];
-                    lit = eval_one(light, world_pos, normal, normal, view_dir, no_v, a2, primary_sun, lit);
+                    lit = eval_one(light, world_pos, normal, frame, lo, alpha2, primary_sun, lit);
                 }
             }
         }
@@ -139,6 +136,8 @@ fn main() {
             "Water local light regression",
             source,
             &[
+                helio_frame_api::gbuffer::SURFACE_SNIPPET,
+                helio_frame_api::gbuffer::BSDF_SNIPPET,
                 helio_light_api::LIGHT_LIST_SNIPPET,
                 helio_light_api::LIGHT_ZBINS_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
