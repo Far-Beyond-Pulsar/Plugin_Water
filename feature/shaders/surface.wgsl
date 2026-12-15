@@ -5,8 +5,9 @@
 //!use frame_sky
 //!use water_sky
 //!use water_query
-//!use water_lights
 //!use light_list
+//!use light_zbins
+//!use sun_occlusion
 //
 // Water surface — above-water and underwater views.
 //
@@ -55,7 +56,11 @@ struct OceanPhase { patches: array<vec4f, 4> }
 @group(0) @binding(20) var planar_reflection_tex: texture_2d<f32>;
 @group(0) @binding(25) var<uniform> sky_frame: SkyFrame;
 @group(0) @binding(27) var sky_view_lut: texture_2d<f32>;
-@group(0) @binding(28) var<storage, read> water_lights: array<GpuLight>;
+@group(0) @binding(28) var<storage, read> lights: array<GpuLight>;
+@group(0) @binding(33) var<storage, read> light_zbin_data: array<u32>;
+@group(0) @binding(34) var sun_occlusion_maps: texture_2d<f32>;
+@group(0) @binding(35) var<storage, read> sun_occlusion_pages: array<u32>;
+@group(0) @binding(36) var<uniform> sun_occlusion_frame: SunOcclusionFrame;
 fn water_sky_lut(uv: vec2f) -> vec3f {
     return textureSampleLevel(sky_view_lut, shared_samp, uv, 0.0).rgb;
 }
@@ -426,17 +431,120 @@ fn water_sun_specular(
     return specular * water_sun_radiance(light_dir);
 }
 
+fn water_sun_occlusion(world_pos: vec3f, normal: vec3f, light_dir: vec3f) -> f32 {
+    if sun_occlusion_frame.info.x <= 0.0 {
+        return 1.0;
+    }
+    let epoch_sun = -sun_occlusion_frame.epochs[0].forward.xyz;
+    if dot(normalize(light_dir), epoch_sun) <= 0.99 {
+        return 1.0;
+    }
+    let p_rel = world_pos - cameras[0].position_near.xyz;
+    let footprint = max(length(p_rel) * 0.002, 0.05);
+    return sun_occlusion(p_rel, normal, footprint);
+}
+
+struct WaterLocalLighting {
+    specular: vec3f,
+    diffuse: vec3f,
+}
+
+fn water_eval_local_light(
+    light: GpuLight,
+    world_pos: vec3f,
+    normal: vec3f,
+    foam_normal: vec3f,
+    view_dir: vec3f,
+    no_v: f32,
+    a2: f32,
+    primary_sun: vec3f,
+    acc: WaterLocalLighting,
+) -> WaterLocalLighting {
+    if light.color_intensity.w <= 0.0 || !helio_camera_sees_space(cameras[0], light_space(light)) {
+        return acc;
+    }
+    if light.light_type == LIGHT_DIRECTIONAL {
+        if sky_frame.planet.w >= 0.5 { return acc; }
+        if dot(-normalize(light.direction_outer.xyz), primary_sun) > 0.9999 { return acc; }
+    }
+    let arrival = light_arrival(light, world_pos);
+    var radiance = arrival.radiance;
+    if light.light_type == LIGHT_DIRECTIONAL {
+        radiance *= water_sun_occlusion(world_pos, normal, arrival.L);
+    }
+    var out = acc;
+    out.diffuse += radiance * max(dot(foam_normal, arrival.L), 0.0) / HELIO_PI;
+    let no_l = max(dot(normal, arrival.L), 0.0);
+    if no_l <= 0.0 { return out; }
+    let h = (arrival.L - view_dir) / max(length(arrival.L - view_dir), 1e-4);
+    let no_h = max(dot(normal, h), 0.0);
+    let vo_h = max(dot(-view_dir, h), 0.0);
+    let d0 = no_h * no_h * (a2 - 1.0) + 1.0;
+    let distribution = a2 / (HELIO_PI * d0 * d0);
+    let visibility = 0.5 / (no_l * sqrt(no_v * no_v * (1.0 - a2) + a2)
+        + no_v * sqrt(no_l * no_l * (1.0 - a2) + a2) + 1e-5);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - vo_h, 5.0);
+    out.specular += radiance * distribution * visibility * fresnel * no_l;
+    return out;
+}
+
+fn water_local_lighting(
+    frag_xy: vec2f,
+    view_z: f32,
+    world_pos: vec3f,
+    normal: vec3f,
+    foam_normal: vec3f,
+    view_dir: vec3f,
+    alpha: f32,
+    sun_direction: vec3f,
+) -> WaterLocalLighting {
+    var result = WaterLocalLighting(vec3f(0.0), vec3f(0.0));
+    let no_v = max(dot(normal, -view_dir), 1e-4);
+    let a = max(alpha, 0.015);
+    let a2 = a * a;
+    let primary_sun = normalize(sun_direction);
+    let h = light_zbin_header();
+    for (var i = 0u; i < h.dir_count; i++) {
+        let light = lights[light_zbin_dir_index(i)];
+        result = water_eval_local_light(light, world_pos, normal, foam_normal, view_dir, no_v, a2, primary_sun, result);
+    }
+    if h.local_count == 0u || h.num_tiles_x == 0u || h.words_per_tile == 0u {
+        return result;
+    }
+    let range = light_zbin_range(light_zbin_of(h, view_z));
+    if range.x > range.y || range.x >= h.local_count {
+        return result;
+    }
+    let max_s = min(range.y, h.local_count - 1u);
+    let tile = light_zbin_tile(h, frag_xy);
+    let w_first = range.x >> 5u;
+    let w_last = max_s >> 5u;
+    for (var w = w_first; w <= w_last; w++) {
+        var mask = light_zbin_tile_word(h, tile, w, range.x, max_s);
+        while mask != 0u {
+            let bit = countTrailingZeros(mask);
+            mask &= mask - 1u;
+            let light = lights[light_zbin_sorted_light(h, w * 32u + bit)];
+            result = water_eval_local_light(light, world_pos, normal, foam_normal, view_dir, no_v, a2, primary_sun, result);
+        }
+    }
+    return result;
+}
+
 fn water_all_sun_specular(
+    world_pos: vec3f,
     normal: vec3f, view_dir: vec3f, fallback_light_dir: vec3f,
     alpha: f32, world_xz: vec2f, camera_distance: f32,
 ) -> vec3f {
     if sky_frame.planet.w < 0.5 {
-        return water_sun_specular(normal, view_dir, fallback_light_dir, alpha, world_xz, camera_distance);
+        return water_sun_specular(normal, view_dir, fallback_light_dir, alpha, world_xz, camera_distance)
+            * water_sun_occlusion(world_pos, normal, fallback_light_dir);
     }
     var result = vec3f(0.0);
     for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
         let light_dir = sky_frame.directional_lights[i * 3u].xyz;
-        result += water_sun_specular(normal, view_dir, light_dir, alpha, world_xz, camera_distance);
+        result += water_sun_specular(normal, view_dir, light_dir, alpha, world_xz, camera_distance)
+            * water_sun_occlusion(world_pos, normal, light_dir);
     }
     return result;
 }
@@ -1039,7 +1147,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let light_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let sss_sun = water_sun_radiance(light_dir);
+            let sun_vis = water_sun_occlusion(in.world_pos, normal, light_dir);
+            let sss_sun = water_sun_radiance(light_dir) * sun_vis;
             let n_dot_l = dot(normal, light_dir);
             let sss_k1 = 1.6 * crest_h
                 * pow(clamp(dot(light_dir, -view_dir), 0.0, 1.0), 4.0)
@@ -1049,7 +1158,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
                 + 0.05 * max(n_dot_l, 0.0) * vol.water_color.rgb * sss_sun;
         }
     } else {
-        let sss_sun = water_sun_radiance(light_dir);
+        let sun_vis = water_sun_occlusion(in.world_pos, normal, light_dir);
+        let sss_sun = water_sun_radiance(light_dir) * sun_vis;
         let n_dot_l = dot(normal, light_dir);
         let sss_k1 = 1.6 * crest_h
             * pow(clamp(dot(light_dir, -view_dir), 0.0, 1.0), 4.0)
@@ -1070,6 +1180,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let fresnel = water_fresnel(normal, view_dir, alpha) * water_shore_factor(path, vol);
     var color   = mix(through_water, reflected, fresnel)
                 + water_all_sun_specular(
+                    in.world_pos,
                     normal, view_dir, light_dir, alpha, in.surface_xz,
                     distance(in.world_pos, cameras[0].position_near.xyz));
 
@@ -1101,7 +1212,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let foam_normal = normalize(normal - vec3f(foam.gradient.x, 0.0, foam.gradient.y)
         * (0.03 + 0.12 * foam_density));
     let local_lighting = water_local_lighting(
-        in.world_pos, normal, foam_normal, view_dir, alpha, light_dir);
+        in.position.xy, view_z, in.world_pos, normal, foam_normal, view_dir, alpha, light_dir);
     color += local_lighting.specular;
     let foam_ao = mix(0.45, 1.0, smoothstep(0.15, 0.75, foam.billow));
     let foam_solid = smoothstep(0.2, 0.9, foam_density * (0.55 + 0.7 * foam.billow));
@@ -1114,14 +1225,14 @@ fn fs_above(in: VertexOutput) -> vec4f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let foam_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let foam_sun = water_sun_radiance(foam_dir);
+            let foam_sun = water_sun_radiance(foam_dir) * water_sun_occlusion(in.world_pos, foam_normal, foam_dir);
             foam_light += foam_sun * (0.15 + 0.85 * clamp(dot(foam_normal, foam_dir) * 0.8 + 0.2, 0.0, 1.0))
                 * mix(foam_ao, 1.0, 0.4);
             foam_light += foam_sun * pow(clamp(dot(foam_dir, -view_dir), 0.0, 1.0), 4.0)
                 * 0.4 * (1.0 - foam_solid);
         }
     } else {
-        let foam_sun = water_sun_radiance(light_dir);
+        let foam_sun = water_sun_radiance(light_dir) * water_sun_occlusion(in.world_pos, foam_normal, light_dir);
         foam_light += foam_sun * (0.15 + 0.85 * clamp(dot(foam_normal, light_dir) * 0.8 + 0.2, 0.0, 1.0))
             * mix(foam_ao, 1.0, 0.4);
         foam_light += foam_sun * pow(clamp(dot(light_dir, -view_dir), 0.0, 1.0), 4.0)
@@ -1212,8 +1323,9 @@ fn fs_under(in: VertexOutput) -> vec4f {
     below_color *= max(vol.water_color.rgb, vec3f(0.02));
 
     let escape_factor = select(0.0, 1.0, escapes);
+    let under_view_z = max(-(cameras[0].view * vec4f(in.world_pos, 1.0)).z, cameras[0].position_near.w);
     let local_lighting = water_local_lighting(
-        in.world_pos, normal, normal, view_dir, alpha, light_dir);
+        in.position.xy, under_view_z, in.world_pos, normal, normal, view_dir, alpha, light_dir);
     return vec4f(mix(below_color, above_color, (1.0 - fresnel) * escape_factor)
         + local_lighting.specular, 1.0);
 }

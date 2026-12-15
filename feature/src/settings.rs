@@ -4,9 +4,9 @@
 //! `features`).
 
 use helio_feature_api::BuildEnv;
-use helio_settings::{Choice, Group, Resolved, choice, number, pick, toggle};
+use helio_settings::{choice, number, pick, toggle, Choice, Group, Resolved};
 
-use crate::{MAX_WATER_SPRAY_EMITTERS, WaterSpraySettings};
+use crate::{WaterSpraySettings, MAX_WATER_SPRAY_EMITTERS};
 
 const SPRAY_DENSITIES: &[Choice] = &[
     choice("low", "Low"),

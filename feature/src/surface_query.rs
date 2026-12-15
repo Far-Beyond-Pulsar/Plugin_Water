@@ -165,8 +165,9 @@ impl WaterSurfaceQueries {
                 crate::pipeline::WATER_SHORE_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
                 crate::pipeline::WATER_SKY_SNIPPET,
-                crate::pipeline::WATER_LIGHTS_SNIPPET,
                 helio_light_api::LIGHT_LIST_SNIPPET,
+                helio_light_api::LIGHT_ZBINS_SNIPPET,
+                helio_light_api::SUN_OCCLUSION_SNIPPET,
                 WATER_QUERY_SNIPPET,
             ],
         );

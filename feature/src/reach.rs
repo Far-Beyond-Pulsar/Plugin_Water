@@ -123,9 +123,9 @@ pub fn box_in_frustum(planes: &[[f32; 4]; 6], min: Vec3, max: Vec3) -> bool {
 }
 
 fn sphere_in_frustum(planes: &[[f32; 4]; 6], center: Vec3, radius: f32) -> bool {
-    planes.iter().all(|plane| {
-        Vec3::new(plane[0], plane[1], plane[2]).dot(center) + plane[3] >= -radius
-    })
+    planes
+        .iter()
+        .all(|plane| Vec3::new(plane[0], plane[1], plane[2]).dot(center) + plane[3] >= -radius)
 }
 
 /// What of the water can show in a view of `planes` (frame space; `origin`
@@ -239,7 +239,10 @@ mod tests {
         // there is 12 m left of the axis, the pool's near side 6 m beyond it.
         let beside = pool_row(Vec3::new(-18.0, 0.0, -12.0), 2.0);
         assert_eq!(judged(&[beside], 0.0), NONE);
-        assert!(judged(&[beside], 8.0).surface, "its waves can displace into view");
+        assert!(
+            judged(&[beside], 8.0).surface,
+            "its waves can displace into view"
+        );
     }
 
     #[test]
@@ -253,7 +256,10 @@ mod tests {
         let mut off = pool_row(Vec3::new(0.0, 0.0, -20.0), 5.0);
         off.caustics_params[0] = 0.0;
         let reach = judged(&[off], 10.0);
-        assert!(reach.surface && !reach.caustics, "a volume without caustics casts none");
+        assert!(
+            reach.surface && !reach.caustics,
+            "a volume without caustics casts none"
+        );
     }
 
     #[test]
@@ -316,6 +322,8 @@ mod tests {
             choppiness: 0.0,
             ..OceanSpectrum::default()
         };
-        assert!(displacement_reach(&OceanSpectrum::default(), 0.0) > displacement_reach(&flat, 0.0));
+        assert!(
+            displacement_reach(&OceanSpectrum::default(), 0.0) > displacement_reach(&flat, 0.0)
+        );
     }
 }

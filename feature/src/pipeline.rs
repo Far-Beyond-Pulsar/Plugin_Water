@@ -1,6 +1,6 @@
 use crate::{
-    BLIT_WGSL, CASCADE_COUNT, MAX_SIM_VOLUMES, WaterSimPass, make_caustics_grid, make_top_grid,
-    vec4_vbl,
+    make_caustics_grid, make_top_grid, vec4_vbl, WaterSimPass, BLIT_WGSL, CASCADE_COUNT,
+    MAX_SIM_VOLUMES,
 };
 use bytemuck::Zeroable;
 use wgpu::util::DeviceExt;
@@ -14,9 +14,6 @@ pub const WATER_SHORE_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::w
 /// underside and the underwater medium.
 pub const WATER_SKY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use water_sky", "../shaders/water_sky.wgsl");
-
-pub const WATER_LIGHTS_SNIPPET: helio_core::shader::ShaderSnippet =
-    helio_core::wgsl_snippet!("//!use water_lights", "../shaders/water_lights.wgsl");
 
 fn storage_read_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -720,6 +717,16 @@ impl WaterSimPass {
                 vertex_storage_read_entry(30),
                 vertex_storage_read_entry(31),
                 vertex_storage_read_entry(32),
+                // Z-binned light culling + terrain sun occlusion (keeps
+                // fragment sampled textures at 16, within WebGPU baseline).
+                storage_read_entry(33),
+                texture_entry(
+                    34,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                    wgpu::TextureViewDimension::D2,
+                ),
+                storage_read_entry(35),
+                uniform_buffer_entry(36, helio_light_api::SUN_OCCLUSION_FRAME_BYTES),
             ],
         });
         let fallback_sky_view_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -763,6 +770,9 @@ impl WaterSimPass {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let fallback_zbin_data = helio_light_api::zbin_stand_in(device);
+        let (fallback_sun_maps, fallback_sun_pages, fallback_sun_frame) =
+            helio_light_api::sun_occlusion_stand_in(device);
         let fallback_atmosphere = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Water No Atmosphere"),
             size: helio_frame_api::lighting::sky::SKY_FRAME_BYTES,
@@ -1192,8 +1202,9 @@ impl WaterSimPass {
                 WATER_SHORE_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
                 WATER_SKY_SNIPPET,
-                WATER_LIGHTS_SNIPPET,
                 helio_light_api::LIGHT_LIST_SNIPPET,
+                helio_light_api::LIGHT_ZBINS_SNIPPET,
+                helio_light_api::SUN_OCCLUSION_SNIPPET,
             ],
         );
 
@@ -1576,11 +1587,8 @@ impl WaterSimPass {
             make_caustics_grid(device, 64, 7),
             make_caustics_grid(device, 32, 8),
         ];
-        let [
-            (caustics_vbuf_near, caustics_ibuf_near, caustics_index_near),
-            (caustics_vbuf_mid, caustics_ibuf_mid, caustics_index_mid),
-            (caustics_vbuf_deep, caustics_ibuf_deep, caustics_index_deep),
-        ] = caustics_meshes;
+        let [(caustics_vbuf_near, caustics_ibuf_near, caustics_index_near), (caustics_vbuf_mid, caustics_ibuf_mid, caustics_index_mid), (caustics_vbuf_deep, caustics_ibuf_deep, caustics_index_deep)] =
+            caustics_meshes;
         let caustics_vbufs = [caustics_vbuf_near, caustics_vbuf_mid, caustics_vbuf_deep];
         let caustics_ibufs = [caustics_ibuf_near, caustics_ibuf_mid, caustics_ibuf_deep];
         let caustics_index_counts = [caustics_index_near, caustics_index_mid, caustics_index_deep];
@@ -1740,6 +1748,10 @@ impl WaterSimPass {
             caustics_sampler,
             fallback_atmosphere,
             fallback_lights,
+            fallback_zbin_data,
+            fallback_sun_maps,
+            fallback_sun_pages,
+            fallback_sun_frame,
             _fallback_sky_view_tex: fallback_sky_view_tex,
             fallback_sky_view,
             _fallback_aerial_tex: fallback_aerial_tex,
