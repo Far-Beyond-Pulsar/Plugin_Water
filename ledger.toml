@@ -103,3 +103,35 @@ disposition = "keep: bodies on the WaterSim collision channel, joined on the GPU
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_channel_push_the_water); plugins/vendor/water/tests/scene_rows.rs (bodies_on_the_water_sim_channel_become_water_hitboxes)"
 status = "verified"
+
+# -- Water surface GPU buffer rows (Pulsar-Native#2312 gate run) --
+
+[[buffer]]
+key = "water_surface_indices"
+producers = ["WaterVolumeComponent"]
+consumers = []
+owner = "plugins/vendor/water/component"
+disposition = "keep: WaterVolumeComponent's surface geometry rows; producer and consumer columns are the ones the source declares"
+target_contract = "none: no contract doc or named test covers the water surface rows yet"
+test = "none: no contract doc or named test covers the water surface rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "water_surface_vertices"
+producers = ["WaterVolumeComponent"]
+consumers = []
+owner = "plugins/vendor/water/component"
+disposition = "keep: WaterVolumeComponent's surface geometry rows; producer and consumer columns are the ones the source declares"
+target_contract = "none: no contract doc or named test covers the water surface rows yet"
+test = "none: no contract doc or named test covers the water surface rows yet"
+status = "unverified"
+
+[[site]]
+pattern = "asset-binding"
+file = "plugins/vendor/water/component/src/component.rs"
+count = 1
+owner = "plugins/vendor/water/component/src/component.rs"
+disposition = "keep: the water component's own asset binding"
+target_contract = "none: no contract doc or named test covers the water surface rows yet"
+test = "none: no named test covers this site"
+status = "unverified"
