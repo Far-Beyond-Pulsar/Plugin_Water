@@ -258,10 +258,11 @@ impl OceanFft {
             "Ultra Water FFT Fullscreen VS",
             helio_core::include_wgsl!("../shaders/fullscreen.vert.wgsl"),
         );
-        let init_shader = helio_core::shader::module(
+        let init_shader = helio_core::shader::module_with(
             device,
             "Ultra Water Spectrum Init FS",
             helio_core::include_wgsl!("../shaders/ocean_init.wgsl"),
+            &[helio_frame_api::sampling::HASH_SNIPPET],
         );
         let evolve_shader = helio_core::shader::module(
             device,
@@ -1108,7 +1109,10 @@ mod lazy_tests {
     #[test]
     fn a_released_ocean_keeps_its_authored_spectrum_without_gpu_state() {
         let mut ocean = LazyOcean::default();
-        assert!(!ocean.is_allocated(), "nothing is allocated before water joins");
+        assert!(
+            !ocean.is_allocated(),
+            "nothing is allocated before water joins"
+        );
         let mut spectrum = OceanSpectrum::default();
         spectrum.wind_speed = 17.5;
         ocean.set_spectrum(spectrum);

@@ -1,5 +1,7 @@
+//!use frame_hash
 // Ultra-Water's Tessendorf spectrum initialization, translated from GLSL.
-// A four-cascade 256² atlas is initialized in one draw with stable PCG noise.
+// A four-cascade 256² atlas is initialized in one draw with stable noise
+// from the frame's hash (`frame_hash2`, pcg2d).
 
 struct SpectrumUniform {
     spec_a: array<vec4f, 2>, // scale, direction, spreading blend, swell
@@ -17,19 +19,8 @@ const PI: f32 = 3.14159265359;
 const G: f32 = 9.81;
 const ST: f32 = 7.4e-5;
 
-fn pcg2d(input: vec2u) -> vec2u {
-    var v = input * 1664525u + vec2u(1013904223u);
-    v.x += v.y * 1664525u;
-    v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2u(16u));
-    v.x += v.y * 1664525u;
-    v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2u(16u));
-    return v;
-}
-
 fn gaussian(id: vec2i, cascade: u32) -> vec2f {
-    let h = pcg2d(vec2u(id) + vec2u(cascade * 7919u, cascade * 104729u) + vec2u(u.seed));
+    let h = frame_hash2(vec2u(id) + vec2u(cascade * 7919u, cascade * 104729u) + vec2u(u.seed));
     let u1 = (f32(h.x) + 1.0) / 4294967296.0;
     let u2 = f32(h.y) / 4294967296.0;
     let r = sqrt(-2.0 * log(u1));

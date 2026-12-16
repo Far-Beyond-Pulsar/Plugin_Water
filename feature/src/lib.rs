@@ -18,8 +18,8 @@ mod capture_schedule;
 pub mod components;
 pub mod gpu_types;
 pub mod ocean_fft;
-pub mod reactivity;
 mod reach;
+pub mod reactivity;
 mod reflection_capture;
 pub mod settings;
 pub use settings::{water_settings, WaterSettings};
@@ -300,6 +300,10 @@ pub struct WaterSimPass {
     /// Zeroed atmosphere frame, bound until a sky publishes.
     pub(crate) fallback_atmosphere: wgpu::Buffer,
     pub(crate) fallback_lights: wgpu::Buffer,
+    pub(crate) fallback_zbin_data: wgpu::Buffer,
+    pub(crate) fallback_sun_maps: wgpu::TextureView,
+    pub(crate) fallback_sun_pages: wgpu::Buffer,
+    pub(crate) fallback_sun_frame: wgpu::Buffer,
     pub(crate) _fallback_sky_view_tex: wgpu::Texture,
     pub(crate) fallback_sky_view: wgpu::TextureView,
     pub(crate) _fallback_aerial_tex: wgpu::Texture,
@@ -866,6 +870,11 @@ impl RenderPass for WaterSimPass {
         // consumer ordering without allocating one-mip placeholder textures.
         builder.write_buffer("water_caustics");
         builder.write_buffer("water_caustics_deep");
+        builder.read_optional(helio_light_api::LIGHT_ZBINS);
+        builder.read_optional(helio_light_api::LIGHT_ZBIN_DATA);
+        builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
+        builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
+        builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
     }
 
     fn reads(&self) -> &'static [&'static str] {
@@ -1040,9 +1049,11 @@ impl RenderPass for WaterSimPass {
         // (`reach`). The phase advances regardless.
         let planes = helio_core::depth::frustum_planes(ctx.camera_data.view_proj);
         let spectrum = self.ocean_fft.spectrum();
-        self.reach = self.water_in_view.reach(&planes, ctx.world_origin, |amplitude| {
-            reach::displacement_reach(&spectrum, amplitude)
-        });
+        self.reach = self
+            .water_in_view
+            .reach(&planes, ctx.world_origin, |amplitude| {
+                reach::displacement_reach(&spectrum, amplitude)
+            });
         let spray_live = self.spray_settings.enabled
             && (!self.spray_emitters_pending.is_empty() || !self.spray_impacts.is_empty());
         let ocean_read = self.reach.surface
@@ -1663,6 +1674,25 @@ impl RenderPass for WaterSimPass {
                     .get(helio_light_api::SCENE_LIGHTS.key())
                     .map(|handle| &handle.buffer)
                     .unwrap_or(&self.fallback_lights);
+                let zbin_buf = ctx
+                    .registry
+                    .buffer_binding(helio_light_api::LIGHT_ZBIN_DATA)
+                    .unwrap_or(&self.fallback_zbin_data);
+                let (sun_maps, sun_pages, sun_frame) = match (
+                    ctx.registry
+                        .texture_binding(helio_light_api::SUN_OCCLUSION_MAPS),
+                    ctx.registry
+                        .buffer_binding(helio_light_api::SUN_OCCLUSION_PAGES),
+                    ctx.registry
+                        .buffer_binding(helio_light_api::SUN_OCCLUSION_FRAME),
+                ) {
+                    (Some(m), Some(p), Some(f)) => (m, p, f),
+                    _ => (
+                        &self.fallback_sun_maps,
+                        &self.fallback_sun_pages,
+                        &self.fallback_sun_frame,
+                    ),
+                };
 
                 // The surface meshes' pools and their handle tables (the
                 // empty fallback where no volume has loaded one: nothing draws).
@@ -1673,7 +1703,8 @@ impl RenderPass for WaterSimPass {
                 };
                 let surface_vertices = surface_pool(helio_water_api::SURFACE_VERTICES_BUFFER);
                 let surface_indices = surface_pool(helio_water_api::SURFACE_INDICES_BUFFER);
-                let surface_vertex_handles = surface_pool(helio_water_api::SURFACE_VERTICES_HANDLES);
+                let surface_vertex_handles =
+                    surface_pool(helio_water_api::SURFACE_VERTICES_HANDLES);
                 let surface_index_handles = surface_pool(helio_water_api::SURFACE_INDICES_HANDLES);
                 let surface_index_count = match (
                     surface_vertices,
@@ -1830,7 +1861,9 @@ impl RenderPass for WaterSimPass {
                                 },
                                 wgpu::BindGroupEntry {
                                     binding: 22,
-                                    resource: wgpu::BindingResource::TextureView(aerial_transmittance_tex),
+                                    resource: wgpu::BindingResource::TextureView(
+                                        aerial_transmittance_tex,
+                                    ),
                                 },
                                 wgpu::BindGroupEntry {
                                     binding: 29,
@@ -1855,6 +1888,22 @@ impl RenderPass for WaterSimPass {
                                     resource: surface_index_handles
                                         .unwrap_or(&self.fallback_lights)
                                         .as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 33,
+                                    resource: zbin_buf.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 34,
+                                    resource: wgpu::BindingResource::TextureView(sun_maps),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 35,
+                                    resource: sun_pages.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 36,
+                                    resource: sun_frame.as_entire_binding(),
                                 },
                             ],
                         },
