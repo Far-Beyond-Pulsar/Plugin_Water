@@ -12,7 +12,7 @@ use water_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, Visibility, attachments};
+use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
@@ -144,10 +144,10 @@ fn place(scene: &mut SceneDb, name: &str, transform: Transform) -> Entity {
 }
 
 fn at(position: [f64; 3]) -> Transform {
-    Transform {
+    Transform::new(TransformValue {
         position,
-        ..Transform::default()
-    }
+        ..TransformValue::default()
+    })
 }
 
 type WaterRow = helio_pass_water_sim::GpuWaterVolume;
@@ -179,11 +179,11 @@ fn water_volumes_are_packed_into_the_leading_rows() {
     let pond = place(
         &mut scene,
         "pond",
-        Transform {
+        Transform::new(TransformValue {
             position: [100.0, 0.0, 0.0],
             rotation: [0.0; 3],
             scale: [2.0, 2.0, 2.0],
-        },
+        }),
     );
     let pond_instance =
         pulsar_world_registry::attach_value(&mut scene.world, pond, water(0.5)).unwrap();
@@ -323,10 +323,10 @@ fn water_takes_the_scenes_sun_and_the_global_wind() {
     let sun = place(
         &mut scene,
         "sun",
-        Transform {
+        Transform::new(TransformValue {
             rotation: [-60.0, 30.0, 0.0],
-            ..Transform::default()
-        },
+            ..TransformValue::default()
+        }),
     );
     let mut light = LightComponent::default();
     light.general.enabled = true;
@@ -433,11 +433,11 @@ fn bodies_on_the_water_sim_channel_become_water_hitboxes() {
     let boat = place(
         &mut scene,
         "boat",
-        Transform {
+        Transform::new(TransformValue {
             position: [4.0, 1.0, -2.0],
             rotation: [0.0; 3],
             scale: [2.0, 2.0, 2.0],
-        },
+        }),
     );
     pulsar_world_registry::attach_value(&mut scene.world, boat, mesh.clone()).unwrap();
     let hull = pulsar_world_registry::attach_value(&mut scene.world, boat, body(true)).unwrap();
@@ -479,7 +479,7 @@ fn bodies_on_the_water_sim_channel_become_water_hitboxes() {
     );
 
     // The hitbox follows its owner; a hidden body still pushes water.
-    scene.world.get_mut::<Transform>(boat).unwrap().position = [4.0, -1.0, -2.0];
+    scene.world.get_mut::<Transform>(boat).unwrap().get_mut().position = [4.0, -1.0, -2.0];
     scene.world.get_mut::<Visibility>(boat).unwrap().visible = false;
     let out = join.run(&mut scene);
     let rows: Vec<HitboxRow> = join.read(&out, "water_hitboxes");
