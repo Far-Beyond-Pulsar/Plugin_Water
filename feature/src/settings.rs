@@ -66,6 +66,20 @@ pub static WATER: Group = Group {
             "Metres from the eye the underwater shafts are traced; the same samples cover a \
              longer distance more coarsely",
         ),
+        pick(
+            "wave_update_rate",
+            "Wave Update Rate",
+            "Water",
+            &[
+                choice("frame", "Every Frame"),
+                choice("120", "120 Hz"),
+                choice("60", "60 Hz"),
+                choice("30", "30 Hz"),
+            ],
+            "frame",
+            "How often the waves are recomputed. A lower rate costs less at high frame rates and \
+             moves the waves in steps",
+        ),
         toggle(
             "spray",
             "Spray",
@@ -123,6 +137,8 @@ pub struct WaterSettings {
     pub shaft_steps: u32,
     /// Metres the shafts are traced.
     pub shaft_distance: f32,
+    /// Wave field updates a second (0: every frame).
+    pub wave_update_rate: u32,
 }
 
 impl Default for WaterSettings {
@@ -133,6 +149,7 @@ impl Default for WaterSettings {
             caustics_resolution: 512,
             shaft_steps: 24,
             shaft_distance: 40.0,
+            wave_update_rate: 0,
         }
     }
 }
@@ -151,6 +168,7 @@ impl WaterSettings {
                 _ => 24,
             },
             shaft_distance: settings.number("shaft_distance") as f32,
+            wave_update_rate: settings.text("wave_update_rate").parse().unwrap_or(0),
             spray: WaterSpraySettings {
                 enabled: settings.bool("spray"),
                 emitter_count: match settings.text("spray_density") {

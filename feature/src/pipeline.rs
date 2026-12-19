@@ -402,8 +402,8 @@ impl WaterSimPass {
     }
 
     /// The pass with the host's water settings ([`crate::WaterSettings`]):
-    /// its caustic tiles' size and its underwater shafts are fixed when it is
-    /// built.
+    /// its caustic tiles' size, its underwater shafts and its wave update rate
+    /// are fixed when it is built.
     pub fn new_for(
         device: &wgpu::Device,
         camera_buf: &wgpu::Buffer,
@@ -421,6 +421,8 @@ impl WaterSimPass {
             settings,
         );
         pass.reflection_scale = settings.reflection_scale.clamp(0.25, 1.0);
+        pass.wave_update_interval =
+            (settings.wave_update_rate > 0).then(|| 1.0 / settings.wave_update_rate as f32);
         pass.set_spray_settings(settings.spray);
         pass
     }
@@ -1710,6 +1712,9 @@ impl WaterSimPass {
             reflection_scale: crate::WaterSettings::default().reflection_scale,
             water_in_view: crate::capture_schedule::WaterInView::new(),
             reach: crate::reach::Reach::ALL,
+            wave_update_interval: None,
+            ocean_clock: 0.0,
+            surface_depth_dirty: true,
             ocean_rest_height: 0.0,
             shore_swell: 1.0,
             shore_map: None,

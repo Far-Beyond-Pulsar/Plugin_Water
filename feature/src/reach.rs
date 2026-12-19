@@ -1,5 +1,7 @@
-//! Where the water can show: whether the ocean spectrum, the surface draw and
-//! the caustics can reach this frame's image.
+//! Where the water can show: whether the ocean spectrum, the surface draw, the
+//! caustics and the underwater medium can reach this frame's image. With no
+//! surface, medium or spray in reach, the pass records no screen-space work
+//! at all (not even the copy of the scene it draws over).
 //!
 //! Each of them is output only: the spectrum is a pure function of the loop
 //! phase (which advances on the CPU every frame, drawn or not), the caustics
@@ -103,6 +105,9 @@ pub struct Reach {
     pub surface: bool,
     /// The caustics tiles.
     pub caustics: bool,
+    /// The underwater medium and its shafts: the eye may be inside a volume
+    /// (both are pass-throughs everywhere else).
+    pub underwater: bool,
 }
 
 impl Reach {
@@ -110,6 +115,7 @@ impl Reach {
     pub const ALL: Self = Self {
         surface: true,
         caustics: true,
+        underwater: true,
     };
 }
 
@@ -129,15 +135,16 @@ fn sphere_in_frustum(planes: &[[f32; 4]; 6], center: Vec3, radius: f32) -> bool 
 }
 
 /// What of the water can show in a view of `planes` (frame space; `origin`
-/// the frame's world position, which the rows were placed at: `row_origin`).
-/// `margin` is the surface's displacement ([`displacement_reach`], taken at
-/// the authored spectrum and the volume's amplitude by the caller's
-/// `margin_of`).
+/// the frame's world position, which the rows were placed at: `row_origin`)
+/// from `eye` (frame space). `margin_of` is the surface's displacement
+/// ([`displacement_reach`], taken at the authored spectrum and the volume's
+/// amplitude).
 pub fn judge(
     rows: &[ReachRow],
     row_origin: DVec3,
     planes: &[[f32; 4]; 6],
     origin: DVec3,
+    eye: Vec3,
     margin_of: impl Fn(f32) -> f64,
 ) -> Reach {
     // Rows are frame-relative to `row_origin`; the view is to `origin`.
@@ -146,14 +153,19 @@ pub fn judge(
     let mut reach = Reach {
         surface: false,
         caustics: false,
+        underwater: false,
     };
     for row in rows {
         let min = Vec3::from(row.min) + shift;
         let max = Vec3::from(row.max) + shift;
         let surface = row.surface + shift.y;
         if row.mesh {
+            // A mesh surface holds no medium an eye can be in
+            // (`water_volume_contains`), so it never makes `underwater`.
             if row.mesh_reach <= 0.0 {
-                return Reach::ALL;
+                reach.surface = true;
+                reach.caustics = true;
+                continue;
             }
             let center = 0.5 * (min + max);
             if sphere_in_frustum(planes, center, row.mesh_reach + slack) {
@@ -162,10 +174,21 @@ pub fn judge(
             }
             continue;
         }
-        if !row.bounded {
-            return Reach::ALL;
-        }
         let m = margin_of(row.wave_amplitude) as f32 + slack;
+        // The underwater shaders' containment test, with the displaced
+        // surface bounded by the margin.
+        let covered = !row.bounded
+            || (eye.x >= min.x - slack
+                && eye.x <= max.x + slack
+                && eye.z >= min.z - slack
+                && eye.z <= max.z + slack
+                && eye.y >= min.y - slack);
+        reach.underwater |= covered && eye.y <= surface + m;
+        if !row.bounded {
+            reach.surface = true;
+            reach.caustics = true;
+            continue;
+        }
         let low = min.y.min(surface - m);
         let high = max.y.max(surface + m);
         let near = box_in_frustum(
@@ -216,19 +239,27 @@ mod tests {
 
     fn judged(rows: &[GpuWaterVolume], margin: f64) -> Reach {
         let rows: Vec<ReachRow> = rows.iter().filter_map(ReachRow::of).collect();
-        judge(&rows, DVec3::ZERO, &planes(), DVec3::ZERO, |_| margin)
+        judge(&rows, DVec3::ZERO, &planes(), DVec3::ZERO, Vec3::ZERO, |_| margin)
     }
 
     const NONE: Reach = Reach {
         surface: false,
         caustics: false,
+        underwater: false,
+    };
+
+    /// Seen from outside: surface and caustics, no medium around the eye.
+    const SEEN: Reach = Reach {
+        surface: true,
+        caustics: true,
+        underwater: false,
     };
 
     #[test]
     fn a_pool_in_view_reaches_both_and_one_behind_the_camera_neither() {
         let ahead = pool_row(Vec3::new(0.0, 0.0, -40.0), 5.0);
         let behind = pool_row(Vec3::new(0.0, 0.0, 40.0), 5.0);
-        assert_eq!(judged(&[ahead], 0.0), Reach::ALL);
+        assert_eq!(judged(&[ahead], 0.0), SEEN);
         assert_eq!(judged(&[behind], 0.0), NONE);
         assert_eq!(judged(&[], 0.0), NONE, "no volume: nothing can show");
     }
@@ -275,7 +306,20 @@ mod tests {
         assert!(judged(&[long], 0.0).surface);
         // A river that published no reach is everywhere (nothing is known).
         let unknown = river_row(Vec3::new(0.0, 0.0, 100.0), 0.0);
-        assert_eq!(judged(&[unknown], 0.0), Reach::ALL);
+        assert_eq!(judged(&[unknown], 0.0), SEEN);
+    }
+
+    #[test]
+    fn the_medium_is_only_around_an_eye_under_a_volume() {
+        // An ocean below the eye's margin: seen, but the eye is out of it.
+        let mut below = pool_row(Vec3::new(0.0, -50.0, 0.0), 5.0);
+        below.world_phase[2] = 0.0;
+        assert_eq!(judged(&[below], 0.0), SEEN);
+        // A pool around the eye.
+        let around = pool_row(Vec3::ZERO, 5.0);
+        assert!(judged(&[around], 0.0).underwater);
+        // A river's mesh never holds the eye.
+        assert!(!judged(&[river_row(Vec3::ZERO, 30.0)], 0.0).underwater);
     }
 
     #[test]
@@ -293,7 +337,7 @@ mod tests {
     fn one_volume_in_view_is_enough_and_the_rows_are_read_across_a_rebase() {
         let behind = pool_row(Vec3::new(0.0, 0.0, 40.0), 5.0);
         let ahead = pool_row(Vec3::new(0.0, 0.0, -40.0), 5.0);
-        assert_eq!(judged(&[behind, ahead], 0.0), Reach::ALL);
+        assert_eq!(judged(&[behind, ahead], 0.0), SEEN);
         // Rows placed at one origin, the view at another 1000 m on: the same
         // pool is 1000 m behind the camera's frame.
         let rows: Vec<ReachRow> = [ahead].iter().filter_map(ReachRow::of).collect();
@@ -302,6 +346,7 @@ mod tests {
             DVec3::ZERO,
             &planes(),
             DVec3::new(0.0, 0.0, -1000.0),
+            Vec3::ZERO,
             |_| 0.0,
         );
         assert_eq!(moved, NONE);

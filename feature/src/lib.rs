@@ -237,8 +237,17 @@ pub struct WaterSimPass {
     /// Whether any water volume is in view: the capture renders only then.
     pub(crate) water_in_view: capture_schedule::WaterInView,
     /// What of the water can show in this frame's view (`reach`), judged in
-    /// `prepare`: the spectrum and surface, and the caustics.
+    /// `prepare`: the spectrum and surface, the caustics and the medium
+    /// around the eye.
     pub(crate) reach: reach::Reach,
+    /// Seconds between wave field updates
+    /// ([`WaterSettings::wave_update_rate`]); `None`: every frame.
+    pub(crate) wave_update_interval: Option<f32>,
+    /// Seconds since the wave fields were last updated.
+    pub(crate) ocean_clock: f32,
+    /// The surface depth holds a draw (or is new), so a frame that skips the
+    /// surface pass must clear it.
+    pub(crate) surface_depth_dirty: bool,
     /// Absolute-world rest plane for planar capture, in sync with the authored
     /// water volume's `bounds_max.w` value.
     pub(crate) ocean_rest_height: f64,
@@ -353,8 +362,8 @@ pub struct WaterSimPass {
     /// joins they are 1-texel placeholders, and it frees them when it leaves.
     pub(crate) content_allocated: bool,
     /// This frame produced `water_output` and republished it as `pre_aa`.
-    /// False when the scene has no volume buffer: the screen-space passes
-    /// (scene blit, surface, underwater tint) would only copy `pre_aa`
+    /// False when the scene has no volume buffer or the view can show no
+    /// water (`reach`): the screen-space passes would only copy `pre_aa`
     /// unchanged, so they are skipped and downstream passes keep reading the
     /// original `pre_aa`.
     pub(crate) screen_active: bool,
@@ -772,6 +781,7 @@ impl WaterSimPass {
             pipeline::water_depth_target(device, tint_w, tint_h);
         self._water_depth_tex = water_depth_tex;
         self.water_depth_view = water_depth_view;
+        self.surface_depth_dirty = true;
         self.tint_blit_bg = None;
         let (shafts_tex, shafts_view) = pipeline::shafts_scratch(
             device,
@@ -1049,22 +1059,41 @@ impl RenderPass for WaterSimPass {
         // (`reach`). The phase advances regardless.
         let planes = helio_core::depth::frustum_planes(ctx.camera_data.view_proj);
         let spectrum = self.ocean_fft.spectrum();
-        self.reach = self
-            .water_in_view
-            .reach(&planes, ctx.world_origin, |amplitude| {
-                reach::displacement_reach(&spectrum, amplitude)
-            });
+        let eye = ctx.camera_data.position_near;
+        self.reach = self.water_in_view.reach(
+            &planes,
+            ctx.world_origin,
+            glam::Vec3::new(eye[0], eye[1], eye[2]),
+            |amplitude| reach::displacement_reach(&spectrum, amplitude),
+        );
         let spray_live = self.spray_settings.enabled
             && (!self.spray_emitters_pending.is_empty() || !self.spray_impacts.is_empty());
         let ocean_read = self.reach.surface
             || self.reach.caustics
+            || self.reach.underwater
             || spray_live
             || self.surface_queries.has_requests();
+        // With a wave update rate set, the fields hold between updates; a
+        // frame that reads them again after nothing did updates them at once.
+        let ocean_due = match self.wave_update_interval {
+            None => true,
+            Some(interval) => {
+                self.ocean_clock += ctx.time_delta.max(0.0);
+                let due = !ocean_read
+                    || self.ocean_fft.needs_update()
+                    || self.ocean_clock + 1e-4 >= interval;
+                if due {
+                    // With nothing reading, stay due for the next reader.
+                    self.ocean_clock = if ocean_read { 0.0 } else { interval };
+                }
+                due
+            }
+        };
         self.ocean_fft.prepare(
             ctx.queue,
             ctx.time_delta.max(0.0),
             ctx.world_origin,
-            ocean_read,
+            ocean_read && ocean_due,
         );
         if self.spray_emitters_dirty {
             let limits = ctx.device.limits();
@@ -1486,12 +1515,62 @@ impl RenderPass for WaterSimPass {
             }
         }
 
+        // Floating bodies ask for the surface whether or not it is seen.
+        // Sampled from the finished fields; the copy/map is bounded and async,
+        // and if all staging generations are occupied this frame's request
+        // batch is dropped without delaying rendering.
+        if let Some(vols_buf) = water_volumes_buf {
+            let mut cmds = ctx.graphics_cmds();
+            self.surface_queries.encode(
+                ctx.device,
+                ctx.queue,
+                ctx.world_origin,
+                ctx.frame_num,
+                &mut cmds,
+                vols_buf,
+                self.ocean_fft.displacement_view(),
+                &self.output_sampler,
+                self.ocean_fft.slopes_view(),
+                &self.sim_array_view_a,
+                self.ocean_fft.phase_binding(),
+                &self.shore_view,
+                &self.shore_params,
+                f64::from(self.ocean_fft.time()),
+            );
+        }
+
         // Everything below is screen-space and only reproduces `pre_aa` when
-        // no volume is live. Skip it rather than copying the full-resolution
-        // image. The simulation and caustics above are fixed-size and keep
-        // running so their state is unchanged when a volume appears.
-        self.screen_active = water_volumes_buf.is_some();
+        // the frame can show no water: no live volume, or none of its surface,
+        // medium or spray in reach of this view (`reach`). Skip it rather than
+        // copying the full-resolution image. The simulation above is
+        // fixed-size and keeps running so its state is unchanged when water
+        // comes into view.
+        let spray_draws = self.spray_settings.enabled
+            && (self.spray_live_emitter_count > 0 || self.spray_live_impact_count > 0);
+        self.screen_active = water_volumes_buf.is_some()
+            && (self.reach.surface || self.reach.underwater || spray_draws);
         if !self.screen_active {
+            // `WaterReactivityPass` still reads the surface depth: empty it
+            // once after the last frame that drew into it.
+            if self.surface_depth_dirty {
+                let mut cmds = ctx.graphics_cmds();
+                cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Water Surface Depth Clear"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.water_depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(helio_core::depth::CLEAR),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                self.surface_depth_dirty = false;
+            }
             return Ok(());
         }
 
@@ -1945,6 +2024,7 @@ impl RenderPass for WaterSimPass {
                     });
                     // The pass itself stays (it clears the surface depth the
                     // reactivity pass reads); no draw while no surface can show.
+                    self.surface_depth_dirty = self.reach.surface;
                     if self.reach.surface {
                         pass.set_pipeline(&self.surface_pipeline);
                         pass.set_bind_group(0, &render_bg, &[]);
@@ -2073,32 +2153,9 @@ impl RenderPass for WaterSimPass {
                     }
                 }
 
-                // Sample the same finished textures and shared surface
-                // functions used above. The copy/map is bounded and async;
-                // if all staging generations are occupied this frame's
-                // request batch is dropped without delaying rendering.
-                if let Some(vols_buf) = water_volumes_buf {
-                    let mut cmds = ctx.graphics_cmds();
-                    self.surface_queries.encode(
-                        ctx.device,
-                        ctx.queue,
-                        ctx.world_origin,
-                        ctx.frame_num,
-                        &mut cmds,
-                        vols_buf,
-                        self.ocean_fft.displacement_view(),
-                        &self.output_sampler,
-                        self.ocean_fft.slopes_view(),
-                        &self.sim_array_view_a,
-                        self.ocean_fft.phase_binding(),
-                        &self.shore_view,
-                        &self.shore_params,
-                        f64::from(self.ocean_fft.time()),
-                    );
-                }
-
-                // 3. Underwater effect
-                {
+                // 3. Underwater effect: both passes are pass-throughs while
+                // the eye is out of every volume (`reach.underwater`).
+                if self.reach.underwater {
                     let shafts_bg = self
                         .shafts_bg
                         .get_or_create(

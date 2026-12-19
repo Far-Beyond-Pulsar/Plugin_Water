@@ -676,6 +676,22 @@ impl OceanFft {
         let step = time_delta.max(0.0) * self.spectrum.time_scale.max(0.0);
         self.time = (self.time + step) % LOOP_SECONDS;
         self.run_this_frame = run;
+        // Where the fields are sampled, not what they hold: kept current on
+        // every frame, so a rebase between two updates moves nothing.
+        let phase = std::array::from_fn(|cascade| {
+            let patch = f64::from(CASCADE_LENGTHS[cascade]);
+            [
+                world_origin.x.rem_euclid(patch) as f32,
+                world_origin.z.rem_euclid(patch) as f32,
+                0.0,
+                0.0,
+            ]
+        });
+        queue.write_buffer(
+            &self.phase_uniform,
+            0,
+            bytemuck::bytes_of(&OceanPhaseUniform { phase }),
+        );
         if !run {
             self.skipped_dt += step;
             return;
@@ -698,20 +714,6 @@ impl OceanFft {
                 _pad: [0.0; 3],
             }),
         );
-        let phase = std::array::from_fn(|cascade| {
-            let patch = f64::from(CASCADE_LENGTHS[cascade]);
-            [
-                world_origin.x.rem_euclid(patch) as f32,
-                world_origin.z.rem_euclid(patch) as f32,
-                0.0,
-                0.0,
-            ]
-        });
-        queue.write_buffer(
-            &self.phase_uniform,
-            0,
-            bytemuck::bytes_of(&OceanPhaseUniform { phase }),
-        );
         for buffer in &self.assemble_uniforms {
             queue.write_buffer(
                 buffer,
@@ -724,6 +726,12 @@ impl OceanFft {
                 }),
             );
         }
+    }
+
+    /// Whether the fields must be written before they are read, however
+    /// recently they were updated: never written, or the spectrum changed.
+    pub fn needs_update(&self) -> bool {
+        !self.outputs_valid || self.spectrum_dirty
     }
 
     /// Whether [`Self::execute`] updates the fields this frame.

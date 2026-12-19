@@ -142,11 +142,12 @@ impl WaterInView {
         &self,
         planes: &[[f32; 4]; 6],
         origin: DVec3,
+        eye: Vec3,
         margin_of: impl Fn(f32) -> f64,
     ) -> Reach {
         match &self.reach_rows {
             Some((row_origin, rows)) if self.reach_settled >= 1 => {
-                reach::judge(rows, *row_origin, planes, origin, margin_of)
+                reach::judge(rows, *row_origin, planes, origin, eye, margin_of)
             }
             _ => Reach::ALL,
         }
@@ -269,19 +270,19 @@ mod tests {
         let mut gate = WaterInView::new();
         let none = |_: f32| 0.0;
         // Nothing read back yet: everything runs.
-        assert_eq!(gate.reach(&planes, DVec3::ZERO, none), Reach::ALL);
+        assert_eq!(gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none), Reach::ALL);
         // One readback of a pool behind the camera: still unproven.
         gate.reach_rows = Some((DVec3::ZERO, rows.clone()));
         gate.reach_settled = 0;
-        assert_eq!(gate.reach(&planes, DVec3::ZERO, none), Reach::ALL);
+        assert_eq!(gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none), Reach::ALL);
         // Two agree: the pool is behind the view, nothing runs.
         gate.reach_settled = 1;
-        assert!(!gate.reach(&planes, DVec3::ZERO, none).surface);
+        assert!(!gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none).surface);
         // The camera turns to face it: the very next frame runs everything,
         // with the same rows (a still volume needs no new readback).
         let turned = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::Z, Vec3::Y);
         let proj = helio_core::depth::perspective(1.0, 1.0, 0.1);
         let facing = helio_core::depth::frustum_planes((proj * turned).to_cols_array());
-        assert!(gate.reach(&facing, DVec3::ZERO, none).surface);
+        assert!(gate.reach(&facing, DVec3::ZERO, Vec3::ZERO, none).surface);
     }
 }
