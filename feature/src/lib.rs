@@ -243,6 +243,8 @@ pub struct WaterSimPass {
     /// Seconds between wave field updates
     /// ([`WaterSettings::wave_update_rate`]); `None`: every frame.
     pub(crate) wave_update_interval: Option<f32>,
+    /// [`WaterSettings::skip_flat_ocean`].
+    pub(crate) skip_flat_ocean: bool,
     /// Seconds since the wave fields were last updated.
     pub(crate) ocean_clock: f32,
     /// The surface depth holds a draw (or is new), so a frame that skips the
@@ -1068,11 +1070,15 @@ impl RenderPass for WaterSimPass {
         );
         let spray_live = self.spray_settings.enabled
             && (!self.spray_emitters_pending.is_empty() || !self.spray_impacts.is_empty());
-        let ocean_read = self.reach.surface
-            || self.reach.caustics
-            || self.reach.underwater
-            || spray_live
-            || self.surface_queries.has_requests();
+        // Flat water (`WaterSettings::skip_flat_ocean`): the surface and the
+        // queries scale every sample by the amplitude, so nothing reads it.
+        let flat = self.skip_flat_ocean && !spray_live && self.water_in_view.still();
+        let ocean_read = !flat
+            && (self.reach.surface
+                || self.reach.caustics
+                || self.reach.underwater
+                || spray_live
+                || self.surface_queries.has_requests());
         // With a wave update rate set, the fields hold between updates; a
         // frame that reads them again after nothing did updates them at once.
         let ocean_due = match self.wave_update_interval {

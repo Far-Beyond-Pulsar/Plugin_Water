@@ -81,6 +81,13 @@ pub static WATER: Group = Group {
              moves the waves in steps",
         ),
         toggle(
+            "skip_flat_ocean",
+            "Skip Waves On Flat Water",
+            "Water",
+            true,
+            "Stop computing the wave field while every volume's wave amplitude is 0 and none has caustics or a mesh surface. The picture is the same",
+        ),
+        toggle(
             "spray",
             "Spray",
             "Spray",
@@ -139,6 +146,8 @@ pub struct WaterSettings {
     pub shaft_distance: f32,
     /// Wave field updates a second (0: every frame).
     pub wave_update_rate: u32,
+    /// Whether the wave field stops while nothing would read it (flat water).
+    pub skip_flat_ocean: bool,
 }
 
 impl Default for WaterSettings {
@@ -150,6 +159,7 @@ impl Default for WaterSettings {
             shaft_steps: 24,
             shaft_distance: 40.0,
             wave_update_rate: 0,
+            skip_flat_ocean: true,
         }
     }
 }
@@ -169,6 +179,7 @@ impl WaterSettings {
             },
             shaft_distance: settings.number("shaft_distance") as f32,
             wave_update_rate: settings.text("wave_update_rate").parse().unwrap_or(0),
+            skip_flat_ocean: settings.bool("skip_flat_ocean"),
             spray: WaterSpraySettings {
                 enabled: settings.bool("spray"),
                 emitter_count: match settings.text("spray_density") {

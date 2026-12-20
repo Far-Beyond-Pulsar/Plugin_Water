@@ -98,6 +98,15 @@ impl ReachRow {
     }
 }
 
+impl ReachRow {
+    /// Whether this water reads nothing of the spectrum: no waves (every
+    /// spectrum sample is scaled by the amplitude), no mesh surface (a river's
+    /// ripples are not), no caustics (their slopes are not).
+    pub fn is_still(&self) -> bool {
+        self.wave_amplitude == 0.0 && !self.mesh && !self.caustics
+    }
+}
+
 /// Which of the water's outputs can reach the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reach {
@@ -240,6 +249,25 @@ mod tests {
     fn judged(rows: &[GpuWaterVolume], margin: f64) -> Reach {
         let rows: Vec<ReachRow> = rows.iter().filter_map(ReachRow::of).collect();
         judge(&rows, DVec3::ZERO, &planes(), DVec3::ZERO, Vec3::ZERO, |_| margin)
+    }
+
+    #[test]
+    fn only_flat_water_without_caustics_or_a_mesh_reads_no_spectrum() {
+        let still = |row: &GpuWaterVolume| ReachRow::of(row).expect("placed").is_still();
+        let mut flat = pool_row(Vec3::ZERO, 1.0);
+        flat.caustics_params[0] = 0.0;
+        flat.wave_params[0] = 0.0;
+        assert!(still(&flat));
+        let mut waved = flat;
+        waved.wave_params[0] = 0.1;
+        assert!(!still(&waved));
+        let mut lit = flat;
+        lit.caustics_params[0] = 1.0;
+        assert!(!still(&lit));
+        let mut mesh = river_row(Vec3::ZERO, 1.0);
+        mesh.caustics_params[0] = 0.0;
+        mesh.wave_params[0] = 0.0;
+        assert!(!still(&mesh));
     }
 
     const NONE: Reach = Reach {

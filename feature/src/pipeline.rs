@@ -423,6 +423,7 @@ impl WaterSimPass {
         pass.reflection_scale = settings.reflection_scale.clamp(0.25, 1.0);
         pass.wave_update_interval =
             (settings.wave_update_rate > 0).then(|| 1.0 / settings.wave_update_rate as f32);
+        pass.skip_flat_ocean = settings.skip_flat_ocean;
         pass.set_spray_settings(settings.spray);
         pass
     }
@@ -1713,6 +1714,7 @@ impl WaterSimPass {
             water_in_view: crate::capture_schedule::WaterInView::new(),
             reach: crate::reach::Reach::ALL,
             wave_update_interval: None,
+            skip_flat_ocean: true,
             ocean_clock: 0.0,
             surface_depth_dirty: true,
             ocean_rest_height: 0.0,

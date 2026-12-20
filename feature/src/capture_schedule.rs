@@ -138,6 +138,13 @@ impl WaterInView {
     /// ([`reach::judge`]); everything until two readbacks of the volumes
     /// agree (nothing known yet, or a volume is moving). `margin_of` is the
     /// surface's displacement for a volume of the given wave amplitude.
+    /// Whether every volume is known to read nothing of the spectrum
+    /// ([`ReachRow::is_still`]).
+    pub(super) fn still(&self) -> bool {
+        matches!(&self.reach_rows, Some((_, rows)) if self.reach_settled >= 1
+            && rows.iter().all(ReachRow::is_still))
+    }
+
     pub(super) fn reach(
         &self,
         planes: &[[f32; 4]; 6],
