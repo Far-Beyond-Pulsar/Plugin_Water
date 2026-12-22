@@ -59,7 +59,9 @@ a river that falls along its course. The file decodes on a SceneDB worker into t
 pools (`water_surface_vertices`, `water_surface_indices`, with their `::handles`
 tables by the volume's row); the surface pass draws every mesh surface in one
 non-indexed draw over the index pool (`vs_mesh` finds each index's volume by its
-range) with the same `fs_main`. A mesh surface is seen from above only: no planar
+range) with the same `fs_main`. A mesh surface is seen from above only, except
+where it is steeper than about 56 degrees: that is falling water, a white sheet as thick
+as its vertices' depth, seen from any height. It has no planar
 capture (it has no one plane: the sky and screen-space reflections stand in), no
 underwater medium, no caustics. Rows past the placed volumes are zero and hold no
 water (`water_volume_live`). Water takes the frame's aerial perspective

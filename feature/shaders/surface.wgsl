@@ -100,6 +100,8 @@ struct VertexOutput {
     @location(2) cell_size: f32,
     @location(3) surface_xz: vec2f,
     @location(4) unresolved_variance: f32,
+    // Of a mesh surface: its vertices' depth (metres).
+    @location(5) depth: f32,
 }
 
 // ── Volume geometry ──────────────────────────────────────────────────────────
@@ -1023,6 +1025,7 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         out.cell_size = max(distance_to_eye * 2.0 / (cameras[0].proj[1][1] * 1000.0), 1.0 / 16.0);
         out.surface_xz = world.xz;
         out.unresolved_variance = water_unresolved_variance(vol);
+        out.depth = v.w;
         return out;
     }
     return out;
@@ -1045,23 +1048,61 @@ const WATER_RIVER_FLOW_PER_SLOPE: f32 = 12.0;
 const WATER_RIVER_FLOW_MIN: f32 = 0.25;
 const WATER_RIVER_FLOW_MAX: f32 = 2.5;
 const WATER_RIVER_FLOW_CYCLE: f32 = 2.0;
+// Where a mesh surface is too steep to run and falls: a sheet from the lip
+// down, whose vertices' depth is its thickness. The upward part of the face's
+// normal at which it wholly falls, and at which it starts to (56 degrees).
+const WATER_FALL_FULL: f32 = 0.3;
+const WATER_FALL_NONE: f32 = 0.55;
+// Its speed (m/s), how much longer its pattern is than wide, and its white
+// water where the fluid foams at all.
+const WATER_FALL_SPEED: f32 = 5.0;
+const WATER_FALL_STRETCH: f32 = 0.22;
+const WATER_FALL_FOAM: f32 = 0.72;
+
+/// The upward normal of the triangle at a pixel.
+fn water_face(world_pos: vec3f) -> vec3f {
+    let face = cross(dpdy(world_pos), dpdx(world_pos));
+    let up = select(face, -face, face.y < 0.0);
+    return up / max(length(up), 1e-20);
+}
+
+/// How much of a mesh surface with this normal falls rather than runs.
+fn water_falling(face: vec3f) -> f32 {
+    return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, face.y);
+}
 
 fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
 
     var normal    = water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
+    var falling   = 0.0;
+    // Where the foam's pattern is read: on the sheet, where the water falls.
+    var pattern_xz = in.surface_xz;
     if water_volume_is_mesh(vol) {
         // A river flows down its surface's fall (the face's slope), faster
         // where it falls faster; a level reach still drifts slowly.
-        var face = cross(dpdy(in.world_pos), dpdx(in.world_pos));
-        face = select(face, -face, face.y < 0.0);
+        let face = water_face(in.world_pos);
         // Downhill: the face normal leans the way the surface falls.
         let fall = face.xz / max(face.y, 1e-4);
         let steep = length(fall);
         let along = select(vec2f(0.7071, 0.7071), fall / max(steep, 1e-6), steep > 1e-4);
         let speed = clamp(steep * WATER_RIVER_FLOW_PER_SLOPE, WATER_RIVER_FLOW_MIN, WATER_RIVER_FLOW_MAX);
         normal = water_river_normal(in.surface_xz, along * speed);
+        falling = water_falling(face);
+        if falling > 0.0 {
+            let across = vec3f(-along.y, 0.0, along.x);
+            let seconds = cameras[0].jitter_frame.z * 0.016;
+            pattern_xz = vec2f(
+                dot(in.world_pos, across),
+                (in.world_pos.y + WATER_FALL_SPEED * seconds) * WATER_FALL_STRETCH,
+            );
+            // The same ripples on the sheet, on the side that is looked at.
+            let out = select(face, -face, dot(face, in.world_pos - cameras[0].position_near.xyz) > 0.0);
+            let ripple = water_river_normal(pattern_xz, vec2f(0.0));
+            let on_sheet = out * ripple.y + across * ripple.x + cross(across, out) * ripple.z;
+            normal = normalize(mix(normal, on_sheet, falling));
+        }
     }
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     let screen_uv = in.position.xy * viewport.zw;
@@ -1117,7 +1158,9 @@ fn fs_above(in: VertexOutput) -> vec4f {
     refract_uv = mix(screen_uv, refract_uv, valid_refract);
     let scene_depth = textureSampleLevel(depth_texture, depth_sampler, refract_uv, 0);
     let path_offset = water_path_length(refract_uv, in.world_pos, vol);
-    let path = mix(path_direct, path_offset, valid_refract);
+    // Through a falling sheet the light passes its thickness, not all that is
+    // between it and the wall.
+    let path = mix(mix(path_direct, path_offset, valid_refract), in.depth, falling);
 
     var refracted = textureSampleLevel(scene_color, shared_samp, refract_uv, 0.0).rgb;
 
@@ -1171,7 +1214,10 @@ fn fs_above(in: VertexOutput) -> vec4f {
         + (inscatter + sss) * (1.0 - transmittance);
 
     // ── Reflection ───────────────────────────────────────────────────────────
-    let reflected_ray = reflect(view_dir, normal);
+    var reflected_ray = reflect(view_dir, normal);
+    // The sky's tables end at the horizon, and a sheet can mirror below it.
+    reflected_ray = normalize(vec3f(reflected_ray.x,
+        select(reflected_ray.y, max(reflected_ray.y, 0.02), falling > 0.0), reflected_ray.z));
     let reflected     = water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol);
 
     // Fade the reflection into the shoreline, otherwise the contact with
@@ -1206,7 +1252,10 @@ fn fs_above(in: VertexOutput) -> vec4f {
         let shallow_t = 1.0 - smoothstep(0.0, shallow_depth, mesh_depth);
         foam_source = max(foam_source, WATER_SHALLOW_FOAM_PEAK * shallow_t * shallow_t);
     }
-    let foam = water_foam_material(in.surface_xz, foam_source, shore);
+    // Falling water is white with air, and has no bed: its edge is the lip.
+    foam_source = mix(foam_source, WATER_FALL_FOAM * saturate(vol.extinction.w), falling);
+    mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
+    let foam = water_foam_material(pattern_xz, foam_source, shore);
     let foam_density = foam.density;
     let foam_normal = normalize(normal - vec3f(foam.gradient.x, 0.0, foam.gradient.y)
         * (0.03 + 0.12 * foam_density));
@@ -1349,6 +1398,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // it, compare with the exact displaced height at the camera.
     let vol = volumes[in.vol_index];
     let mesh = water_volume_is_mesh(vol);
+    let face = water_face(in.world_pos);
     // A lake or pool draws inside its box only; a mesh is its own extent.
     if !mesh && !water_volume_covers(vol, in.surface_xz) { discard; }
     // Resolve opaque occlusion before evaluating waves, normals and optics.
@@ -1361,8 +1411,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // where `dir.y < 0`): a river on a hillside above the eye is seen through
     // its banks, from under its surface, where the sky's tables have no
     // answer for the downward mirrored ray.
+    // Falling water has no underside: it is seen from any height.
     if mesh {
-        if in.world_pos.y >= cam.y - 1e-3 { discard; }
+        if in.world_pos.y >= cam.y - 1e-3 && water_falling(face) <= 0.0 { discard; }
         return water_finite(fs_above(in));
     }
     let rest = vol.bounds_max.w;
