@@ -20,7 +20,7 @@ draw phases and api crates.
 | Crate | Path | What |
 |---|---|---|
 | `water_plugin` | `./` | Water (`pulsar.water`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`) |
-| `helio-water-api` | `api/` | The water feature's public contract: the terrain elevation seam its shoreline bakes from, and the `.watersurface` file and pools of a surface given as a mesh. |
+| `helio-water-api` | `api/` | The water feature's public contract: the terrain elevation seam its shoreline bakes from, and the `.watersurface` file and pools of a surface given as a mesh, and the surfaces other plugins simulate. |
 | `water_component` | `component/` | Water (pulsar.water): the water volume component, its rows, its row join and the plugin's Helio feature set (the water simulation and draw); the plugin's root crate registers them |
 | `water_editor` | `editor/` | Water (pulsar.water): the editor crate -- the level editor's water entries, over the plugin's component crate |
 | `water-examples` | `examples/` | The water plugin's standalone hosts on Helio: the cathedral water and the oil rig at night |
@@ -72,11 +72,19 @@ a river that falls along its course. The file decodes on a SceneDB worker into t
 pools (`water_surface_vertices`, `water_surface_indices`, with their `::handles`
 tables by the volume's row); the surface pass draws every mesh surface in one
 non-indexed draw over the index pool (`vs_mesh` finds each index's volume by its
-range) with the same `fs_main`. A mesh surface is seen from above only: no planar
+range) with the same `fs_main`. A mesh surface is seen from above only, except
+where it is steeper than about 56 degrees: that is falling water, a white sheet as thick
+as its vertices' depth, seen from any height. It has no planar
 capture (it has no one plane: the sky and screen-space reflections stand in), no
 underwater medium, no caustics. Rows past the placed volumes are zero and hold no
 water (`water_volume_live`). Water takes the frame's aerial perspective
 (`helio_frame_api::lighting::sky::SKY_AERIAL`), as the ground beside it does.
+
+A surface that moves comes from whoever simulates it (the fluids plugin): a
+`helio_water_api::LiveSurface` on an object of its own, with the fluid's look.
+Once a frame `water_component::live` gives that object a water volume and, when
+the surface was replaced, its new mesh under a new key, so the same pools and
+the same draw show it. A change uploads the whole mesh.
 
 ## Water simulation and GPU profiling
 

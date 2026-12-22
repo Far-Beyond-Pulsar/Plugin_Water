@@ -10,8 +10,12 @@
 //!   each by its owner's meshes.
 //! - A volume's surface may be a mesh ([`surface`]): a river or lake whose
 //!   surface follows the land, from a `.watersurface` file.
+//! - A simulation publishes a surface that moves as a [`LiveSurface`]
+//!   ([`live`]).
 
+pub mod live;
 pub mod surface;
+pub use live::{LiveSurface, SurfaceLook, LIVE_SURFACES_STEP};
 pub use surface::{WaterSurfaceMesh, SURFACE_INDICES_BUFFER, SURFACE_INDICES_HANDLES, SURFACE_VERTICES_BUFFER, SURFACE_VERTICES_HANDLES};
 
 /// The buffer bodies' water hitbox source rows live in.

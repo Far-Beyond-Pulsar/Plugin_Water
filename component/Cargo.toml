@@ -35,6 +35,7 @@ helio-scene-join = { workspace = true }
 helio-foliage-api = { workspace = true }
 helio-water-api = { workspace = true }
 helio-pass-water-sim = { workspace = true }
+profiling = { workspace = true }
 
 [lints]
 workspace = true

@@ -7,7 +7,15 @@ use engine_backend::subsystems::render::helio_renderer::project_settings;
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
+use pulsar_world_registry::System;
 use water_component::WaterVolumeComponent;
+
+/// Draws the surfaces that other plugins simulate, once they have all moved.
+const LIVE_SURFACES: System = System::new(
+    helio_water_api::LIVE_SURFACES_STEP,
+    water_component::live::step,
+)
+.after(&[pulsar_world_registry::systems::COMPONENTS]);
 
 /// The project's water settings, handed to the water feature.
 fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
@@ -20,8 +28,10 @@ fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
-    p.components()
-        .class::<WaterVolumeComponent>(ClassSpec::default());
+    p.components().class::<WaterVolumeComponent>(ClassSpec {
+        systems: &[LIVE_SURFACES],
+        ..ClassSpec::default()
+    });
 
     // A volume's surface file decodes on a SceneDB worker; the binding hands
     // the finished mesh to the component on the frame thread.
