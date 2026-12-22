@@ -3,10 +3,6 @@
 
 use std::sync::Arc;
 
-/// The system that draws every [`LiveSurface`] there is, once a frame. Who
-/// publishes them runs before it.
-pub const LIVE_SURFACES_STEP: &str = "pulsar.water.live_surfaces";
-
 /// A surface as triangles, drawn from above where it does not fall, a
 /// component of the object that places it (its position only). Never saved.
 /// Whoever makes it replaces the slices when the surface changes, and never

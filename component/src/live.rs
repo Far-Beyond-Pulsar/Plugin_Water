@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use helio_water_api::{LiveSurface, SurfaceLook};
 use pulsar_scene_model::attachments::enabled_components_of;
-use pulsar_scenedb::{Entity, World};
-use pulsar_world_registry::SystemContext;
+use pulsar_scenedb::gpu::SimulateB;
+use pulsar_scenedb::{Entity, Subsystem, World};
 
 use crate::{WaterSurfaceKey, WaterVolumeComponent};
 
@@ -33,9 +33,32 @@ fn volume(look: &SurfaceLook) -> WaterVolumeComponent {
     }
 }
 
-/// One frame: every live surface has its volume, with its mesh.
-pub fn step(ctx: &mut SystemContext<'_>) {
-    draw(ctx.world);
+/// Gives every live surface its volume and its mesh, once a frame a renderer
+/// draws, in play or not: after the game moved the surfaces, and after the
+/// scene subsystems that publish them (in `simulate_a`).
+#[derive(Default)]
+pub struct LiveSurfaces;
+
+impl LiveSurfaces {
+    pub const NAME: &'static str = "pulsar.water.live_surfaces";
+}
+
+impl Subsystem for LiveSurfaces {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn simulate_b(&mut self, world: &mut World, _witness: &SimulateB) {
+        draw(world);
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 fn draw(world: &mut World) {

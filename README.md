@@ -82,8 +82,9 @@ water (`water_volume_live`). Water takes the frame's aerial perspective
 
 A surface that moves comes from whoever simulates it (the fluids plugin): a
 `helio_water_api::LiveSurface` on an object of its own, with the fluid's look.
-Once a frame `water_component::live` gives that object a water volume and, when
-the surface was replaced, its new mesh under a new key, so the same pools and
+Once a frame that is drawn, in the editor too, the scene subsystem
+`water_component::live::LiveSurfaces` gives that object a water volume and, when the surface
+was replaced, its new mesh under a new key, so the same pools and
 the same draw show it. A change uploads the whole mesh.
 
 ## Water simulation and GPU profiling
