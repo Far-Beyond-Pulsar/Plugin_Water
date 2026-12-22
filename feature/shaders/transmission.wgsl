@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_pick
 
 // The light water focuses onto what lies under it (caustics), at each pixel:
 // the frame's `transmission` lighting input. A fullscreen draw rather than a
@@ -7,7 +8,7 @@
 // world position) is the one the lit pixels see.
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
-@group(0) @binding(1) var<storage, read> water_volumes: array<WaterVolume>;
+@group(0) @binding(1) var<storage, read> volumes: array<WaterVolume>;
 // The frame's world origin XZ reduced to the caustics' 12 m tile.
 @group(0) @binding(2) var<uniform> water_caustics_phase: vec4<f32>;
 // `helio_frame_api::lighting::VIEW_REMAPS`: a remapped pixel's caustics are
@@ -50,12 +51,13 @@ fn fs_main(@builtin(position) clip_pos: vec4<f32>) -> @location(0) vec4<f32> {
 /// uniform is reduced from the f64 world origin to this 12 m tile,
 /// independently of the 270 m volume-relative simulation.
 fn water_caustics_light(world_pos: vec3<f32>) -> vec3<f32> {
-    if arrayLength(&water_volumes) == 0u {
+    let over = water_volume_over(world_pos);
+    if over >= WATER_MAX_VOLUMES {
         return vec3<f32>(0.0);
     }
-    let vol = water_volumes[0];
+    let vol = volumes[over];
     let depth = vol.bounds_max.w - world_pos.y;
-    if depth <= 0.0 || vol.caustics_params.x <= 0.5 || !water_volume_contains(vol, world_pos) {
+    if vol.caustics_params.x <= 0.5 {
         return vec3<f32>(0.0);
     }
     let uv = fract((world_pos.xz + water_caustics_phase.xy) / 12.0);

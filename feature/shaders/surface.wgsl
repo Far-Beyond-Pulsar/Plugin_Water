@@ -920,17 +920,17 @@ fn water_reflection(
 // ── Vertex ───────────────────────────────────────────────────────────────────
 
 /// The volume the flat surface draws: the first live one whose surface is not
-/// a mesh (a volume with no extent is an unused row). `MAX_SIM_VOLUMES` when
+/// a mesh (a volume with no extent is an unused row). `WATER_MAX_VOLUMES` when
 /// there is none: the flat surface then draws nothing.
 fn water_flat_volume() -> u32 {
-    let count = min(arrayLength(&volumes), 8u);
+    let count = water_volume_rows(arrayLength(&volumes));
     for (var i = 0u; i < count; i++) {
         let vol = volumes[i];
         if water_volume_live(vol) && !water_volume_is_mesh(vol) {
             return i;
         }
     }
-    return 8u;
+    return WATER_MAX_VOLUMES;
 }
 
 @vertex
@@ -941,7 +941,7 @@ fn vs_main(
 ) -> VertexOutput {
     var out: VertexOutput;
     let flat_index = water_flat_volume();
-    if flat_index >= 8u {
+    if flat_index >= WATER_MAX_VOLUMES {
         // No flat surface: every vertex outside the clip volume.
         out.position = vec4f(0.0, 0.0, 2.0, 1.0);
         out.vol_index = 0u;
@@ -995,7 +995,7 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
     var out: VertexOutput;
     out.position = vec4f(0.0, 0.0, 2.0, 1.0);
     out.vol_index = 0u;
-    let count = min(arrayLength(&volumes), 8u);
+    let count = water_volume_rows(arrayLength(&volumes));
     for (var i = 0u; i < count; i++) {
         let vol = volumes[i];
         if !water_volume_is_mesh(vol) {
