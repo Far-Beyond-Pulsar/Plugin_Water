@@ -22,6 +22,7 @@ mod reach;
 pub mod reactivity;
 mod reflection_capture;
 pub mod settings;
+mod surface_draws;
 pub use settings::{water_settings, WaterSettings};
 pub mod shoreline;
 pub mod surface_query;
@@ -130,16 +131,16 @@ pub fn make_caustics_grid(
     (vbuf, ibuf, indices.len() as u32)
 }
 
-/// Static camera-centred polar grid. Rings grow geometrically so their cells
-/// stay close to square; the last ring is a flat far-field skirt. Vertex z
-/// carries the local cell diameter for per-cascade FFT band limiting.
-fn make_top_grid(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-    const ANGULAR: u32 = 384;
+/// The columns of the surface grid (`surface.wgsl`, `surface_draws.wgsl`).
+const TOP_GRID_ANGULAR: u32 = 384;
+
+/// The radii of the surface grid's rings, about the eye.
+fn top_grid_radii() -> Vec<f32> {
     const INNER: f32 = 1.0;
     const OUTER: f32 = 3_000.0;
     const SKIRT: f32 = 60_000.0;
 
-    let ratio = 1.0 + (2.0 * PI) / ANGULAR as f32;
+    let ratio = 1.0 + (2.0 * PI) / TOP_GRID_ANGULAR as f32;
     let mut radii = Vec::new();
     let mut r = INNER / 16.0;
     while r < INNER * 0.99 {
@@ -152,16 +153,34 @@ fn make_top_grid(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
         r *= ratio;
     }
     radii.push(SKIRT);
+    radii
+}
+
+/// The static camera-centred polar grid. Rings grow geometrically so their
+/// cells stay close to square; the last ring is a flat far-field skirt. A fan
+/// and rings of quads, in the order `surface_draws.wgsl` takes them. A vertex
+/// is `[x, z, cell size, longest edge]`: the cell size band-limits the FFT
+/// cascades, the last bounds how far `vs_main` may pull it in to a volume's box without moving a triangle
+/// that reaches the box.
+fn make_top_grid(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+    const ANGULAR: u32 = TOP_GRID_ANGULAR;
+    const INNER: f32 = 1.0;
+    let radii = top_grid_radii();
 
     let mut verts = Vec::<[f32; 4]>::with_capacity(1 + radii.len() * ANGULAR as usize);
-    verts.push([0.0, 0.0, INNER / 16.0, 0.0]);
+    // A quad's edge spans a ring step and, where `vs_main` halves the columns,
+    // two columns of the outer ring.
+    let edge = |inner: f32, outer: f32| outer - inner + 2.0 * outer * (2.0 * PI / ANGULAR as f32);
+    verts.push([0.0, 0.0, INNER / 16.0, edge(0.0, radii[0])]);
     let mut previous_radius = 0.0;
-    for radius in &radii {
+    for (ring, radius) in radii.iter().enumerate() {
+        let next = radii.get(ring + 1).copied().unwrap_or(*radius);
+        let longest = edge(previous_radius, *radius).max(edge(*radius, next));
         let radial_step = *radius - previous_radius;
         let cell = radial_step.max(*radius * (2.0 * PI / ANGULAR as f32));
         for a in 0..ANGULAR {
             let angle = a as f32 * (2.0 * PI / ANGULAR as f32);
-            verts.push([radius * angle.cos(), radius * angle.sin(), cell, 0.0]);
+            verts.push([radius * angle.cos(), radius * angle.sin(), cell, longest]);
         }
         previous_radius = *radius;
     }
@@ -287,7 +306,8 @@ pub struct WaterSimPass {
     /// Static grid top face (normalized [-1,1] mapped to world by vertex shader)
     pub(crate) top_vbuf: wgpu::Buffer,
     pub(crate) top_ibuf: wgpu::Buffer,
-    pub(crate) top_index_count: u32,
+    /// The grid's draws over the flat volumes, one a row.
+    pub(crate) surface_draws: surface_draws::SurfaceDraws,
 
     /// Three tessellated source grids at the Ultra-Water cell budgets.
     pub(crate) caustics_vbufs: [wgpu::Buffer; 3],
@@ -1068,6 +1088,15 @@ impl RenderPass for WaterSimPass {
             ctx.world_origin,
             glam::Vec3::new(eye[0], eye[1], eye[2]),
             |amplitude| reach::displacement_reach(&spectrum, amplitude),
+        );
+        ctx.write_buffer(
+            self.surface_draws.view_buffer(),
+            0,
+            bytemuck::bytes_of(&surface_draws::SurfaceDraws::view_of(
+                &planes,
+                [eye[0], eye[1], eye[2]],
+                reach::displacement_reach(&spectrum, 0.0) as f32,
+            )),
         );
         let spray_live = self.spray_settings.enabled
             && (!self.spray_emitters_pending.is_empty() || !self.spray_impacts.is_empty());
@@ -2007,12 +2036,14 @@ impl RenderPass for WaterSimPass {
                     },
                 })];
 
-                // Ultra-Water is one continuous ocean. The first authored
-                // volume supplies its height and optical properties; its old
-                // AABB no longer bounds the ocean surface.
+                // Every flat volume's surface, each with its own height and
+                // optics (`surface_draws`).
                 {
                     let mut cmds = ctx.graphics_cmds();
                     ctx.begin_gpu_scope(&mut cmds, "Water: surface");
+                    if self.reach.surface {
+                        self.surface_draws.encode(ctx.device, &mut cmds, vols_buf);
+                    }
                     let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Water Surface"),
                         color_attachments: &color_attachments,
@@ -2038,7 +2069,7 @@ impl RenderPass for WaterSimPass {
                         pass.set_bind_group(0, &render_bg, &[]);
                         pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
                         pass.set_index_buffer(self.top_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..self.top_index_count, 0, 0..1);
+                        self.surface_draws.draw(&mut pass);
                         // Every volume whose surface is a mesh, in one draw: a
                         // vertex a pool index, each finding its volume by range.
                         if surface_index_count > 0 {

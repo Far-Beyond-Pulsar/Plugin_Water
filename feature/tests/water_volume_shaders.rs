@@ -34,6 +34,10 @@ fn the_water_shaders_validate_with_the_volume_row() {
             "transmission.wgsl",
             include_str!("../shaders/transmission.wgsl"),
         ),
+        (
+            "surface_draws.wgsl",
+            include_str!("../shaders/surface_draws.wgsl"),
+        ),
     ] {
         validate(name, text, &volume_only);
     }
