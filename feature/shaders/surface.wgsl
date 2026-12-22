@@ -825,7 +825,32 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
     return result;
 }
 
-/// the ray leaves the screen or lands on opaque geometry.
+/// How far inside the visible sky `uv` is: 0 on anything opaque and at its
+/// outline, 1 from a tile of 32 pixels away. The sky on screen and the sky
+/// table differ (clouds, the sun's glow), so a hard switch between them would
+/// print the outline of every wall on the water.
+fn sky_openness(uv: vec2f) -> f32 {
+    let level = min(5, i32(textureNumLevels(hiz_nearest)) - 1);
+    let size  = vec2i(textureDimensions(hiz_nearest, level));
+    let at    = uv * vec2f(size) - 0.5;
+    let first = floor(at);
+    let part  = at - first;
+    var open  = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2i(i & 1, i >> 1);
+        let tile   = clamp(vec2i(first) + corner, vec2i(0), size - 1);
+        // The nearest depth of the tile: sky only when all of it is.
+        if helio_is_sky(textureLoad(hiz_nearest, tile, level).r) {
+            let near = mix(1.0 - part, part, vec2f(corner));
+            open += near.x * near.y;
+        }
+    }
+    // The tile that holds `uv` weighs at least a quarter.
+    return saturate((open - 0.75) * 4.0);
+}
+
+/// The sky on screen where a reflected ray would reach it, and how much to
+/// trust it: 0 when the ray leaves the screen or lands on opaque geometry.
 fn sky_from_screen(ray: vec3f) -> vec4f {
     let dir  = normalize(vec3f(ray.x, abs(ray.y), ray.z));
     let clip = cameras[0].view_proj * vec4f(cameras[0].position_near.xyz + dir * 10000.0, 1.0);
@@ -837,12 +862,12 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
     if border <= 0.0 {
         return vec4f(0.0);
     }
-    let depth = textureSampleLevel(depth_texture, depth_sampler, uv, 0);
-    if !helio_is_sky(depth) {
+    let open = sky_openness(uv);
+    if open <= 0.0 {
         return vec4f(0.0);
     }
     let rgb = textureSampleLevel(scene_color, shared_samp, uv, 0.0).rgb;
-    return vec4f(rgb, smoothstep(0.0, 0.08, border));
+    return vec4f(rgb, open * smoothstep(0.0, 0.08, border));
 }
 
 /// Whether the planar capture is the reflection of `vol`'s surface. There is
