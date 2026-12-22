@@ -82,7 +82,7 @@ fn shore_swell_scale() -> f32 {
 const OCEAN_REFERENCE_AMPLITUDE: f32 = 0.5;
 fn ocean_calm() -> f32 {
     var amplitude = 0.0;
-    for (var i = 0u; i < arrayLength(&volumes); i++) {
+    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
         amplitude = max(amplitude, volumes[i].wave_params.x);
     }
     if arrayLength(&volumes) == 0u { return 1.0; }
