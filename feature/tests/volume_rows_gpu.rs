@@ -273,6 +273,12 @@ fn every_loop_over_the_rows_is_bounded() {
     for entry in std::fs::read_dir(shaders).expect("shader folder") {
         let path = entry.expect("shader file").path();
         let text = std::fs::read_to_string(&path).expect("shader text");
+        // No effect may take the first row for the water at its place.
+        assert!(
+            !text.contains("volumes[0]"),
+            "{}: reads row 0 of the volumes",
+            path.display()
+        );
         for line in text.lines().map(str::trim) {
             let over_rows = line.contains("arrayLength(&volumes)")
                 || line.contains("arrayLength(&water_volumes)");
@@ -285,4 +291,124 @@ fn every_loop_over_the_rows_is_bounded() {
             }
         }
     }
+}
+
+/// The rows each effect takes at `points`: the volume over the point
+/// (transmission), the eye's (shafts), the one covering its XZ (spray) and the
+/// one the caustics field is projected for, `MAX_SIM_VOLUMES` for none.
+fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 4]>> {
+    let source = r#"//!use water_volume
+//!use water_pick
+@group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
+@group(0) @binding(1) var<storage, read> points: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> output: array<vec4u>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let p = points[id.x].xyz;
+    output[id.x] = vec4u(water_volume_over(p), water_volume_of_eye(p),
+        water_volume_covering(p.xz), water_volume_of_caustics());
+}
+"#;
+    let words = run(
+        source,
+        &[
+            helio_pass_water_sim::WATER_VOLUME_SNIPPET,
+            helio_pass_water_sim::WATER_PICK_SNIPPET,
+        ],
+        rows,
+        Some(points),
+        points.len() * 4,
+        (points.len() as u32, 1),
+    )?;
+    Some(
+        words
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect(),
+    )
+}
+
+/// [`row`] with caustics on (`caustics_params.x`, the row's word 28).
+fn lit(mut r: [f32; ROW_FLOATS]) -> [f32; ROW_FLOATS] {
+    r[28] = 1.0;
+    r
+}
+
+#[test]
+fn a_lake_behind_a_river_in_row_zero_gets_its_effects() {
+    let none = helio_pass_water_sim::MAX_SIM_VOLUMES;
+    let rows = [
+        lit(row(
+            [-500.0, -100.0, -500.0],
+            [500.0, 100.0, 500.0],
+            0.0,
+            true,
+            Some(0),
+        )),
+        lit(row(
+            [-10.0, -5.0, -10.0],
+            [10.0, 5.0, 10.0],
+            0.0,
+            true,
+            None,
+        )),
+    ];
+    let Some(picked) = pick(&rows, &[[1.0, -1.0, 1.0, 0.0], [200.0, -1.0, 200.0, 0.0]]) else {
+        return;
+    };
+    assert_eq!(picked[0], [1, 1, 1, 1], "in the lake");
+    assert_eq!(picked[1], [none, none, none, 1], "on the dry land");
+}
+
+#[test]
+fn each_of_two_flat_volumes_takes_its_own_place() {
+    let none = helio_pass_water_sim::MAX_SIM_VOLUMES;
+    let rows = [
+        // a pool without caustics, and a lake higher up beside it
+        row([-10.0, -5.0, -10.0], [10.0, 5.0, 10.0], 0.0, true, None),
+        lit(row(
+            [90.0, 15.0, -10.0],
+            [110.0, 25.0, 10.0],
+            20.0,
+            true,
+            None,
+        )),
+    ];
+    let Some(picked) = pick(&rows, &[[0.0, -1.0, 0.0, 0.0], [100.0, 16.0, 0.0, 0.0]]) else {
+        return;
+    };
+    assert_eq!(picked[0], [0, 0, 0, 1], "in the pool");
+    assert_eq!(picked[1], [1, 1, 1, 1], "in the lake");
+}
+
+#[test]
+fn an_eye_takes_the_water_over_it() {
+    let none = helio_pass_water_sim::MAX_SIM_VOLUMES;
+    let rows = [
+        // the sea, and a pool raised above it
+        lit(row(
+            [-100.0, -10.0, -100.0],
+            [100.0, 10.0, 100.0],
+            0.0,
+            false,
+            None,
+        )),
+        lit(row(
+            [-10.0, 45.0, -10.0],
+            [10.0, 55.0, 10.0],
+            50.0,
+            true,
+            None,
+        )),
+    ];
+    let points = [
+        // under the pool's surface, and in a wave crest above it
+        [0.0, 48.0, 0.0, 0.0],
+        [0.0, 50.2, 0.0, 0.0],
+    ];
+    let Some(picked) = pick(&rows, &points) else {
+        return;
+    };
+    assert_eq!(picked[0][..2], [1, 1]);
+    assert_eq!(picked[1][..2], [none, 1]);
 }

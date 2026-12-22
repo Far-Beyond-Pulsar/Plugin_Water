@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_pick
 //!use water_shore_surface
 // Half-resolution underwater light shafts: Ultra-Water's `UnderwaterPass`
 // SHAFTS pass. Per pixel the view ray is marched through the water column and
@@ -77,12 +78,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         dist = min(distance(hit, cam), 1000.0);
         dir = normalize(hit - cam);
     }
-    if arrayLength(&volumes) == 0u {
+    let eye = water_volume_of_eye(cam);
+    if eye >= WATER_MAX_VOLUMES {
         return vec4f(0.0, 0.0, 0.0, dist);
     }
-    let vol = volumes[0];
-    if vol.fog_params.y <= 1e-4 || vol.caustics_params.x <= 0.5
-        || !water_volume_contains(vol, cam) {
+    let vol = volumes[eye];
+    if vol.fog_params.y <= 1e-4 || vol.caustics_params.x <= 0.5 {
         return vec4f(0.0, 0.0, 0.0, dist);
     }
 
