@@ -91,7 +91,7 @@ impl WaterTransmissionPass {
             device,
             "Water transmission",
             helio_core::include_wgsl!("../shaders/transmission.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET],
+            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PICK_SNIPPET],
         );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Water transmission"),

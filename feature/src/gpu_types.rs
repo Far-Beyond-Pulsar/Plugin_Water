@@ -17,6 +17,12 @@ use bytemuck::{Pod, Zeroable};
 pub const WATER_VOLUME_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use water_volume", "../shaders/water_volume.wgsl");
 
+/// Which volume's row an effect takes at a place: the picks the caustics,
+/// transmission, shafts and spray shaders share. A shader that includes it
+/// binds the rows as `volumes`.
+pub const WATER_PICK_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use water_pick", "../shaders/water_volume_pick.wgsl");
+
 /// GPU water volume descriptor (256 bytes, 16-byte aligned).
 ///
 /// Defines a water volume's bounds, wave parameters, visual properties,

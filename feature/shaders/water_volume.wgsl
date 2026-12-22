@@ -26,6 +26,16 @@ struct WaterVolume {
                                    // w = the source row + 1 of a volume whose surface is a mesh (0: flat)
 }
 
+// The volume rows a shader may walk (`helio_pass_water_sim::MAX_SIM_VOLUMES`).
+// A host's buffer can be longer than that (rows indexed by entity), and no
+// pass draws or simulates a row past it.
+const WATER_MAX_VOLUMES: u32 = 8u;
+
+// The bound of every loop over the rows, of a buffer `length` rows long.
+fn water_volume_rows(length: u32) -> u32 {
+    return min(length, WATER_MAX_VOLUMES);
+}
+
 // Whether the surface of `vol` is a mesh (`helio_water_api::surface`): a
 // river or lake following the land, drawn from its own triangles, never the
 // flat surface at the rest height.

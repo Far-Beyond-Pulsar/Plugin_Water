@@ -41,6 +41,7 @@ fn cs_water_query(@builtin(global_invocation_id) gid: vec3u) {
             vec4f(0.0), vec4f(0.0), vec4u(input.identity_volume.xyz, 0u));
         return;
     }
+    water_take_waves(volume);
     let displacement = water_cascade_displacement(xz, cell_size);
     let height = volume.bounds_max.w
         + water_cascade_height_sum(xz, volume_index, cell_size);

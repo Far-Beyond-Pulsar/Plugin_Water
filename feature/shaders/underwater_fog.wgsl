@@ -160,13 +160,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // ── Which volume is the camera in, and how far under? ────────────────────
     var vol_idx: i32 = -1;
     var submersion = 0.0;
-    for (var i = 0u; i < arrayLength(&volumes); i++) {
+    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
         let v = volumes[i];
         // A lake or pool submerges only a camera inside its box.
         if !water_volume_contains(v, cam_pos) { continue; }
         // Against the DISPLACED surface, not the flat plane — otherwise the
         // test is wrong precisely when the camera is at the waterline. The
         // old volume floor is not a boundary for the continuous global ocean.
+        water_take_waves(v);
         let surf = water_surface_at(cam_pos.xz, v, i);
         let depth_under = surf - cam_pos.y;
         if depth_under <= -SUBMERGE_BLEND { continue; }
@@ -182,6 +183,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     let vol       = volumes[u32(vol_idx)];
+    water_take_waves(vol);
     let surface_h = water_surface_at(cam_pos.xz, vol, u32(vol_idx));
     let cam_depth = max(surface_h - cam_pos.y, 0.0);
 

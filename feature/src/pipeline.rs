@@ -330,7 +330,7 @@ impl CausticsProjection {
             device,
             "Water Caustics Shader",
             helio_core::include_wgsl!("../shaders/caustics.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET],
+            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PICK_SNIPPET],
         );
         let vbl = vec4_vbl();
         let caustics_pipeline = helio_core::shader::create_render_pipeline_deferred(
@@ -1143,7 +1143,11 @@ impl WaterSimPass {
             device,
             "Water Half-Resolution Shafts Shader",
             helio_core::include_wgsl!("../shaders/underwater_shafts.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET, WATER_SHORE_SNIPPET],
+            &[
+                crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PICK_SNIPPET,
+                WATER_SHORE_SNIPPET,
+            ],
         );
         let shafts_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Water Half-Resolution Shafts PL"),
@@ -1503,7 +1507,7 @@ impl WaterSimPass {
             device,
             "Water Spray Shader",
             helio_core::include_wgsl!("../shaders/spray.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET],
+            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PICK_SNIPPET],
         );
         let spray_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Water Spray PL"),
@@ -1586,7 +1590,9 @@ impl WaterSimPass {
             usage: wgpu::BufferUsages::STORAGE,
         });
 
-        let (top_vbuf, top_ibuf, top_index_count) = make_top_grid(device);
+        let (top_vbuf, top_ibuf, _) = make_top_grid(device);
+        let surface_draws =
+            crate::surface_draws::SurfaceDraws::new(device, &crate::top_grid_radii());
         let caustics_meshes = [
             make_caustics_grid(device, 128, 6),
             make_caustics_grid(device, 64, 7),
@@ -1738,7 +1744,7 @@ impl WaterSimPass {
             drop_staged: false,
             top_vbuf,
             top_ibuf,
-            top_index_count,
+            surface_draws,
             caustics_vbufs,
             caustics_ibufs,
             caustics_index_counts,

@@ -75,27 +75,23 @@ fn shore_swell_scale() -> f32 {
     return clamp((shore_params.state.x - 0.5) * 2.0, 0.0, 1.0);
 }
 
-/// The share of the ocean spectrum's waves the volumes ask for: the spectrum is one
-/// for every volume, so the calmest volume setting that any volume asks for
-/// scales it. `wave_amplitude` of the reference 0.5 m or more is the spectrum in
-/// full; 0 is a flat sea (a calm lake).
+/// The share of the ocean spectrum's waves the volume at hand asks for. The
+/// spectrum is one for every volume; each scales it by its own wave amplitude:
+/// the reference 0.5 m or more is the spectrum in full, 0 a flat sea (a calm
+/// lake). Set by `water_take_waves` before a volume's waves are read.
 const OCEAN_REFERENCE_AMPLITUDE: f32 = 0.5;
-fn ocean_calm() -> f32 {
-    var amplitude = 0.0;
-    for (var i = 0u; i < arrayLength(&volumes); i++) {
-        amplitude = max(amplitude, volumes[i].wave_params.x);
-    }
-    if arrayLength(&volumes) == 0u { return 1.0; }
-    return clamp(amplitude / OCEAN_REFERENCE_AMPLITUDE, 0.0, 1.0);
+var<private> water_calm: f32 = 1.0;
+
+fn water_take_waves(vol: WaterVolume) {
+    water_calm = clamp(vol.wave_params.x / OCEAN_REFERENCE_AMPLITUDE, 0.0, 1.0);
 }
 
 fn shore_ocean_damp(world_xz: vec2f) -> vec4f {
-    let calm = ocean_calm();
-    if shore_params.state.x < 0.5 { return vec4f(calm); }
+    if shore_params.state.x < 0.5 { return vec4f(water_calm); }
     let depth = max(-shore_field(world_xz, 0).x, 0.0);
     let swell = smoothstep(2.0, 26.0, depth);
     let chop = smoothstep(0.0, 2.0, depth) * mix(0.55, 1.0, smoothstep(0.0, 10.0, depth));
-    return vec4f(swell, chop, chop, chop) * calm;
+    return vec4f(swell, chop, chop, chop) * water_calm;
 }
 
 /// Authored shallow-water trains on the shore map's travel-time and depth fields.
@@ -105,7 +101,7 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
     let field = shore_field(world_xz, 0);
     let travel = shore_field(world_xz, 1);
     let depth = -field.x;
-    let env = ocean_calm() * (1.0 - smoothstep(70.0, 180.0, field.y))
+    let env = water_calm * (1.0 - smoothstep(70.0, 180.0, field.y))
             * smoothstep(0.35, 0.8, length(field.zw))
             * smoothstep(0.0, 0.6, depth);
     if env <= 1e-4 { return result; }
