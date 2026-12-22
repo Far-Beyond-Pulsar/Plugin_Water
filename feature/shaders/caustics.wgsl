@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_pick
 // Wave-driven caustics by refracted triangle area-ratio splatting, following
 // Ultra-Water's three-depth raster pipeline. The source grid samples the 12 m
 // FFT cascade with cubic B-spline filtering; 4x MSAA resolves thin folds by
@@ -13,7 +14,7 @@ struct SliceParameters {
     target_info: vec4f,
 }
 
-@group(0) @binding(0) var<storage, read> water_volumes: array<WaterVolume>;
+@group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(1) var ocean_slopes: texture_2d_array<f32>;
 @group(0) @binding(2) var water_samp: sampler;
 @group(0) @binding(3) var<uniform> slice: SliceParameters;
@@ -57,14 +58,18 @@ fn vs_main(@location(0) position: vec4f) -> VertexOutput {
     var out: VertexOutput;
     out.old_position = t * slice.target_info.x;
     let slope = slope_bspline(t, slice.source.z);
-    let volume = water_volumes[0];
-    let sun = normalize(volume.sun_direction.xyz);
+    let projected = water_volume_of_caustics();
+    var sun = vec3f(0.0);
+    if projected < WATER_MAX_VOLUMES {
+        sun = normalize(volumes[projected].sun_direction.xyz);
+    }
     if sun.y <= 0.0 {
-        // A flat unit field is the neutral direct-light multiplier at night.
+        // A flat unit field is the neutral direct-light multiplier at night
+        // (and where no volume shows caustics).
         out.position = vec4f(t * 2.0 - 1.0, 0.0, 1.0);
         return out;
     }
-    let eta = 1.0 / max(volume.sim_params.x, 1.0);
+    let eta = 1.0 / max(volumes[projected].sim_params.x, 1.0);
     let surface_normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
     let refracted = refract(-sun, surface_normal, eta);
     let flat_refracted = refract(-sun, vec3f(0.0, 1.0, 0.0), eta);
