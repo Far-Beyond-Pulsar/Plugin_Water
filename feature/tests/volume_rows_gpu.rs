@@ -222,42 +222,20 @@ fn only_placed_flat_volumes_hold_water() {
 #[test]
 fn rows_past_the_volume_limit_are_not_walked() {
     let limit = helio_pass_water_sim::MAX_SIM_VOLUMES as usize;
-    let source = r#"//!use helio_prelude
-//!use water_volume
-//!use water_shore_surface
-struct OceanPhase { patches: array<vec4f, 4> }
-@group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
-@group(0) @binding(2) var<storage, read_write> output: array<u32>;
-@group(0) @binding(6) var ocean_displacement: texture_2d_array<f32>;
-@group(0) @binding(7) var water_samp: sampler;
-@group(0) @binding(8) var<uniform> ocean_phase: OceanPhase;
-@group(0) @binding(10) var water_interaction: texture_2d_array<f32>;
-@compute @workgroup_size(1)
-fn main() {
-    output[0] = bitcast<u32>(ocean_calm());
-}
-"#;
-    let calm = |wavy_row: usize| {
-        let mut rows =
-            vec![row([-10.0, -5.0, -10.0], [10.0, 5.0, 10.0], 0.0, true, None); limit + 4];
-        // `wave_params.x`, the row's word 8: the only volume asking for waves.
-        rows[wavy_row][8] = 1.0;
-        run(
-            source,
-            &[
-                helio_pass_water_sim::WATER_VOLUME_SNIPPET,
-                helio_pass_water_sim::pipeline::WATER_SHORE_SNIPPET,
-            ],
-            &rows,
-            None,
-            1,
-            (1, 1),
-        )
-        .map(|bits| f32::from_bits(bits[0]))
+    let covering = |lake_row: usize| {
+        let mut rows = vec![[0.0; ROW_FLOATS]; limit + 4];
+        rows[lake_row] = row([-10.0, -5.0, -10.0], [10.0, 5.0, 10.0], 0.0, true, None);
+        pick(&rows, &[[0.0, -1.0, 0.0, 0.0]]).map(|picked| picked[0][2])
     };
-    let Some(last) = calm(limit - 1) else { return };
-    assert_eq!(last, 1.0, "the last volume row is read");
-    assert_eq!(calm(limit + 2), Some(0.0), "a row past the limit is not");
+    let Some(last) = covering(limit - 1) else {
+        return;
+    };
+    assert_eq!(last, limit as u32 - 1, "the last volume row is read");
+    assert_eq!(
+        covering(limit + 2),
+        Some(limit as u32),
+        "a row past it is not"
+    );
 }
 
 /// Every loop over the volumes' rows is bounded by `water_volume_rows`, whose

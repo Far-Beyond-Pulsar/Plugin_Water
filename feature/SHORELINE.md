@@ -1,10 +1,10 @@
 # Shoreline input contract
 
-The water pass renders one camera-centered continuous ocean. Shore waves are
-opt-in. It never infers coastlines from water-volume AABBs. The first live
-`WaterVolumeComponent` row supplies ocean rest height and optical settings;
-existing `wave_params` remain for localized legacy interactions and do not
-modify the four authored FFT spectra. Breaker spray, caustics, transmission and
+The water pass draws every flat volume's surface from one camera-centered grid.
+Shore waves are opt-in, from one map shared by the volumes. It never infers
+coastlines from water-volume AABBs. Each `WaterVolumeComponent` row supplies its
+own rest height and optical settings; `wave_params.x` scales how much of the
+four shared FFT spectra it takes (0.5 m and above: all of it). Breaker spray, caustics, transmission and
 shafts take the volume at their own place (`water_volume_pick.wgsl`); an emitter
 no volume covers throws no spray.
 
