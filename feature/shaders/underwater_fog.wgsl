@@ -160,7 +160,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // ── Which volume is the camera in, and how far under? ────────────────────
     var vol_idx: i32 = -1;
     var submersion = 0.0;
-    for (var i = 0u; i < arrayLength(&volumes); i++) {
+    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
         let v = volumes[i];
         // A lake or pool submerges only a camera inside its box.
         if !water_volume_contains(v, cam_pos) { continue; }
