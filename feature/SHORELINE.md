@@ -4,7 +4,9 @@ The water pass renders one camera-centered continuous ocean. Shore waves are
 opt-in. It never infers coastlines from water-volume AABBs. The first live
 `WaterVolumeComponent` row supplies ocean rest height and optical settings;
 existing `wave_params` remain for localized legacy interactions and do not
-modify the four authored FFT spectra.
+modify the four authored FFT spectra. Breaker spray, caustics, transmission and
+shafts take the volume at their own place (`water_volume_pick.wgsl`); an emitter
+no volume covers throws no spray.
 
 `WaterSimPass::set_shore_map(Some(map))` uploads a complete terrain-derived
 512×512 map and adopts its absolute rest height for planar reflection. Keep

@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_pick
 
 // Camera-facing breaker spray and impact droplets. Shore emitters are a
 // deterministic packed set over the authored map; each vertex evaluates the
@@ -83,6 +84,9 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     let to_eye = world_xz - cameras[0].position_near.xz;
     let dist = length(to_eye);
     if dist > spray_params.max_distance { return out; }
+    // The water this emitter breaks on: none, no spray.
+    let under = water_volume_covering(world_xz);
+    if under >= WATER_MAX_VOLUMES { return out; }
     let shore = shore_sample(world_xz, 0);
     let travel = shore_sample(world_xz, 1);
     let depth = max(-shore.x, 0.0);
@@ -101,7 +105,7 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     let swell_dir = vec2f(-0.9396926, -0.3420201);
     let exposure = mix(0.25, 1.0, smoothstep(-0.3, 0.7, dot(dir, swell_dir)));
 
-    var height = volumes[0].bounds_max.w;
+    var height = volumes[under].bounds_max.w;
     let cell_size = max(max(shore_params.center_extent.z, shore_params.center_extent.w) / 512.0, 1e-4);
     for (var band = 0u; band < 3u; band++) {
         let damp = select(1.0, smoothstep(2.0, 26.0, depth), band == 0u)
@@ -111,14 +115,14 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
         height += textureSampleLevel(ocean_displacement, ocean_sampler, spectrum_uv, i32(band), lod).y * damp;
     }
     // Localized impact waves remain part of the visible interface inside the
-    // first volume's bounds; match the surface's normalized-height scaling.
-    let vol = volumes[0];
+    // volume's bounds; match the surface's normalized-height scaling.
+    let vol = volumes[under];
     let interaction_extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
     let interaction_uv = (world_xz - vol.bounds_min.xz) / interaction_extent;
     if all(interaction_uv >= vec2f(0.0)) && all(interaction_uv <= vec2f(1.0)) {
         let headroom = min(vol.bounds_max.w - vol.bounds_min.y, vol.bounds_max.y - vol.bounds_max.w);
         let wave_amplitude = clamp(vol.wave_params.x, 0.0, max(headroom, 0.0));
-        height += textureSampleLevel(water_interaction, ocean_sampler, interaction_uv, 0, 0.0).r * wave_amplitude;
+        height += textureSampleLevel(water_interaction, ocean_sampler, interaction_uv, i32(under * 3u), 0.0).r * wave_amplitude;
     }
     var strength = 0.0;
     var main_amplitude = 0.0;
