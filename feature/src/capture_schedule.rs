@@ -1,9 +1,9 @@
 //! When the water's reflection capture renders, and about which plane: only
-//! while the volume whose flat surface is drawn can be seen, mirrored about
-//! that surface, so a frame without that water in view pays nothing for it.
-//! The capture is a second view of the whole scene, and only that surface
-//! samples it: the first placed volume whose surface is not a mesh
-//! (`water_flat_volume`, `surface.wgsl`).
+//! while a flat surface below the eye can be seen, mirrored about the first
+//! such one, so a frame without one in view pays nothing for it. The capture
+//! is a second view of the whole scene, so there is one: the surfaces at its
+//! height sample it, those at other heights reflect the sky and the screen
+//! (`water_reflects_capture`, `surface.wgsl`).
 //!
 //! The volumes are placed on the GPU (their owners' transforms, `scene_rows`),
 //! so their bounds come back to the CPU by a non-blocking readback, two
@@ -78,8 +78,8 @@ impl WaterInView {
         }
     }
 
-    /// The world height the capture mirrors about: the drawn flat surface's,
-    /// while it may be seen from the requesting view ([`mirrored_surface`]).
+    /// The world height the capture mirrors about: a flat surface's,
+    /// while one may be seen from the requesting view ([`mirrored_surface`]).
     /// `None` until the first rows come back: the plane is not known, and the
     /// surface reflects the sky for those frames. Records the next readback
     /// of the rows into `views`.
@@ -87,7 +87,8 @@ impl WaterInView {
         self.receive();
         let height = self.volumes.as_deref().and_then(|volumes| {
             let planes = helio_core::depth::frustum_planes(views.camera_data.view_proj);
-            mirrored_surface(volumes, &planes, views.world_origin)
+            let eye = views.world_origin.y + f64::from(views.camera_data.position_near[1]);
+            mirrored_surface(volumes, &planes, views.world_origin, eye)
         });
         self.request(views);
         height
@@ -192,17 +193,17 @@ impl WaterInView {
     }
 }
 
-/// The surface height of the drawn flat volume (the first of `volumes`, which
-/// are in row order) if it may be seen. Flat volumes after it draw no surface,
-/// so seeing only them asks for no capture.
+/// The surface height of the first of `volumes` (in row order) that may be
+/// seen from above: its rest height is below `eye_height` (both world).
 fn mirrored_surface(
     volumes: &[PlacedVolume],
     planes: &[[f32; 4]; 6],
     origin: DVec3,
+    eye_height: f64,
 ) -> Option<f64> {
     volumes
-        .first()
-        .filter(|volume| volume.seen(planes, origin))
+        .iter()
+        .find(|volume| volume.surface < eye_height && volume.seen(planes, origin))
         .map(|volume| volume.surface)
 }
 
@@ -265,24 +266,26 @@ mod tests {
         row.bounds_max = [5.0, -5.0, -45.0, -8.0];
         row.world_phase[2] = 1.0;
         let lake = placed(&row, origin).expect("placed");
-        assert_eq!(mirrored_surface(&[lake], &planes, origin), Some(992.0));
+        assert_eq!(
+            mirrored_surface(&[lake], &planes, origin, 1000.0),
+            Some(992.0)
+        );
     }
 
     #[test]
-    fn only_the_drawn_flat_volume_asks_for_a_capture() {
+    fn the_first_flat_volume_seen_from_above_takes_the_capture() {
         let planes = planes_looking_down_negative_z();
         let ahead = pool(DVec3::new(0.0, -2.0, -50.0));
+        let higher = pool(DVec3::new(0.0, 6.0, -50.0));
         let behind = pool(DVec3::new(0.0, -7.0, 50.0));
-        // The first volume's surface is the one drawn.
-        assert_eq!(
-            mirrored_surface(&[ahead, behind], &planes, DVec3::ZERO),
-            Some(-2.0)
-        );
-        assert_eq!(
-            mirrored_surface(&[behind, ahead], &planes, DVec3::ZERO),
-            None
-        );
-        assert_eq!(mirrored_surface(&[], &planes, DVec3::ZERO), None);
+        let find = |volumes: &[PlacedVolume]| mirrored_surface(volumes, &planes, DVec3::ZERO, 0.0);
+        assert_eq!(find(&[ahead, behind]), Some(-2.0));
+        // A volume out of view does not take the capture from one in view.
+        assert_eq!(find(&[behind, ahead]), Some(-2.0));
+        // Nor does one above the eye.
+        assert_eq!(find(&[higher, ahead]), Some(-2.0));
+        assert_eq!(find(&[behind]), None);
+        assert_eq!(find(&[]), None);
     }
 
     #[test]
@@ -328,11 +331,17 @@ mod tests {
         let mut gate = WaterInView::new();
         let none = |_: f32| 0.0;
         // Nothing read back yet: everything runs.
-        assert_eq!(gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none), Reach::ALL);
+        assert_eq!(
+            gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none),
+            Reach::ALL
+        );
         // One readback of a pool behind the camera: still unproven.
         gate.reach_rows = Some((DVec3::ZERO, rows.clone()));
         gate.reach_settled = 0;
-        assert_eq!(gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none), Reach::ALL);
+        assert_eq!(
+            gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none),
+            Reach::ALL
+        );
         // Two agree: the pool is behind the view, nothing runs.
         gate.reach_settled = 1;
         assert!(!gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none).surface);

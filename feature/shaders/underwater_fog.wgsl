@@ -167,6 +167,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         // Against the DISPLACED surface, not the flat plane — otherwise the
         // test is wrong precisely when the camera is at the waterline. The
         // old volume floor is not a boundary for the continuous global ocean.
+        water_take_waves(v);
         let surf = water_surface_at(cam_pos.xz, v, i);
         let depth_under = surf - cam_pos.y;
         if depth_under <= -SUBMERGE_BLEND { continue; }
@@ -182,6 +183,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     let vol       = volumes[u32(vol_idx)];
+    water_take_waves(vol);
     let surface_h = water_surface_at(cam_pos.xz, vol, u32(vol_idx));
     let cam_depth = max(surface_h - cam_pos.y, 0.0);
 

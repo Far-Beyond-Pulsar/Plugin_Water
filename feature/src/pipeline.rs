@@ -1590,7 +1590,9 @@ impl WaterSimPass {
             usage: wgpu::BufferUsages::STORAGE,
         });
 
-        let (top_vbuf, top_ibuf, top_index_count) = make_top_grid(device);
+        let (top_vbuf, top_ibuf, _) = make_top_grid(device);
+        let surface_draws =
+            crate::surface_draws::SurfaceDraws::new(device, &crate::top_grid_radii());
         let caustics_meshes = [
             make_caustics_grid(device, 128, 6),
             make_caustics_grid(device, 64, 7),
@@ -1742,7 +1744,7 @@ impl WaterSimPass {
             drop_staged: false,
             top_vbuf,
             top_ibuf,
-            top_index_count,
+            surface_draws,
             caustics_vbufs,
             caustics_ibufs,
             caustics_index_counts,

@@ -853,6 +853,26 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
     return vec4f(rgb, smoothstep(0.0, 0.08, border));
 }
 
+/// Whether the planar capture is the reflection of `vol`'s surface. There is
+/// one capture about one plane (`capture_schedule`): it is the flat volumes'
+/// whose rest height is nearest that plane (all of them that share a height);
+/// the others reflect the sky and the screen.
+fn water_reflects_capture(vol: WaterVolume) -> bool {
+    if water_volume_is_mesh(vol) {
+        return false;
+    }
+    let plane = 0.5 * (cameras[0].position_near.y + reflection_cameras[0].position_near.y);
+    let mine = abs(vol.bounds_max.w - plane);
+    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
+        let other = volumes[i];
+        if water_volume_live(other) && !water_volume_is_mesh(other)
+            && abs(other.bounds_max.w - plane) + 0.01 < mine {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Reflected radiance for a ray leaving the surface. Sky is the baseline; a
 /// screen-space hit refines it. A miss must never resolve to black.
 fn water_reflection(
@@ -875,7 +895,7 @@ fn water_reflection(
     // A mesh surface has no one plane: the capture (mirrored about the flat
     // surface's rest height) is not its reflection.
     let capture_valid = (reflection_cameras[0].view_info.y & HELIO_VIEW_MIRRORED) != 0u
-        && !water_volume_is_mesh(vol);
+        && water_reflects_capture(vol);
     if !capture_valid {
         if vol.ssr_params.x <= 0.5 {
             return sky;
@@ -919,36 +939,18 @@ fn water_reflection(
 
 // ── Vertex ───────────────────────────────────────────────────────────────────
 
-/// The volume the flat surface draws: the first live one whose surface is not
-/// a mesh (a volume with no extent is an unused row). `WATER_MAX_VOLUMES` when
-/// there is none: the flat surface then draws nothing.
-fn water_flat_volume() -> u32 {
-    let count = water_volume_rows(arrayLength(&volumes));
-    for (var i = 0u; i < count; i++) {
-        let vol = volumes[i];
-        if water_volume_live(vol) && !water_volume_is_mesh(vol) {
-            return i;
-        }
-    }
-    return WATER_MAX_VOLUMES;
-}
-
 @vertex
 fn vs_main(
     @location(0) position: vec4f,
     @builtin(vertex_index) vertex_idx: u32,
     @builtin(instance_index) instance_idx: u32,
 ) -> VertexOutput {
+    // One draw a flat volume, its row the instance (`surface_draws.wgsl`).
     var out: VertexOutput;
-    let flat_index = water_flat_volume();
-    if flat_index >= WATER_MAX_VOLUMES {
-        // No flat surface: every vertex outside the clip volume.
-        out.position = vec4f(0.0, 0.0, 2.0, 1.0);
-        out.vol_index = 0u;
-        return out;
-    }
+    let flat_index = instance_idx;
     let vol = volumes[flat_index];
     out.vol_index = flat_index;
+    water_take_waves(vol);
 
     // Polar grid centred on the camera. Its inner rings expand with camera
     // height; the far skirt stays fixed so distant ocean coverage is stable.
@@ -969,7 +971,14 @@ fn vs_main(
     let grid_scale = max(1.0, abs(camera_height) * 0.5);
     let scale = select(grid_scale, 1.0, radius > 6000.0);
     let density_scale = select(1.0, 2.0, half_density);
-    let xz = cameras[0].position_near.xz + local_xz * scale;
+    var xz = cameras[0].position_near.xz + local_xz * scale;
+    // A lake or pool: vertices outside its box come in to it, past any
+    // triangle that reaches the box (`position.w` bounds its edges), so the
+    // raster covers the box rather than the screen. `fs_main` cuts the edge.
+    if vol.world_phase.z >= 0.5 {
+        let margin = vec2f(position.w * grid_scale);
+        xz = clamp(xz, vol.bounds_min.xz - margin, vol.bounds_max.xz + margin);
+    }
     let cell_size = max(position.z, 1.0 / 16.0) * scale * density_scale;
     let displacement = water_cascade_displacement(xz, cell_size);
     let h_sum = water_cascade_height_sum(xz, flat_index, cell_size);
@@ -1391,6 +1400,7 @@ fn water_finite(c: vec4f) -> vec4f {
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    water_take_waves(volumes[in.vol_index]);
     // Which side of the sea the camera is on is a property of the camera, not
     // of the fragment (Ultra-Water's `uCamSide`). Deciding it per fragment from
     // `camera.y > fragment.y` shaded every crest taller than the camera with

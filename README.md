@@ -49,6 +49,19 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.water_sim` | Water: Simulate + Draw | Overlay phase drawer, order 30 |
 | `helio.pass.water_reactivity` | Water: TSR Reactivity | Transparent phase drawer, order 50 (builds only when the frame resolves temporally; runs only while the scene holds water) |
 
+## Flat surfaces
+
+Every placed flat volume draws its own surface, up to eight volumes
+(`MAX_SIM_VOLUMES`, mesh surfaces counted), at its rest height with its own
+colour, absorption, foam, reflection, refraction and wave amplitude. A compute
+shader (`surface_draws.wgsl`) writes one indirect draw a volume: of the
+camera-centred grid, only the rings that reach the volume's box, its outer
+vertices pulled in to the box, so a lake costs the area it covers. An ocean takes
+the whole grid. Where surfaces overlap on screen the nearer one is drawn (one is
+not seen through another). Shared by all of them: the ocean spectrum, the foam
+material, the shore map, the caustics field and the planar reflection capture
+(see `feature/OPTICS.md`).
+
 ## Surfaces given as meshes (rivers)
 
 A volume's surface is a flat rest height (an ocean, or a lake inside its box)
