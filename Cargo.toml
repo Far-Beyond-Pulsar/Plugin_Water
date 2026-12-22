@@ -27,6 +27,7 @@ helio-pass-water-sim = { workspace = true }
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
 water_component = { workspace = true }
+helio-water-api = { workspace = true }
 # The asset loader seam a volume's surface file loads through.
 helio_component = { workspace = true }
 water_editor = { workspace = true, optional = true }
