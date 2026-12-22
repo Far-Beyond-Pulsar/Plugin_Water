@@ -32,7 +32,7 @@ pub use components::{WaterHitboxRow, WaterVolumeRow};
 pub use gpu_types::*;
 pub use ocean_fft::{OceanSpectrum, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
 pub use reactivity::WaterReactivityPass;
-pub use shoreline::{WaterShoreMap, WaterTerrainProvider, SHORE_MAP_SIZE};
+pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
 pub use transmission::WaterTransmissionPass;
 
 /// Simple fullscreen blit: copies a texture to the render target as-is.
