@@ -6,7 +6,6 @@
 //!use helio_hiz
 //!use frame_sky
 //!use water_sky
-//!use water_query
 //!use light_list
 //!use light_zbins
 //!use sun_occlusion
@@ -170,31 +169,6 @@ fn water_unresolved_variance(vol: WaterVolume) -> f32 {
         resolved += moments.z + moments.w;
     }
     return max(0.003 + 0.00512 * vol.wind_params.z - resolved, 0.0);
-}
-
-/// World-space surface normal from all cascades, computed by summing
-/// per-cascade slopes (reconstructed from the stored normal) weighted by
-/// each cascade's amplitude fraction, then normalizing.
-fn water_total_normal(world_xz: vec2f, vol: WaterVolume, vol_index: u32, cell_size: f32) -> vec3f {
-    var total_slope = vec2f(0.0);
-    let shore_damp = shore_ocean_damp(world_xz);
-    for (var i = 0u; i < 4u; i++) {
-        let patch_size = OCEAN_PATCH_SIZES[i];
-        let uv = fract(water_tiling_xz(world_xz, i) / patch_size);
-        let lod = max(log2(max(cell_size, 1e-4) * 256.0 / patch_size) + 1.0, 0.0);
-        total_slope += textureSampleLevel(ocean_slope_moments, water_samp, uv, i, lod).xy
-            * shore_damp[i];
-    }
-    let interaction_uv = water_world_xz_to_sim_uv(world_xz, vol);
-    if all(interaction_uv >= vec2f(0.0)) && all(interaction_uv <= vec2f(1.0)) {
-        let interaction = textureSampleLevel(
-            water_interaction, water_samp, interaction_uv, sim_layer(vol_index, 0u), 0.0);
-        let ny = sqrt(max(1.0 - dot(interaction.ba, interaction.ba), 1e-6));
-        let extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
-        total_slope += (interaction.ba / ny) * (water_wave_amplitude(vol) / extent);
-    }
-    total_slope += shore_wave(world_xz).slope;
-    return normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
 }
 
 /// Fragment-stage slope sampling follows the true screen-space footprint, as

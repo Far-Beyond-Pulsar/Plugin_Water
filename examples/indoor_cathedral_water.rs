@@ -1078,10 +1078,6 @@ impl AppState {
             let drag = (1.0 - WATER_DRAG * dt).clamp(0.0, 1.0);
             self.ball_vel.x *= drag;
             self.ball_vel.z *= drag;
-            // Ripple where the ball punches the surface
-            if let Some(sim) = renderer.find_pass_mut::<WaterSimPass>() {
-                sim.add_drop(self.ball_pos.x, self.ball_pos.z, 0.8, 0.15);
-            }
         }
 
         // Elastic bounce off pool walls (no energy loss)

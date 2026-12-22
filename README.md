@@ -89,9 +89,10 @@ the same draw show it. A change uploads the whole mesh.
 
 ## Water simulation and GPU profiling
 
-The FFT ocean provides wind-driven waves. Local drops and moving bodies drive
+The FFT ocean provides wind-driven waves. Bodies that move through a flat volume drive
 a separate shallow-water heightfield. The water feature classifies the live
-volume rows on the GPU and dispatches one interaction layer per live slot.
+volume rows on the GPU and dispatches one interaction layer per live slot; a volume
+whose surface is a mesh has none.
 A retired slot is cleared once. Diagnostic layers keep their three-layer
 stride so existing readers can still find each slot's interaction layer.
 
