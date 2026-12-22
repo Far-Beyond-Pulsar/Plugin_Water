@@ -42,7 +42,7 @@ pub const WATER_PICK_SNIPPET: helio_core::shader::ShaderSnippet =
 /// 5  extinction              → (r, g, b, Jacobian foam scale) [rgb absorption is Beer-Lambert]
 /// 6  reflection_refraction   → (refl_strength, refr_strength, fresnel_power, foam brightness)
 /// 7  caustics_params         → (enabled, intensity, scale, speed)
-/// 8  fog_params              → (density, god_rays, mesh surface reach in metres, _)
+/// 8  fog_params              → (density, god_rays, mesh surface reach in metres, seconds ago it is drawn)
 /// 9  sim_params              → (ior, caustic_intensity, fresnel_min, density)
 /// 10 shadow_params           → (rim, hitbox_shadow, ao, shallow white-water depth)
 /// 11 sun_direction           → (dx, dy, dz, found)  [toward the sun]
@@ -79,7 +79,8 @@ pub struct GpuWaterVolume {
     /// Caustics: enabled (0/1), intensity, scale, speed
     pub caustics_params: [f32; 4],
 
-    /// Fog density, god rays intensity, padding, padding
+    /// Fog density, god rays intensity; of a mesh surface its reach in metres
+    /// and how many seconds ago it is drawn
     pub fog_params: [f32; 4],
 
     /// Heightfield simulation surface params: (ior, caustic_intensity, fresnel_min, density)

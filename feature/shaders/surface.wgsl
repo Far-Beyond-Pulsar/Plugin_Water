@@ -70,7 +70,7 @@ fn water_sky_lut(uv: vec2f) -> vec3f {
 // vertices (`[x, y, z, depth]` in its owner's space) and triangle indices in
 // two pools, each volume's range by its source row in the handle tables
 // (`{offset, count}` in elements).
-@group(0) @binding(29) var<storage, read> surface_vertices: array<vec4f>;
+@group(0) @binding(29) var<storage, read> surface_vertices: array<SurfaceVertex>;
 @group(0) @binding(30) var<storage, read> surface_indices: array<u32>;
 @group(0) @binding(31) var<storage, read> surface_vertex_handles: array<vec2u>;
 @group(0) @binding(32) var<storage, read> surface_index_handles: array<vec2u>;
@@ -100,9 +100,27 @@ struct VertexOutput {
     @location(2) cell_size: f32,
     @location(3) surface_xz: vec2f,
     @location(4) unresolved_variance: f32,
-    // Of a mesh surface: its vertices' depth (metres).
+    // Of a mesh surface, from its vertices (`SurfaceVertex`): the depth
+    // (metres), the flow (m/s) and how much the surface climbs along XZ, and
+    // the white water.
     @location(5) depth: f32,
+    @location(6) flow: vec2f,
+    @location(7) slope: vec2f,
+    @location(8) foam: f32,
 }
+
+// A mesh surface's vertex (`helio_water_api::SurfaceVertex`), its flow and
+// slope in 16 bits an axis of the most they tell.
+struct SurfaceVertex {
+    place: vec3f,
+    depth: f32,
+    flow:  u32,
+    slope: u32,
+    rise:  f32,
+    foam:  f32,
+}
+const SURFACE_FLOW_MOST: f32 = 16.0;
+const SURFACE_SLOPE_MOST: f32 = 4.0;
 
 // ── Volume geometry ──────────────────────────────────────────────────────────
 
@@ -204,11 +222,11 @@ fn water_total_normal_fragment(world_xz: vec2f, vol: WaterVolume, vol_index: u32
     return normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
 }
 
-/// A river's ripples: the two short FFT cascades (12 m and 2.1 m) carried
-/// downstream along `flow` (m/s, world XZ) by two phases half a cycle apart,
-/// each weighted to zero as it resets, so the pattern travels with the water
-/// without stretching.
-fn water_river_normal(world_xz: vec2f, flow: vec2f) -> vec3f {
+/// The slope of a mesh surface's ripples: the two short FFT cascades (12 m and
+/// 2.1 m) carried downstream along `flow` (m/s, world XZ) by two phases half a
+/// cycle apart, each weighted to zero as it resets, so the pattern travels with
+/// the water without stretching.
+fn water_ripples(vol: WaterVolume, world_xz: vec2f, flow: vec2f) -> vec2f {
     let seconds = cameras[0].jitter_frame.z * 0.016;
     var slope = vec2f(0.0);
     for (var phase = 0u; phase < 2u; phase++) {
@@ -221,8 +239,8 @@ fn water_river_normal(world_xz: vec2f, flow: vec2f) -> vec3f {
             slope += textureSample(ocean_slope_moments, water_samp, uv, i).xy * weight;
         }
     }
-    slope *= WATER_RIVER_RIPPLE;
-    return normalize(vec3f(-slope.x, 1.0, -slope.y));
+    let rough = mix(1.0, WATER_RIVER_ROUGH, saturate(length(flow) / WATER_RIVER_ROUGH_SPEED));
+    return slope * WATER_RIVER_RIPPLE * rough * saturate(vol.wave_params.x / WATER_RIVER_RIPPLE_FULL);
 }
 
 /// World XZ → grid UV in [0,1].
@@ -1025,7 +1043,8 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         }
         let v = surface_vertices[vertices.x + local];
         let owner = 0.5 * (vol.bounds_min.xyz + vol.bounds_max.xyz);
-        let world = owner + v.xyz;
+        // As it was `fog_params.w` seconds ago: lower by what it rose since.
+        let world = owner + v.place - vec3f(0.0, v.rise * vol.fog_params.w, 0.0);
         let distance_to_eye = distance(world, cameras[0].position_near.xyz);
         out.vol_index = i;
         out.position = cameras[0].view_proj * vec4f(world, 1.0);
@@ -1034,7 +1053,10 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         out.cell_size = max(distance_to_eye * 2.0 / (cameras[0].proj[1][1] * 1000.0), 1.0 / 16.0);
         out.surface_xz = world.xz;
         out.unresolved_variance = water_unresolved_variance(vol);
-        out.depth = v.w;
+        out.depth = v.depth;
+        out.flow = unpack2x16snorm(v.flow) * SURFACE_FLOW_MOST;
+        out.slope = unpack2x16snorm(v.slope) * SURFACE_SLOPE_MOST;
+        out.foam = v.foam;
         return out;
     }
     return out;
@@ -1049,13 +1071,14 @@ const WATER_SHALLOW_FOAM_PEAK: f32 = 0.6;
 // mesh surface fades in from the bank: its edge is where the ground rises
 // through it, at pixel resolution, and dissolves rather than cuts.
 const WATER_MESH_EDGE_FADE: f32 = 0.05;
-// A river's ripple strength (scale on the short cascades' slopes), its flow
-// speed per unit of the surface's fall (m/s), the slowest and fastest flow,
-// and the flow map's cycle (s).
+// A mesh surface's ripple strength (scale on the short cascades' slopes), the
+// wave amplitude (m) from which it has all of it (a thick fluid has none), how
+// much rougher fast water is and the speed (m/s) at which it is, and the flow
+// map's cycle (s).
 const WATER_RIVER_RIPPLE: f32 = 0.6;
-const WATER_RIVER_FLOW_PER_SLOPE: f32 = 12.0;
-const WATER_RIVER_FLOW_MIN: f32 = 0.25;
-const WATER_RIVER_FLOW_MAX: f32 = 2.5;
+const WATER_RIVER_RIPPLE_FULL: f32 = 0.3;
+const WATER_RIVER_ROUGH: f32 = 1.6;
+const WATER_RIVER_ROUGH_SPEED: f32 = 4.0;
 const WATER_RIVER_FLOW_CYCLE: f32 = 2.0;
 // Where a mesh surface is too steep to run and falls: a sheet from the lip
 // down, whose vertices' depth is its thickness. The upward part of the face's
@@ -1066,7 +1089,10 @@ const WATER_FALL_NONE: f32 = 0.55;
 // water where the fluid foams at all.
 const WATER_FALL_SPEED: f32 = 5.0;
 const WATER_FALL_STRETCH: f32 = 0.22;
-const WATER_FALL_FOAM: f32 = 0.72;
+const WATER_FALL_FOAM: f32 = 0.55;
+// What churned water (a vertex's foam of 1) feeds the foam material: just past
+// its fill point.
+const WATER_CHURN_FOAM: f32 = 0.95;
 
 /// The upward normal of the triangle at a pixel.
 fn water_face(world_pos: vec3f) -> vec3f {
@@ -1089,17 +1115,15 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // Where the foam's pattern is read: on the sheet, where the water falls.
     var pattern_xz = in.surface_xz;
     if water_volume_is_mesh(vol) {
-        // A river flows down its surface's fall (the face's slope), faster
-        // where it falls faster; a level reach still drifts slowly.
+        // The vertices' slope, not the triangle's: a flat triangle would
+        // show its edges in what it reflects.
+        let slope = in.slope + water_ripples(vol, in.surface_xz, in.flow);
+        normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
         let face = water_face(in.world_pos);
-        // Downhill: the face normal leans the way the surface falls.
-        let fall = face.xz / max(face.y, 1e-4);
-        let steep = length(fall);
-        let along = select(vec2f(0.7071, 0.7071), fall / max(steep, 1e-6), steep > 1e-4);
-        let speed = clamp(steep * WATER_RIVER_FLOW_PER_SLOPE, WATER_RIVER_FLOW_MIN, WATER_RIVER_FLOW_MAX);
-        normal = water_river_normal(in.surface_xz, along * speed);
         falling = water_falling(face);
         if falling > 0.0 {
+            // Downhill: the face normal leans the way the surface falls.
+            let along = face.xz / max(length(face.xz), 1e-6);
             let across = vec3f(-along.y, 0.0, along.x);
             let seconds = cameras[0].jitter_frame.z * 0.016;
             pattern_xz = vec2f(
@@ -1108,8 +1132,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
             );
             // The same ripples on the sheet, on the side that is looked at.
             let out = select(face, -face, dot(face, in.world_pos - cameras[0].position_near.xyz) > 0.0);
-            let ripple = water_river_normal(pattern_xz, vec2f(0.0));
-            let on_sheet = out * ripple.y + across * ripple.x + cross(across, out) * ripple.z;
+            let ripple = water_ripples(vol, pattern_xz, vec2f(0.0));
+            let on_sheet = normalize(out - across * ripple.x - cross(across, out) * ripple.y);
             normal = normalize(mix(normal, on_sheet, falling));
         }
     }
@@ -1261,8 +1285,10 @@ fn fs_above(in: VertexOutput) -> vec4f {
         let shallow_t = 1.0 - smoothstep(0.0, shallow_depth, mesh_depth);
         foam_source = max(foam_source, WATER_SHALLOW_FOAM_PEAK * shallow_t * shallow_t);
     }
-    // Falling water is white with air, and has no bed: its edge is the lip.
-    foam_source = mix(foam_source, WATER_FALL_FOAM * saturate(vol.extinction.w), falling);
+    // White water where it fell or flows met. Falling water is streaked with
+    // air from its lip on, and has no bed: its edge is the lip.
+    let churned = max(in.foam * WATER_CHURN_FOAM, WATER_FALL_FOAM * falling);
+    foam_source = max(foam_source * (1.0 - falling), churned * saturate(vol.extinction.w));
     mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
     let foam = water_foam_material(pattern_xz, foam_source, shore);
     let foam_density = foam.density;

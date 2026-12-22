@@ -14,7 +14,8 @@ struct WaterVolume {
     extinction:            vec4f,  // xyz = absorption per metre (Beer-Lambert), w = Jacobian foam scale
     reflection_refraction: vec4f,  // x = reflection, y = refraction, z = fresnel power, w = foam brightness
     caustics_params:       vec4f,  // x = enabled, y = intensity, z = scale, w = speed
-    fog_params:            vec4f,  // x = density, y = god rays intensity
+    fog_params:            vec4f,  // x = density, y = god rays intensity, of a mesh surface: z = its reach
+                                   // (m), w = how long ago it is drawn (s)
     sim_params:            vec4f,  // x = ior, y = caustic intensity, z = fresnel min, w = density
     shadow_params:         vec4f,  // x = rim, y = hitbox shadow, z = ambient occlusion,
                                    // w = shallow white-water depth (m, mesh surfaces; 0 = none)

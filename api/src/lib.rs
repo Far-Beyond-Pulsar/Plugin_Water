@@ -16,7 +16,10 @@
 pub mod live;
 pub mod surface;
 pub use live::{LiveSurface, SurfaceLook};
-pub use surface::{WaterSurfaceMesh, SURFACE_INDICES_BUFFER, SURFACE_INDICES_HANDLES, SURFACE_VERTICES_BUFFER, SURFACE_VERTICES_HANDLES};
+pub use surface::{
+    SurfaceVertex, WaterSurfaceMesh, SURFACE_INDICES_BUFFER, SURFACE_INDICES_HANDLES,
+    SURFACE_VERTICES_BUFFER, SURFACE_VERTICES_HANDLES,
+};
 
 /// The buffer bodies' water hitbox source rows live in.
 pub const WATER_HITBOX_SOURCES_BUFFER: &str = "water_hitbox_sources";

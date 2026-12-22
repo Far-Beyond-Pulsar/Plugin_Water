@@ -73,7 +73,11 @@ fn draw(world: &mut World) {
     for (entity, surface) in surfaces {
         let volumes = enabled_components_of::<WaterVolumeComponent>(world, entity);
         let instance = match volumes.first() {
-            Some((_, volume)) if shows(volume, &surface) => continue,
+            Some((_, volume))
+                if shows(volume, &surface) && volume.surface_behind == surface.behind =>
+            {
+                continue;
+            }
             Some((instance, _)) => *instance,
             None => match pulsar_world_registry::attach_value(world, entity, volume(&surface.look))
             {
@@ -95,22 +99,26 @@ fn shows(volume: &WaterVolumeComponent, surface: &LiveSurface) -> bool {
 }
 
 fn show(volume: &mut WaterVolumeComponent, surface: &LiveSurface) {
-    volume.surface_key = next_key();
-    volume.surface_vertices = surface.vertices.clone();
-    volume.surface_indices = surface.indices.clone();
+    if !shows(volume, surface) {
+        volume.set_surface(
+            next_key(),
+            surface.vertices.clone(),
+            surface.indices.clone(),
+        );
+    }
+    volume.surface_behind = surface.behind;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use helio_water_api::SurfaceVertex;
 
     fn surface(height: f32) -> LiveSurface {
         LiveSurface {
-            vertices: Arc::from([
-                [0.0, height, 0.0, 1.0],
-                [0.0, height, 1.0, 1.0],
-                [1.0, height, 0.0, 1.0],
-            ]),
+            vertices: [[0.0, height, 0.0], [0.0, height, 1.0], [1.0, height, 0.0]]
+                .map(|place| SurfaceVertex::new(place, 1.0))
+                .into(),
             indices: Arc::from([0, 1, 2]),
             look: SurfaceLook {
                 color: [0.1, 0.2, 0.3],
@@ -118,6 +126,7 @@ mod tests {
                 foam: 0.0,
                 ripples: 0.0,
             },
+            behind: 0.0,
         }
     }
 
@@ -136,6 +145,15 @@ mod tests {
             );
             keys.push(volume.surface_key);
         }
+        // The same mesh a frame later is not sent again.
+        let later = LiveSurface {
+            vertices: volume.surface_vertices.clone(),
+            behind: 0.02,
+            ..surface(2.0)
+        };
+        show(&mut volume, &later);
+        assert_eq!(volume.surface_key, *keys.last().unwrap());
+        assert_eq!(volume.local_gpu().fog_params[3], 0.02);
         assert!(
             !shows(&volume, &surface(2.0)),
             "another mesh, though it is the same"
