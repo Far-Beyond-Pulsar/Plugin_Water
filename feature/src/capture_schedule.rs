@@ -1,11 +1,15 @@
-//! When the water's reflection capture renders: only while some placed water
-//! volume can be seen, so a frame without water in view pays nothing for it.
+//! When the water's reflection capture renders, and about which plane: only
+//! while the volume whose flat surface is drawn can be seen, mirrored about
+//! that surface, so a frame without that water in view pays nothing for it.
+//! The capture is a second view of the whole scene, and only that surface
+//! samples it: the first placed volume whose surface is not a mesh
+//! (`water_flat_volume`, `surface.wgsl`).
 //!
 //! The volumes are placed on the GPU (their owners' transforms, `scene_rows`),
 //! so their bounds come back to the CPU by a non-blocking readback, two
 //! frames late. Volumes rarely move; the test uses this frame's camera, so a
 //! still volume is judged exactly the frame it enters the view. Until the
-//! first rows come back every frame captures.
+//! first rows come back the plane is unknown and nothing is captured.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -25,6 +29,8 @@ struct PlacedVolume {
     max: DVec3,
     /// A lake or pool (clipped to its box); an ocean reaches the horizon.
     bounded: bool,
+    /// The world height of its surface at rest.
+    surface: f64,
 }
 
 impl PlacedVolume {
@@ -72,21 +78,19 @@ impl WaterInView {
         }
     }
 
-    /// Whether some water volume may be seen from the requesting view, and
-    /// the next readback of their bounds recorded into `views`.
-    pub(super) fn visible(&mut self, views: &mut helio_core::ViewContext<'_>) -> bool {
+    /// The world height the capture mirrors about: the drawn flat surface's,
+    /// while it may be seen from the requesting view ([`mirrored_surface`]).
+    /// `None` until the first rows come back: the plane is not known, and the
+    /// surface reflects the sky for those frames. Records the next readback
+    /// of the rows into `views`.
+    pub(super) fn mirror_height(&mut self, views: &mut helio_core::ViewContext<'_>) -> Option<f64> {
         self.receive();
-        let visible = match &self.volumes {
-            None => true,
-            Some(volumes) => {
-                let planes = helio_core::depth::frustum_planes(views.camera_data.view_proj);
-                volumes
-                    .iter()
-                    .any(|volume| volume.seen(&planes, views.world_origin))
-            }
-        };
+        let height = self.volumes.as_deref().and_then(|volumes| {
+            let planes = helio_core::depth::frustum_planes(views.camera_data.view_proj);
+            mirrored_surface(volumes, &planes, views.world_origin)
+        });
         self.request(views);
-        visible
+        height
     }
 
     fn receive(&mut self) {
@@ -115,7 +119,7 @@ impl WaterInView {
                     rows.iter().filter_map(ReachRow::of).collect::<Vec<_>>(),
                 )
             }
-            // Unreadable: keep capturing every frame until a readback reads.
+            // Unreadable: keep the last rows until a readback reads.
             Err(_) => {
                 pending.buffer.unmap();
                 self.pending = None;
@@ -188,6 +192,20 @@ impl WaterInView {
     }
 }
 
+/// The surface height of the drawn flat volume (the first of `volumes`, which
+/// are in row order) if it may be seen. Flat volumes after it draw no surface,
+/// so seeing only them asks for no capture.
+fn mirrored_surface(
+    volumes: &[PlacedVolume],
+    planes: &[[f32; 4]; 6],
+    origin: DVec3,
+) -> Option<f64> {
+    volumes
+        .first()
+        .filter(|volume| volume.seen(planes, origin))
+        .map(|volume| volume.surface)
+}
+
 /// A placed row's world bounds; `None` for an empty row (no extent) and for a
 /// volume whose surface is a mesh (`world_phase.w`): the capture mirrors the
 /// flat surface's plane, which a mesh surface does not reflect from.
@@ -213,6 +231,7 @@ fn placed(row: &GpuWaterVolume, origin: DVec3) -> Option<PlacedVolume> {
         min: min + origin,
         max: max + origin,
         bounded: row.world_phase[2] >= 0.5,
+        surface: f64::from(row.bounds_max[3]) + origin.y,
     })
 }
 
@@ -231,7 +250,39 @@ mod tests {
             min: center - DVec3::splat(5.0),
             max: center + DVec3::splat(5.0),
             bounded: true,
+            surface: center.y,
         }
+    }
+
+    #[test]
+    fn the_capture_mirrors_about_the_drawn_volumes_own_surface() {
+        let planes = planes_looking_down_negative_z();
+        // A lake whose surface is far from the world's zero height, its row
+        // placed at a rebased frame origin.
+        let origin = DVec3::new(0.0, 1000.0, 0.0);
+        let mut row = GpuWaterVolume::zeroed();
+        row.bounds_min = [-5.0, -15.0, -55.0, 0.0];
+        row.bounds_max = [5.0, -5.0, -45.0, -8.0];
+        row.world_phase[2] = 1.0;
+        let lake = placed(&row, origin).expect("placed");
+        assert_eq!(mirrored_surface(&[lake], &planes, origin), Some(992.0));
+    }
+
+    #[test]
+    fn only_the_drawn_flat_volume_asks_for_a_capture() {
+        let planes = planes_looking_down_negative_z();
+        let ahead = pool(DVec3::new(0.0, -2.0, -50.0));
+        let behind = pool(DVec3::new(0.0, -7.0, 50.0));
+        // The first volume's surface is the one drawn.
+        assert_eq!(
+            mirrored_surface(&[ahead, behind], &planes, DVec3::ZERO),
+            Some(-2.0)
+        );
+        assert_eq!(
+            mirrored_surface(&[behind, ahead], &planes, DVec3::ZERO),
+            None
+        );
+        assert_eq!(mirrored_surface(&[], &planes, DVec3::ZERO), None);
     }
 
     #[test]

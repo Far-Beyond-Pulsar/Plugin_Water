@@ -234,7 +234,8 @@ pub struct WaterSimPass {
     /// The capture's size per axis, a fraction of the internal size
     /// ([`WaterSettings::reflection_scale`]).
     pub(crate) reflection_scale: f32,
-    /// Whether any water volume is in view: the capture renders only then.
+    /// The volumes' rows read back: whether the capture renders, about which
+    /// height, and what else can show.
     pub(crate) water_in_view: capture_schedule::WaterInView,
     /// What of the water can show in this frame's view (`reach`), judged in
     /// `prepare`: the spectrum and surface, the caustics and the medium
@@ -250,9 +251,9 @@ pub struct WaterSimPass {
     /// The surface depth holds a draw (or is new), so a frame that skips the
     /// surface pass must clear it.
     pub(crate) surface_depth_dirty: bool,
-    /// Absolute-world rest plane for planar capture, in sync with the authored
-    /// water volume's `bounds_max.w` value.
-    pub(crate) ocean_rest_height: f64,
+    /// A host's own absolute-world rest plane for the planar capture; `None`
+    /// (every engine host): the drawn volume's surface height, from its row.
+    pub(crate) ocean_rest_height: Option<f64>,
     /// Explicit terrain-derived shore inputs; absent by default because generic
     /// Helio scenes do not expose a terrain height query to render passes.
     pub(crate) shore_map: Option<WaterShoreMap>,
@@ -579,7 +580,7 @@ impl WaterSimPass {
     /// map is opt-in; this pass never guesses coastlines from water-volume AABBs.
     pub fn set_shore_map(&mut self, map: Option<WaterShoreMap>) {
         if let Some(map) = map.as_ref() {
-            self.ocean_rest_height = map.rest_y;
+            self.ocean_rest_height = Some(map.rest_y);
         }
         self.spray_emitters_pending = map
             .as_ref()
@@ -592,14 +593,14 @@ impl WaterSimPass {
         self.render_bg.clear();
     }
 
-    /// Set the absolute-world ocean rest height used by mirrored captures.
-    /// Keep this equal to `bounds_max.w` on the live `WaterVolumeRow`
-    /// rows; Ultra-Water's global ocean has one rest plane.
+    /// Set the absolute-world ocean rest height used by mirrored captures, in
+    /// place of the drawn volume's own `bounds_max.w`, which is used without
+    /// this. A value that differs from that row mirrors about the wrong plane.
     pub fn set_ocean_rest_height(&mut self, rest_y: f64) -> Result<(), &'static str> {
         if !rest_y.is_finite() {
             return Err("ocean rest height must be finite");
         }
-        self.ocean_rest_height = rest_y;
+        self.ocean_rest_height = Some(rest_y);
         Ok(())
     }
 
@@ -1260,8 +1261,9 @@ impl RenderPass for WaterSimPass {
 
     fn render_views(&mut self, views: &mut helio_core::ViewContext<'_>) -> HelioResult<()> {
         if let Some(capture) = self.reflection_capture.as_mut() {
-            let water_in_view = self.water_in_view.visible(views);
-            capture.render(views, self.ocean_rest_height, water_in_view)?;
+            let surface = self.water_in_view.mirror_height(views);
+            let height = surface.map(|surface| self.ocean_rest_height.unwrap_or(surface));
+            capture.render(views, height)?;
         }
         Ok(())
     }

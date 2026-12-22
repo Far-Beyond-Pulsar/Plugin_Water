@@ -97,9 +97,10 @@ either way. Terrain-derived shoreline depth/travel-time is opt-in through
 - Above-water reflection now uses a half-resolution mirrored opaque capture,
   reverse-Z oblique clip plane, and prefiltered mip chain. The capture owns a
   persistent secondary graph with mirrored GBuffer winding and deferred light.
-  Its absolute rest plane defaults to world Y=0; call
-  `WaterSimPass::set_ocean_rest_height` when the live water row uses another
-  `bounds_max.w`. Underwater frames invalidate the capture so the surface uses
+  It mirrors about the rest height of the drawn flat volume (the first whose
+  surface is not a mesh), read back from its row; a host can set its own with
+  `WaterSimPass::set_ocean_rest_height`. It renders only while that volume may
+  be seen. Underwater frames invalidate the capture so the surface uses
   sky/SSR rather than a stale reflected view.
 - The underwater medium still lacks Ultra-Water's mirrored Snell-window capture,
   medium-specific surface tags/meniscus, and view-dependent underwater
