@@ -269,7 +269,8 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
     }
 
     /// Renders the reflection: a mirrored capture view of the frame
-    /// (`helio_core::view`) across the water's rest plane, clipped at it, into
+    /// (`helio_core::view`) across the water's rest plane at the world height
+    /// `rest_y` (`None`: nothing samples it this frame), clipped at it, into
     /// the mip chain's top level, then its mips. Every feature the frame
     /// places at the capture's slots and phases draws in it (meshes,
     /// foliage, decals, virtual geometry, the sky; voxel terrain builds
@@ -277,18 +278,16 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
     pub(super) fn render(
         &mut self,
         views: &mut helio_core::ViewContext<'_>,
-        rest_y: f64,
-        water_in_view: bool,
+        rest_y: Option<f64>,
     ) -> helio_core::Result<()> {
         let source = *views.camera_data;
-        let plane_y = (rest_y - views.world_origin.y) as f32;
+        let plane_y = rest_y.map_or(0.0, |rest_y| (rest_y - views.world_origin.y) as f32);
         // When the eye is below the authored rest plane the above-water
         // mirror is not a meaningful view; the surface falls back to its sky
         // and screen-space trace (`view_info` left clear marks it invalid).
         let above = source.position_near[1] > plane_y;
-        // Nor while no water is in view (`capture_schedule`): nothing samples
-        // it then.
-        let rendered = water_in_view && above && views.can_render() && {
+        // Nor while the drawn water is out of view (`capture_schedule`).
+        let rendered = rest_y.is_some() && above && views.can_render() && {
             let source_view = Mat4::from_cols_array(&source.view);
             let reflection = Mat4::from_translation(Vec3::new(0.0, 2.0 * plane_y, 0.0))
                 * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));

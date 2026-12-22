@@ -1717,7 +1717,7 @@ impl WaterSimPass {
             skip_flat_ocean: true,
             ocean_clock: 0.0,
             surface_depth_dirty: true,
-            ocean_rest_height: 0.0,
+            ocean_rest_height: None,
             shore_swell: 1.0,
             shore_map: None,
             shore_map_dirty: false,
