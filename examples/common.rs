@@ -198,6 +198,8 @@ pub struct WaterVolumeDescriptor {
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub surface_height: f32,
+    /// Only inside its box: a pool or a lake, not a sea.
+    pub bounded: bool,
     pub wave_amplitude: f32,
     pub wave_frequency: f32,
     pub wave_speed: f32,
@@ -248,6 +250,7 @@ impl Default for WaterVolumeDescriptor {
             bounds_min: [-1.0, -1.0, -1.0],
             bounds_max: [1.0, 1.0, 1.0],
             surface_height: 0.0,
+            bounded: false,
             wave_amplitude: 0.1,
             wave_frequency: 1.0,
             wave_speed: 1.0,
@@ -349,7 +352,7 @@ impl WaterVolumeDescriptor {
             ],
             sim_dynamics: [0.0; 4],
             wind_params: [0.0; 4],
-            _pad6: [0.0; 4],
+            world_phase: [0.0, 0.0, if self.bounded { 1.0 } else { 0.0 }, 0.0],
         }
     }
 }

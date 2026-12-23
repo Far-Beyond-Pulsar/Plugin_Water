@@ -1126,7 +1126,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     var normal    = water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
     var falling   = 0.0;
-    // Where the foam's pattern is read: on the sheet, where the water falls.
+    // Where the foam's pattern and the sun's glints are read: on the sheet,
+    // where the water falls. (From above it is a line, all in one cell.)
     var pattern_xz = in.surface_xz;
     if water_volume_is_mesh(vol) {
         // The vertices' slope, not the triangle's: a flat triangle would
@@ -1137,16 +1138,17 @@ fn fs_above(in: VertexOutput) -> vec4f {
         let face = water_face(in.world_pos);
         falling = water_falling(face);
         if falling > 0.0 {
-            // Downhill: the face normal leans the way the surface falls.
-            let along = face.xz / max(length(face.xz), 1e-6);
-            let across = vec3f(-along.y, 0.0, along.x);
+            // The side that is looked at. (Not the upper one: on an upright
+            // sheet that is either, from one pixel to the next.)
+            let out = select(face, -face, dot(face, view_dir) > 0.0);
+            let away = out.xz / max(length(out.xz), 1e-6);
+            let across = vec3f(-away.y, 0.0, away.x);
             let seconds = cameras[0].jitter_frame.z * 0.016;
             pattern_xz = vec2f(
                 dot(in.world_pos, across),
                 (in.world_pos.y + WATER_FALL_SPEED * seconds) * WATER_FALL_STRETCH,
             );
-            // The same ripples on the sheet, on the side that is looked at.
-            let out = select(face, -face, dot(face, view_dir) > 0.0);
+            // The same ripples on the sheet.
             let ripple = water_ripples(vol, pattern_xz, vec2f(0.0));
             let on_sheet = normalize(out - across * ripple.x - cross(across, out) * ripple.y);
             normal = normalize(mix(normal, on_sheet, falling));
@@ -1277,7 +1279,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     var color   = mix(through_water, reflected, fresnel)
                 + water_all_sun_specular(
                     in.world_pos,
-                    normal, view_dir, light_dir, alpha, in.surface_xz,
+                    normal, view_dir, light_dir, alpha, pattern_xz,
                     distance(in.world_pos, cameras[0].position_near.xyz));
 
     // ── Foam ─────────────────────────────────────────────────────────────────

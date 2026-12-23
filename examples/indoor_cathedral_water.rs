@@ -29,7 +29,7 @@ use common::{
 use helio::{Camera, HelioAction, HelioCommandBridge, Renderer, RendererBuilder, RendererConfig};
 use helio_bake::BakeConfig;
 use helio_pass_perf_overlay::PerfOverlayMode;
-use helio_pass_water_sim::WaterSimPass;
+use helio_pass_water_sim::{OceanSpectrum, WaterSimPass};
 use pulsar_scenedb::{Entity, SceneDb};
 
 use std::io::{self, BufRead};
@@ -80,11 +80,19 @@ const CANDLES: &[(f32, f32, f32)] = &[
     (3.0, 1.6, -23.5),
 ];
 
+// What the lights shine with: a ring of lamps 13 m over the floor, a window's
+// glow on what is near it, and a cluster of candles.
+const CHANDELIER_CANDELA: f32 = 400.0;
+const GLASS_CANDELA: f32 = 40.0;
+const CANDLES_CANDELA: f32 = 12.0;
+
 // Pew rows: 6 per side, spaced 2.4 m apart starting at z = -20
 const PEW_Z_START: f32 = -20.0;
 const PEW_Z_STEP: f32 = 3.2;
 const PEW_COUNT: usize = 6;
 
+/// Metres a second of wind over the pool.
+const POOL_BREEZE: f32 = 4.0;
 const BALL_RADIUS: f32 = 0.5;
 const WATER_SURFACE: f32 = 1.8;
 const POOL_HALF_XZ: f32 = 6.0;
@@ -250,7 +258,7 @@ impl ApplicationHandler for App {
         let mut scene_db = new_scene_db_with_gpu_mirror(&device, &queue);
         let graph_scene_db = scene_db_handle(&scene_db);
         let mut renderer = RendererBuilder::new(config, graph_scene_db.clone())
-            .with_editor_mode(true)
+            .with_editor_mode(false)
             .with_graph(common::preset())
             .build_with_graphics_context(&mut graphics)
             .expect("Helio renderer");
@@ -269,7 +277,8 @@ impl ApplicationHandler for App {
         let pool = WaterVolumeDescriptor {
             bounds_min: [-6.0, 0.3, -6.0], // 12x12 meter pool, slightly raised
             bounds_max: [6.0, 3.0, 6.0],   // tall enough for 50cm waves above surface
-            surface_height: 2.2,           // Water surface higher in the pool for visibility
+            surface_height: WATER_SURFACE,
+            bounded: true, // A pool: without it, a sea without end
 
             // DRAMATIC WAVE PARAMETERS (big rolling swell with visible crests)
             wave_amplitude: 0.5,        // 50cm waves — big, unmistakable motion
@@ -318,11 +327,6 @@ impl ApplicationHandler for App {
             ..Default::default()
         };
         spawn_water_volume(&mut scene_db.world, pool);
-        // Crank up wind for dramatic wave motion
-        if let Some(sim) = renderer.find_pass_mut::<WaterSimPass>() {
-            sim.set_wind([0.6, 0.4], 3.5);
-            sim.set_wave_scale(0.25);
-        }
 
         // === BOUNCING BALL ===
         // A shiny sphere that bounces perfectly on the water surface, creating ripple waves.
@@ -449,6 +453,30 @@ impl ApplicationHandler for App {
             glam::Mat4::from_translation(glam::Vec3::new(0.0, 10.5, -28.0)),
             11.0,
         );
+
+        // The pool's walls: the water stands higher than the floor.
+        let rim = WATER_SURFACE + 0.4;
+        for (x, z) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let half = |across: f32| {
+                if across == 0.0 {
+                    POOL_HALF_XZ + 0.4
+                } else {
+                    0.2
+                }
+            };
+            let wall = spawn_mesh(
+                &mut scene_db.world,
+                box_mesh([0.0, 0.0, 0.0], [half(x), rim * 0.5, half(z)]),
+            );
+            let away = POOL_HALF_XZ + 0.2;
+            let _ = spawn_object(
+                &mut scene_db.world,
+                wall,
+                mat,
+                glam::Mat4::from_translation(glam::Vec3::new(x * away, rim * 0.5, z * away)),
+                POOL_HALF_XZ + 1.0,
+            );
+        }
 
         // Colonnade: short wall segments between columns (between column z-positions)
         // 7 segments per side: before first col, between each pair, after last col
@@ -654,7 +682,12 @@ impl ApplicationHandler for App {
         for &z in CHANDELIER_Z {
             chandelier_light_ids.push(spawn_light(
                 &mut scene_db.world,
-                point_light([0.0_f32, 15.0, z], [1.0, 0.92, 0.78], 8.0, 22.0),
+                point_light(
+                    [0.0_f32, 15.0, z],
+                    [1.0, 0.92, 0.78],
+                    CHANDELIER_CANDELA,
+                    22.0,
+                ),
             ));
         }
         // Stained glass shafts. Unlike the removed `Movability::Static` flag,
@@ -663,14 +696,14 @@ impl ApplicationHandler for App {
         for &(x, y, z, r, g, b) in GLASS_LIGHTS {
             spawn_light(
                 &mut scene_db.world,
-                point_light([x, y, z], [r, g, b], 1.8, 8.0),
+                point_light([x, y, z], [r, g, b], GLASS_CANDELA, 8.0),
             );
         }
         let mut candle_light_ids = Vec::new();
         for &(x, y, z) in CANDLES {
             candle_light_ids.push(spawn_light(
                 &mut scene_db.world,
-                point_light([x, y, z], [1.0, 0.6, 0.15], 1.2, 4.0),
+                point_light([x, y, z], [1.0, 0.6, 0.15], CANDLES_CANDELA, 4.0),
             ));
         }
         renderer.set_feature_live(helio::AmbientLight {
@@ -690,7 +723,6 @@ impl ApplicationHandler for App {
                 .with_store(helio_bake_host::disk_store("bake_cache")),
         )
         .expect("bake the cathedral");
-
         let renderer = Arc::new(Mutex::new(renderer));
         let (bridge, action_rx) = HelioCommandBridge::new();
         let command_bridge = Arc::new(bridge);
@@ -746,10 +778,10 @@ impl ApplicationHandler for App {
             ball_pos: ball_start,
             ball_vel: ball_start_vel,
             ball_prev_pos: ball_start,
-            // Start at entrance, looking toward the altar
-            cam_pos: glam::Vec3::new(0.0, 2.0, 24.0),
+            // Start at entrance, looking over the pool toward the altar
+            cam_pos: glam::Vec3::new(0.0, 7.0, 14.0),
             cam_yaw: 0.0,
-            cam_pitch: -0.05,
+            cam_pitch: -0.38,
             keys: HashSet::new(),
             cursor_grabbed: false,
             mouse_delta: (0.0, 0.0),
@@ -1023,6 +1055,18 @@ impl AppState {
 
         // Apply commands from REPL / quark to renderer
         let mut renderer = self.renderer.lock().unwrap();
+        // The default is an open sea, metres high. The passes are made again
+        // when the window changes size, and forget what they were set to.
+        if let Some(sim) = renderer.find_pass_mut::<WaterSimPass>() {
+            if sim.ocean_spectrum().wind_speed != POOL_BREEZE {
+                sim.set_ocean_spectrum(OceanSpectrum {
+                    wind_speed: POOL_BREEZE,
+                    fetch_km: 0.1,
+                    swell_scale: 0.0,
+                    ..OceanSpectrum::default()
+                });
+            }
+        }
         while let Ok(action) = self.action_rx.try_recv() {
             match action {
                 HelioAction::SetDebugMode(mode) => renderer.set_debug_mode(mode),
@@ -1042,7 +1086,12 @@ impl AppState {
             update_light(
                 &mut self.scene_db.world,
                 id,
-                point_light([0.0_f32, 15.0, z], [1.0, 0.92, 0.78], 8.0 * flicker, 22.0),
+                point_light(
+                    [0.0_f32, 15.0, z],
+                    [1.0, 0.92, 0.78],
+                    CHANDELIER_CANDELA * flicker,
+                    22.0,
+                ),
             );
         }
         // Update flickering candle intensities
@@ -1051,7 +1100,7 @@ impl AppState {
             update_light(
                 &mut self.scene_db.world,
                 id,
-                point_light([x, y, z], [1.0, 0.6, 0.15], 1.2 * cflicker, 4.0),
+                point_light([x, y, z], [1.0, 0.6, 0.15], CANDLES_CANDELA * cflicker, 4.0),
             );
         }
 
