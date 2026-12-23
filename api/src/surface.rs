@@ -114,7 +114,7 @@ impl WaterSurfaceMesh {
     /// Each vertex takes the slope of the triangles around it, by their area.
     pub fn flowing(&self) -> Vec<SurfaceVertex> {
         let mut normals = vec![[0.0f32; 3]; self.vertices.len()];
-        for corners in self.indices.chunks_exact(3) {
+        for corners in self.indices.as_chunks::<3>().0 {
             let [a, b, c] = [0, 1, 2].map(|corner| self.vertices[corners[corner] as usize]);
             let (u, v) = (
                 [0, 1, 2].map(|axis| b[axis] - a[axis]),
