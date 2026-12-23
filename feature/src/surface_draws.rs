@@ -133,7 +133,10 @@ impl SurfaceDraws {
     ) {
         if self.bindings.as_ref().is_none_or(|(key, _)| key != volumes) {
             fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-                wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+                wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                }
             }
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Water Surface Draws BG"),
