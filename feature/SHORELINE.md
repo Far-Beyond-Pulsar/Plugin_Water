@@ -43,9 +43,8 @@ shore elevation, coast direction, and eikonal travel direction to animate a
 land-side run-up film, foam edge, wet darkening, and roughness change. Swash
 uses the same clock and travel-time/front fields as the water; its spatial
 phase noise is anchored relative to the authored map center so world-origin
-rebases do not move the wet line. The terrain effect is consumed when
-`ChunkPass::set_scene_materials` uses `chunks::scene::helio_scene_materials`
-on a device with texture binding arrays; without that optional material path,
+rebases do not move the wet line. The terrain evaluates it where the scene's
+material table is bound (devices with texture binding arrays); without that,
 the water resources remain available but voxel shading does not evaluate the
 swash yet. The swash currently uses Ultra-Water's default 0.55 m amplitude,
 30 m wavelength, and 1.0 speed.
