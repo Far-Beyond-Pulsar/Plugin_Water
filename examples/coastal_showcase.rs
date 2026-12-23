@@ -294,13 +294,13 @@ impl ApplicationHandler for App {
                 sky.shooting_star_rate = 0.05;
                 if hdri.exists() {
                     sky.sky_texture_source = helio_pass_sky::sky_texture::file_source(&hdri);
-                    helio_pass_sky::sky_texture::set_requested(sky.sky_texture_source);
+                    helio_pass_sky::sky_texture::set_requested(0, Some(sky.sky_texture_source));
                     sky.sky_texture_intensity = 2.0;
                     sky.sky_texture_opacity = tod.hdri_opacity;
                 }
             } else if tod.hdri_opacity > 0.0 && hdri.exists() {
                 sky.sky_texture_source = helio_pass_sky::sky_texture::file_source(&hdri);
-                helio_pass_sky::sky_texture::set_requested(sky.sky_texture_source);
+                helio_pass_sky::sky_texture::set_requested(0, Some(sky.sky_texture_source));
                 sky.sky_texture_intensity = 1.0;
                 sky.sky_texture_opacity = tod.hdri_opacity;
             }
