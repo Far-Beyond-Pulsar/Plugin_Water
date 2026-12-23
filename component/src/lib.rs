@@ -8,6 +8,7 @@
 //!   the owner, writes the lights' directional light as its sun and the
 //!   level's wind over it, and bounds the bodies physics marks as pushing
 //!   water (`helio_pass_water_sim::scene_rows`).
+//! - Where its water is, for what floats or swims in it ([`waters`]).
 //! - The surfaces other plugins simulate, each drawn as such a body
 //!   ([`live`]).
 //! - What the engine runs for them, each through a generic registration
@@ -28,6 +29,7 @@ mod rows;
 pub use rows::*;
 
 pub mod component;
+pub mod waters;
 #[cfg(feature = "gpu")]
 pub mod live;
 

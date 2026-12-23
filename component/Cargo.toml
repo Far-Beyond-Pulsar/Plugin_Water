@@ -33,6 +33,10 @@ pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_scene_model = { workspace = true }
 helio_component = { workspace = true }
+# Where its water is, which on a planet is round that.
+pulsar_waters = { workspace = true }
+pulsar_gravity = { workspace = true }
+glam = { workspace = true }
 # The project root a volume's surface file is relative to, and the file's read.
 engine_state = { workspace = true }
 engine_fs = { workspace = true }
