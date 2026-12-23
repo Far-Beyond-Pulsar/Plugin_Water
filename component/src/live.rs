@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use helio_water_api::{LiveSurface, SurfaceLook};
 use pulsar_scene_model::attachments::enabled_components_of;
-use pulsar_scenedb::gpu::SimulateB;
+use pulsar_scenedb::phase::SimulateB;
 use pulsar_scenedb::{Entity, Subsystem, World};
 
 use crate::{WaterSurfaceKey, WaterVolumeComponent};

@@ -22,7 +22,7 @@ status = "verified"
 
 [[schema]]
 type = "WaterVolumeSourceRow"
-path = "water_component::WaterVolumeSourceRow"
+path = "water_component::rows::WaterVolumeSourceRow"
 buffers = ["water_volume_sources"]
 clears_on_remove = true
 releases_var_len = false
@@ -86,7 +86,7 @@ status = "verified"
 
 [[site]]
 pattern = "change-cursor"
-file = "plugins/vendor/water/component/src/lib.rs"
+file = "plugins/vendor/water/component/src/rows.rs"
 count = 1
 owner = "plugins/vendor/water/component/src/lib.rs"
 disposition = "keep: the kind's own, moved with it into its plugin (plugin-migration.md Phases B and C)"
