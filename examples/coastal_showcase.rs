@@ -374,7 +374,7 @@ impl ApplicationHandler for App {
                     [0.0, 0.0],
                     [512.0, 512.0],
                     0.0,
-                    &coast_scene::Beach,
+                    |x, z| Some(coast_scene::height(x as f32, z as f32).into()),
                 )
                 .expect("shoreline bake"),
             ));

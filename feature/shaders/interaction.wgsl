@@ -14,9 +14,6 @@ struct SimUniform {
     hitbox_count: u32,
     _pad: u32,
     previous_shift: vec4f,
-    drop_center: vec2f,
-    drop_radius: f32,
-    drop_strength: f32,
 }
 
 override CASCADES: u32;
@@ -43,7 +40,8 @@ fn classify() {
         let bit = 1u << slot;
         var is_live = false;
         if slot < arrayLength(&volumes) {
-            is_live = water_volume_live(volumes[slot]);
+            // A mesh surface is not displaced: it has no field.
+            is_live = water_volume_live(volumes[slot]) && !water_volume_is_mesh(volumes[slot]);
         }
         if is_live {
             mask |= bit;
@@ -146,17 +144,6 @@ fn displace(@builtin(global_invocation_id) id: vec3u) {
             info.r -= volume_in_box(hb.new_min.xyz, hb.new_max.xyz, uv, hb.params.x, vol) * strength;
         }
     }
-    textureStore(destination, pixel, layer, info);
-}
-
-@compute @workgroup_size(GROUP_SIZE, GROUP_SIZE)
-fn add_drop(@builtin(global_invocation_id) id: vec3u) {
-    let layer = live_layer(id.z);
-    let pixel = vec2i(id.xy);
-    var info = load_state(pixel, layer);
-    let uv = (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(source));
-    let ripple = max(0.0, 1.0 - length(u.drop_center * 0.5 + 0.5 - uv) / u.drop_radius);
-    info.r += (0.5 - cos(ripple * 3.14159265) * 0.5) * u.drop_strength;
     textureStore(destination, pixel, layer, info);
 }
 

@@ -3,14 +3,6 @@ use helio_core::{CommandRecorder, PrepareContext};
 use crate::{CASCADE_COUNT, INTERACTION_PATCH_SIZE, MAX_SIM_VOLUMES, MAX_WATER_HITBOXES, SIM_SIZE};
 
 #[repr(C)]
-#[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct DropUniform {
-    pub center: [f32; 2],
-    pub radius: f32,
-    pub strength: f32,
-}
-
-#[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct SimUniform {
     pub spring: f32,
@@ -18,7 +10,6 @@ pub(crate) struct SimUniform {
     pub hitbox_count: u32,
     pub _pad: u32,
     pub previous_shift: [f32; 4],
-    pub drop: DropUniform,
 }
 
 // Two indirect dispatch records, for the active and retired slot lists.
@@ -42,7 +33,6 @@ pub(crate) struct Interaction {
     classify: helio_core::shader::DeferredCompute,
     clear_retired: helio_core::shader::DeferredCompute,
     displace: helio_core::shader::DeferredCompute,
-    add_drop: helio_core::shader::DeferredCompute,
     propagate: helio_core::shader::DeferredCompute,
     normals: helio_core::shader::DeferredCompute,
     publish: helio_core::shader::DeferredCompute,
@@ -149,12 +139,6 @@ impl Interaction {
                 Some(&solve_pipeline_layout),
                 &[cascades, patch_size],
             ),
-            add_drop: make_pipeline(
-                "Water Interaction Drop",
-                "add_drop",
-                Some(&solve_pipeline_layout),
-                &[cascades],
-            ),
             propagate: make_pipeline(
                 "Water Interaction Propagate",
                 "propagate",
@@ -217,7 +201,6 @@ impl Interaction {
         device: &wgpu::Device,
         encoder: &mut CommandRecorder<'_>,
         inputs: InteractionInputs<'_>,
-        drop_staged: bool,
         steps: u32,
     ) -> bool {
         let InteractionInputs {
@@ -289,9 +272,6 @@ impl Interaction {
             if displace {
                 run(&self.displace);
             }
-            if drop_staged {
-                run(&self.add_drop);
-            }
             if steps > 0 {
                 for _ in 0..steps {
                     run(&self.propagate);
@@ -343,8 +323,12 @@ mod tests {
             let mut interaction = Interaction::new(&device);
             let textures = crate::pipeline::SimTextures::new(&device, SIM_SIZE);
             let mut rows = [crate::GpuWaterVolume::zeroed(); MAX_SIM_VOLUMES as usize];
-            rows[1].bounds_max = [1.0; 4];
-            rows[6].bounds_max = [1.0; 4];
+            let mut pool = crate::GpuWaterVolume::zeroed();
+            (pool.bounds_min, pool.bounds_max) = ([-20.0; 4], [20.0, 20.0, 20.0, 0.0]);
+            (rows[1], rows[6]) = (pool, pool);
+            // A river, whose surface is a mesh.
+            rows[4] = pool;
+            rows[4].world_phase[3] = 5.0;
             let volumes = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: std::mem::size_of_val(&rows) as u64,
@@ -354,22 +338,32 @@ mod tests {
             let uniform = SimUniform {
                 spring: 1.0,
                 damping: 0.95,
-                hitbox_count: 0,
+                hitbox_count: 1,
                 _pad: 0,
                 previous_shift: [0.0; 4],
-                drop: DropUniform {
-                    center: [0.0; 2],
-                    radius: 0.2,
-                    strength: 0.25,
-                },
             };
+            // A box that leaves the water in the middle of the patch.
+            let hitbox = crate::GpuWaterHitbox {
+                old_min: [-1.0, -2.0, -1.0, 0.0],
+                old_max: [1.0, 2.0, 1.0, 0.0],
+                new_min: [-1.0, 8.0, -1.0, 0.0],
+                new_max: [1.0, 12.0, 1.0, 0.0],
+                params: [0.5, 1.0, 1.0, 0.0],
+            };
+            let hitboxes = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: std::mem::size_of_val(&hitbox) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&hitboxes, 0, bytemuck::bytes_of(&hitbox));
             queue.write_buffer(&interaction.uniform, 0, bytemuck::bytes_of(&uniform));
 
-            let mut sample = |rows: &[crate::GpuWaterVolume], drop, steps| {
+            let mut sample = |rows: &[crate::GpuWaterVolume], steps| {
                 queue.write_buffer(&volumes, 0, bytemuck::cast_slice(rows));
                 let readback = device.create_buffer(&wgpu::BufferDescriptor {
                     label: None,
-                    size: 24,
+                    size: 32,
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
                 });
@@ -380,19 +374,18 @@ mod tests {
                     InteractionInputs {
                         textures: [&textures.array_a, &textures.array_b],
                         volumes: &volumes,
-                        hitboxes: None,
+                        hitboxes: Some(&hitboxes),
                     },
-                    drop,
                     steps,
                 );
-                for (index, slot) in [0, 1, 6].into_iter().enumerate() {
+                for (index, slot) in [0, 1, 6, 4].into_iter().enumerate() {
                     encoder.copy_texture_to_buffer(
                         wgpu::TexelCopyTextureInfo {
                             texture: &textures.tex_a,
                             mip_level: 0,
                             origin: wgpu::Origin3d {
-                                x: SIM_SIZE / 2,
-                                y: SIM_SIZE / 2,
+                                x: 0,
+                                y: 0,
                                 z: slot * CASCADE_COUNT as u32,
                             },
                             aspect: wgpu::TextureAspect::All,
@@ -426,21 +419,22 @@ mod tests {
                     .unwrap();
                 receive.recv().unwrap().unwrap();
                 let bytes = slice.get_mapped_range().unwrap();
-                std::array::from_fn::<_, 3, _>(|index| {
+                std::array::from_fn::<_, 4, _>(|index| {
                     u16::from_le_bytes([bytes[index * 8], bytes[index * 8 + 1]])
                 })
             };
 
-            let launched = sample(&rows, true, 2);
-            assert_eq!(launched[0], 0, "empty slot received a drop");
-            assert_ne!(launched[1], 0, "live slot missed the drop");
+            let launched = sample(&rows, 2);
+            assert_eq!(launched[0], 0, "empty slot was pushed");
+            assert_ne!(launched[1], 0, "live slot was not pushed");
             assert_eq!(launched[1], launched[2]);
+            assert_eq!(launched[3], 0, "a mesh surface has no such field");
 
             rows[1] = crate::GpuWaterVolume::zeroed();
-            assert_eq!(sample(&rows, false, 0), [0, 0, launched[2]]);
+            assert_eq!(sample(&rows, 0), [0, 0, launched[2], 0]);
 
-            rows[1].bounds_max = [1.0; 4];
-            assert_eq!(sample(&rows, false, 0), [0, 0, launched[2]]);
+            rows[1] = pool;
+            assert_eq!(sample(&rows, 0), [0, 0, launched[2], 0]);
         });
     }
 }

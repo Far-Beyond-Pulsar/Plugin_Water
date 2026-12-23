@@ -2,28 +2,14 @@
 //! runtime contribution, grouped by the engine seam it plugs into.
 
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use pulsar_world_registry::System;
 use water_component::WaterVolumeComponent;
-
-/// Draws the surfaces that other plugins simulate, once they have all moved.
-#[cfg(feature = "gpu")]
-const SYSTEMS: &[System] = &[System::new(
-    helio_water_api::LIVE_SURFACES_STEP,
-    water_component::live::step,
-)
-.after(&[pulsar_world_registry::systems::COMPONENTS])];
-/// A dedicated server draws none.
-#[cfg(not(feature = "gpu"))]
-const SYSTEMS: &[System] = &[];
 
 /// Everything the water plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
-    p.components().class::<WaterVolumeComponent>(ClassSpec {
-        systems: SYSTEMS,
-        ..ClassSpec::default()
-    });
+    p.components()
+        .class::<WaterVolumeComponent>(ClassSpec::default());
 
     // ── Where water is ──────────────────────────────────────────────────────
 

@@ -154,6 +154,7 @@ impl ApplicationHandler for App {
             .with_graph(common::preset())
             .build_with_graphics_context(&mut graphics)
             .expect("Helio renderer");
+        capture.configure(&mut renderer);
         let surface = graphics.surface;
 
         let sky_id = spawn_sky(&mut scene_db.world, [1.0, 0.92, 0.78]);

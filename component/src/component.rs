@@ -29,6 +29,7 @@
 mod row;
 
 use engine_class_derive::{engine_class, world_component};
+use helio_water_api::SurfaceVertex;
 use pulsar_scenedb::{AssetId, AssetPayload, AssetView};
 use std::sync::Arc;
 
@@ -100,14 +101,23 @@ pub struct WaterVolumeComponent {
     /// Which file the surface pools hold; the id their GPU copy is interned under.
     #[serde(skip)]
     pub surface_key: WaterSurfaceKey,
-    /// The surface's vertices, `[x, y, z, depth]` in the owner's space.
+    /// The surface's vertices, in the owner's space.
     #[gpu(buffer = "water_surface_vertices", mirror = Once, content_id = "surface_key")]
     #[serde(skip)]
-    pub surface_vertices: Arc<[[f32; 4]]>,
+    pub surface_vertices: Arc<[SurfaceVertex]>,
     /// The surface's triangles, three indices each into `surface_vertices`.
     #[gpu(buffer = "water_surface_indices", mirror = Once, content_id = "surface_key")]
     #[serde(skip)]
     pub surface_indices: Arc<[u32]>,
+    /// How far the surface reaches from the owner, in metres: its farthest
+    /// vertex (zero without a mesh). The renderer reads it from the row
+    /// (`fog_params.z`) to tell where the surface can show.
+    #[serde(skip)]
+    pub surface_reach: f32,
+    /// How many seconds ago the surface is drawn
+    /// ([`helio_water_api::LiveSurface::behind`]).
+    #[serde(skip)]
+    pub surface_behind: f32,
 
     // ── Waves ───────────────────────────────────────────────────────────
     /// Peak wave displacement in metres, above and below the rest height.
@@ -251,6 +261,8 @@ impl Default for WaterVolumeComponent {
             surface_key: WaterSurfaceKey::default(),
             surface_vertices: Arc::from([]),
             surface_indices: Arc::from([]),
+            surface_reach: 0.0,
+            surface_behind: 0.0,
             wave_amplitude: 0.5,
             wave_frequency: 0.3,
             wave_speed: 1.5,
@@ -297,14 +309,23 @@ impl Default for WaterVolumeComponent {
 }
 
 impl WaterVolumeComponent {
-    /// How far the surface mesh reaches from the owner, in metres: the
-    /// farthest vertex (zero without a mesh). The renderer reads it from the
-    /// row (`fog_params.z`) to tell where the surface can show.
-    pub fn surface_reach(&self) -> f32 {
-        self.surface_vertices
-            .iter()
-            .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
-            .fold(0.0, f32::max)
+    /// Draws a mesh as the surface; `key` names what it holds.
+    pub fn set_surface(
+        &mut self,
+        key: WaterSurfaceKey,
+        vertices: Arc<[SurfaceVertex]>,
+        indices: Arc<[u32]>,
+    ) {
+        let farthest = |most: f32, vertex: &SurfaceVertex| {
+            let [x, y, z] = vertex.place;
+            most.max(x * x + y * y + z * z)
+        };
+        self.surface_reach = vertices.iter().fold(0.0, farthest).sqrt();
+        (
+            self.surface_key,
+            self.surface_vertices,
+            self.surface_indices,
+        ) = (key, vertices, indices);
     }
 
     /// Whether the volume draws a loaded surface mesh (`surface_file`).
@@ -338,9 +359,7 @@ fn attach(component: &mut WaterVolumeComponent) {
 }
 
 fn clear_surface(component: &mut WaterVolumeComponent) {
-    component.surface_key = WaterSurfaceKey::default();
-    component.surface_vertices = Arc::from([]);
-    component.surface_indices = Arc::from([]);
+    component.set_surface(WaterSurfaceKey::default(), Arc::from([]), Arc::from([]));
 }
 
 /// The absolute path of a project-relative file (an absolute one stays).
@@ -403,9 +422,12 @@ pub fn bind_surface(component: &mut WaterVolumeComponent, view: &AssetView) {
     for byte in &bytes {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
     }
-    component.surface_key = WaterSurfaceKey((u128::from(hash) << 64) | bytes.len() as u128);
-    component.surface_vertices = Arc::from(mesh.vertices.as_slice());
-    component.surface_indices = Arc::from(mesh.indices.as_slice());
+    let key = WaterSurfaceKey((u128::from(hash) << 64) | bytes.len() as u128);
+    component.set_surface(
+        key,
+        Arc::from(mesh.flowing()),
+        Arc::from(mesh.indices.as_slice()),
+    );
 }
 
 /// Registers the surface asset kind's binding with SceneDB. The loader is the

@@ -51,8 +51,8 @@ impl WaterVolumeComponent {
             fog_params: [
                 self.fog_density,
                 self.god_rays_intensity,
-                self.surface_reach(),
-                0.0,
+                self.surface_reach,
+                self.surface_behind,
             ],
             sim_params: [
                 self.ior,
@@ -120,7 +120,9 @@ mod tests {
             0.0,
             "a flat surface has no mesh"
         );
-        component.surface_vertices = Arc::from([[3.0, 0.0, 4.0, 1.0], [0.0, -1.0, 0.0, 1.0]]);
+        let vertices =
+            [[3.0, 0.0, 4.0], [0.0, -1.0, 0.0]].map(|place| SurfaceVertex::new(place, 1.0));
+        component.set_surface(WaterSurfaceKey(1), Arc::from(vertices), Arc::from([]));
         assert_eq!(component.local_gpu().fog_params[2], 5.0);
     }
 
@@ -150,8 +152,11 @@ mod tests {
     fn a_loaded_surface_mesh_marks_the_row() {
         let mut water = WaterVolumeComponent::default();
         assert_eq!(water.local_gpu().world_phase[3], 0.0, "flat by default");
-        water.surface_vertices = Arc::from([[0.0, 0.0, 0.0, 1.0]; 3].as_slice());
-        water.surface_indices = Arc::from([0u32, 1, 2].as_slice());
+        water.set_surface(
+            WaterSurfaceKey(1),
+            Arc::from([SurfaceVertex::default(); 3]),
+            Arc::from([0, 1, 2]),
+        );
         assert_eq!(water.local_gpu().world_phase[3], 1.0);
     }
 

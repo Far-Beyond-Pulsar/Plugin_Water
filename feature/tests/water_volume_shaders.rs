@@ -3,7 +3,6 @@
 //! composes it with, as the passes build them.
 
 use helio_pass_water_sim::pipeline::{WATER_SHORE_SNIPPET, WATER_SKY_SNIPPET};
-use helio_pass_water_sim::surface_query::WATER_QUERY_SNIPPET;
 use helio_pass_water_sim::{WATER_PICK_SNIPPET, WATER_VOLUME_SNIPPET};
 
 fn validate(name: &str, text: &str, snippets: &[helio_core::shader::ShaderSnippet]) {
@@ -75,23 +74,6 @@ fn the_water_shaders_validate_with_the_volume_row() {
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_light_api::LIGHT_ZBINS_SNIPPET,
             helio_light_api::SUN_OCCLUSION_SNIPPET,
-        ],
-    );
-    validate(
-        "surface.wgsl + water_query",
-        surface,
-        &[
-            helio_frame_api::gbuffer::SURFACE_SNIPPET,
-            helio_frame_api::gbuffer::BSDF_SNIPPET,
-            WATER_VOLUME_SNIPPET,
-            hiz,
-            WATER_SHORE_SNIPPET,
-            atmosphere,
-            WATER_SKY_SNIPPET,
-            helio_light_api::LIGHT_LIST_SNIPPET,
-            helio_light_api::LIGHT_ZBINS_SNIPPET,
-            helio_light_api::SUN_OCCLUSION_SNIPPET,
-            WATER_QUERY_SNIPPET,
         ],
     );
 }
