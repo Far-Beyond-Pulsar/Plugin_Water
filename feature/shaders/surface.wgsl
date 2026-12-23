@@ -1119,6 +1119,13 @@ fn water_falling(face: vec3f) -> f32 {
     return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, face.y);
 }
 
+/// Where on screen a ray that enters the water at `uv` is once it has come
+/// `offset` metres off its straight course.
+fn water_refracted_uv(uv: vec2f, offset: vec2f, lens: vec2f) -> vec2f {
+    let limit = vec2f(REFRACTION_MAX_OFFSET);
+    return clamp(uv + clamp(offset, -limit, limit) * lens, vec2f(0.001), vec2f(0.999));
+}
+
 fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
@@ -1183,20 +1190,20 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let n_view   = (cameras[0].view * vec4f(normal, 0.0)).xyz;
 
     let bend = 1.0 - 1.0 / max(vol.sim_params.x, 1.0);
-    let world_offset = clamp(
-        n_view.xy * path_direct * bend * vol.reflection_refraction.y,
-        vec2f(-REFRACTION_MAX_OFFSET),
-        vec2f(REFRACTION_MAX_OFFSET),
-    );
+    let tilt = n_view.xy * bend * vol.reflection_refraction.y;
 
     // World offset at `view_z` → screen offset. `proj[0][0]` / `proj[1][1]` carry
     // the focal length and aspect, so dividing by view depth makes the
     // distortion perspective-correct: it no longer grows as the camera walks
     // away. View-space Y is up and UV Y is down, hence the flip.
-    let focal  = vec2f(cameras[0].proj[0][0], cameras[0].proj[1][1]);
-    let offset = vec2f(world_offset.x, -world_offset.y) * focal * 0.5 / view_z;
+    let lens = vec2f(cameras[0].proj[0][0], -cameras[0].proj[1][1]) * 0.5 / view_z;
 
-    var refract_uv = clamp(screen_uv + offset, vec2f(0.001), vec2f(0.999));
+    // The ray is that far off only after `path_direct` metres. What the first
+    // look finds nearer than that (a leg of a pier beside open water) the ray
+    // passed before it had come so far: look again where it was by then.
+    let first_uv = water_refracted_uv(screen_uv, tilt * path_direct, lens);
+    let first_path = water_path_length(first_uv, in.world_pos, vol);
+    var refract_uv = water_refracted_uv(screen_uv, tilt * min(path_direct, first_path), lens);
 
     // Foreground rejection: if the offset landed on something nearer than the
     // water surface — a rock breaking the waterline, a hull, a character — that
