@@ -55,6 +55,7 @@ impl PlanarReflectionCapture {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let hdr_full_view = hdr.create_view(&wgpu::TextureViewDescriptor::default());
         let mip_views: Vec<wgpu::TextureView> = (0..mip_count)
@@ -69,6 +70,7 @@ impl PlanarReflectionCapture {
                     array_layer_count: Some(1),
                     aspect: wgpu::TextureAspect::All,
                     usage: None,
+                    swizzle: wgpu::TextureComponentSwizzle::default(),
                 })
             })
             .collect();
@@ -88,6 +90,7 @@ impl PlanarReflectionCapture {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -221,6 +224,7 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.hdr_full_view = self
             .hdr
@@ -237,6 +241,7 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
                     array_layer_count: Some(1),
                     aspect: wgpu::TextureAspect::All,
                     usage: None,
+                    swizzle: wgpu::TextureComponentSwizzle::default(),
                 })
             })
             .collect();
@@ -262,6 +267,7 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.depth_view = self
             .depth

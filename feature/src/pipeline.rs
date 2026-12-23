@@ -156,6 +156,7 @@ impl SimTextures {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let tex_a = make_array_tex("WaterSim Tex A");
@@ -210,6 +211,7 @@ pub(crate) fn tint_scratch(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
@@ -239,6 +241,7 @@ pub(crate) fn water_depth_target(
         // Sampled by `WaterReactivityPass` to find where the surface drew.
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
@@ -262,6 +265,7 @@ pub(crate) fn shafts_scratch(
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
@@ -745,6 +749,7 @@ impl WaterSimPass {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let fallback_sky_view =
             fallback_sky_view_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -763,6 +768,7 @@ impl WaterSimPass {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let fallback_aerial =
             fallback_aerial_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -815,6 +821,7 @@ impl WaterSimPass {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let foam_view = foam_texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("Water Foam Full Mip Chain"),
@@ -847,6 +854,7 @@ impl WaterSimPass {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let pre_aa_fallback_view =
             pre_aa_fallback_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -864,6 +872,7 @@ impl WaterSimPass {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let gbuffer_fallback_view =
             gbuffer_fallback_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1631,6 +1640,7 @@ impl WaterSimPass {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let full_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mip_views = (0..mip_count)
@@ -1645,6 +1655,7 @@ impl WaterSimPass {
                         array_layer_count: Some(1),
                         aspect: wgpu::TextureAspect::All,
                         usage: None,
+                        swizzle: wgpu::TextureComponentSwizzle::default(),
                     })
                 })
                 .collect();
@@ -1676,6 +1687,7 @@ impl WaterSimPass {
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             (texture, view)
@@ -1698,6 +1710,7 @@ impl WaterSimPass {
             format: wgpu::TextureFormat::Rgba32Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let shore_view = shore_texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("Water Shoreline Input Array"),

@@ -155,6 +155,7 @@ fn project(gpu: &Gpu, slope: f32) -> Stats {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         },
         wgpu::util::TextureDataOrder::LayerMajor,
         bytemuck::cast_slice(&slopes(slope)),
@@ -229,6 +230,7 @@ fn project(gpu: &Gpu, slope: f32) -> Stats {
             format: wgpu::TextureFormat::Rgba16Float,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let msaa = target(
