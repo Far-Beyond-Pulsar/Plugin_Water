@@ -178,6 +178,8 @@ mod tests {
         );
     }
 
+    // The loader is given a real file.
+    #[allow(clippy::disallowed_methods)]
     #[test]
     fn the_loader_decodes_a_surface_file() {
         let mesh = helio_water_api::WaterSurfaceMesh {
