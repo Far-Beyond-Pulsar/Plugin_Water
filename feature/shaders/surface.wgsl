@@ -1084,11 +1084,9 @@ const WATER_RIVER_FLOW_CYCLE: f32 = 2.0;
 // normal at which it wholly falls, and at which it starts to (56 degrees).
 const WATER_FALL_FULL: f32 = 0.3;
 const WATER_FALL_NONE: f32 = 0.55;
-// Its speed (m/s), how much longer its pattern is than wide, and its white
-// water where the fluid foams at all.
+// Its speed (m/s), and how much longer its pattern is than wide.
 const WATER_FALL_SPEED: f32 = 5.0;
 const WATER_FALL_STRETCH: f32 = 0.22;
-const WATER_FALL_FOAM: f32 = 0.55;
 // What churned water (a vertex's foam of 1) feeds the foam material: just past
 // its fill point.
 const WATER_CHURN_FOAM: f32 = 0.95;
@@ -1100,6 +1098,15 @@ fn water_face(world_pos: vec3f) -> vec3f {
     return up / max(length(up), 1e-20);
 }
 
+/// A rippled normal as the eye can see it. A ripple that leans further away
+/// than this is hidden behind the one before it, and would mirror what is
+/// under the water: `surface` is the normal without ripples, and where that
+/// faces the eye by `g`, a mirrored ray stays above the water from `g / 2`.
+fn water_seen(normal: vec3f, surface: vec3f, to_eye: vec3f) -> vec3f {
+    let least = 0.5 * max(dot(surface, to_eye), 0.0);
+    return normalize(normal + to_eye * max(least - dot(normal, to_eye), 0.0));
+}
+
 /// How much of a mesh surface with this normal falls rather than runs.
 fn water_falling(face: vec3f) -> f32 {
     return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, face.y);
@@ -1109,6 +1116,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
 
+    let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     var normal    = water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
     var falling   = 0.0;
     // Where the foam's pattern is read: on the sheet, where the water falls.
@@ -1118,6 +1126,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
         // show its edges in what it reflects.
         let slope = in.slope + water_ripples(vol, in.surface_xz, in.flow);
         normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
+        var surface = normalize(vec3f(-in.slope.x, 1.0, -in.slope.y));
         let face = water_face(in.world_pos);
         falling = water_falling(face);
         if falling > 0.0 {
@@ -1130,13 +1139,14 @@ fn fs_above(in: VertexOutput) -> vec4f {
                 (in.world_pos.y + WATER_FALL_SPEED * seconds) * WATER_FALL_STRETCH,
             );
             // The same ripples on the sheet, on the side that is looked at.
-            let out = select(face, -face, dot(face, in.world_pos - cameras[0].position_near.xyz) > 0.0);
+            let out = select(face, -face, dot(face, view_dir) > 0.0);
             let ripple = water_ripples(vol, pattern_xz, vec2f(0.0));
             let on_sheet = normalize(out - across * ripple.x - cross(across, out) * ripple.y);
             normal = normalize(mix(normal, on_sheet, falling));
+            surface = normalize(mix(surface, out, falling));
         }
+        normal = water_seen(normal, surface, -view_dir);
     }
-    let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     let screen_uv = in.position.xy * viewport.zw;
     let cascade_damp = shore_ocean_damp(in.surface_xz);
     let slope_variance = ocean_slope_variance(in.surface_xz, cascade_damp);
@@ -1284,9 +1294,9 @@ fn fs_above(in: VertexOutput) -> vec4f {
         let shallow_t = 1.0 - smoothstep(0.0, shallow_depth, mesh_depth);
         foam_source = max(foam_source, WATER_SHALLOW_FOAM_PEAK * shallow_t * shallow_t);
     }
-    // White water where it fell or flows met. Falling water is streaked with
-    // air from its lip on, and has no bed: its edge is the lip.
-    let churned = max(in.foam * WATER_CHURN_FOAM, WATER_FALL_FOAM * falling);
+    // White water where it falls, fell or flows met, as the vertices tell.
+    // Falling water has no bed: its edge is the lip.
+    let churned = in.foam * WATER_CHURN_FOAM;
     foam_source = max(foam_source * (1.0 - falling), churned * saturate(vol.extinction.w));
     mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
     let foam = water_foam_material(pattern_xz, foam_source, shore);

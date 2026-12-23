@@ -93,6 +93,12 @@ const RIVER_FLOW_PER_SLOPE: f32 = 12.0;
 const RIVER_FLOW_MIN: f32 = 0.25;
 const RIVER_FLOW_MAX: f32 = 2.5;
 const LEVEL_WAY: [f32; 2] = [std::f32::consts::FRAC_1_SQRT_2; 2];
+// How far up a surface points that wholly falls, one that only runs, and the
+// white water of a fall. The renderer draws a fall by the same two
+// (`WATER_FALL_FULL`, `WATER_FALL_NONE` in `surface.wgsl`).
+const FALLS: f32 = 0.3;
+const RUNS: f32 = 0.55;
+const FALL_FOAM: f32 = 0.58;
 
 const MAGIC: &[u8; 4] = b"PWSF";
 /// The file's version.
@@ -111,6 +117,7 @@ pub struct WaterSurfaceMesh {
 impl WaterSurfaceMesh {
     /// The surface as it is drawn. A river runs down its surface's fall,
     /// faster where it falls faster, and a level reach still drifts slowly.
+    /// Where it is too steep to run it is white.
     /// Each vertex takes the slope of the triangles around it, by their area.
     pub fn flowing(&self) -> Vec<SurfaceVertex> {
         let mut normals = vec![[0.0f32; 3]; self.vertices.len()];
@@ -144,7 +151,13 @@ impl WaterSurfaceMesh {
                     LEVEL_WAY
                 };
                 let speed = (steep * RIVER_FLOW_PER_SLOPE).clamp(RIVER_FLOW_MIN, RIVER_FLOW_MAX);
-                SurfaceVertex::new([x, y, z], depth).flowing(way.map(|along| along * speed), slope)
+                let up = 1.0 / steep.hypot(1.0);
+                let part = ((RUNS - up) / (RUNS - FALLS)).clamp(0.0, 1.0);
+                SurfaceVertex {
+                    foam: FALL_FOAM * part * part * (3.0 - 2.0 * part),
+                    ..SurfaceVertex::new([x, y, z], depth)
+                        .flowing(way.map(|along| along * speed), slope)
+                }
             })
             .collect()
     }
@@ -278,7 +291,28 @@ mod tests {
                 "a level reach drifts"
             );
             assert_eq!(vertex.slope(), [0.0; 2]);
+            assert_eq!(vertex.foam, 0.0);
         }
+    }
+
+    #[test]
+    fn a_river_is_white_only_where_it_falls() {
+        // Along +X, eight metres to a corner.
+        let foam = |drop: f32| {
+            let river = WaterSurfaceMesh {
+                vertices: vec![
+                    [0.0, drop, 0.0, 0.5],
+                    [8.0, 0.0, 0.0, 0.5],
+                    [0.0, drop, 8.0, 0.5],
+                    [8.0, 0.0, 8.0, 0.5],
+                ],
+                indices: vec![0, 2, 1, 1, 2, 3],
+            };
+            river.flowing()[0].foam
+        };
+        // A rapid of 45 degrees runs, a drop of 76 falls.
+        assert_eq!(foam(8.0), 0.0);
+        assert_eq!(foam(32.0), FALL_FOAM);
     }
 
     #[test]
