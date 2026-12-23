@@ -8,31 +8,42 @@ description = "Water (`pulsar.water`): the plugin's root crate, the one place it
 autoexamples = false
 
 [features]
+default = ["gpu"]
+# What draws the plugin's components. A dedicated server builds the plugin
+# without it: the components are there, with nothing to show them.
+gpu = [
+    "dep:helio",
+    "dep:helio-pass-water-sim",
+    "dep:helio-water-api",
+    "water_component/gpu",
+    "helio_component/gpu",
+    "engine_backend/render",
+]
 # The plugin as a library of its own, loaded by the editor from plugins/editor:
 # cargo build -p <this package> --release --features dll
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
 # The editor's registrations (the environment mixer's water volume) and the
 # crates they need. A game links the root without it, so it takes no editor
 # dependency.
-editor = ["dep:water_editor", "dep:ui_level_editor"]
+editor = ["gpu", "dep:water_editor", "dep:ui_level_editor"]
 
 [dependencies]
 # The plugin library's editor plugin entry point (feature `dll`).
 plugin_editor_api = { workspace = true, optional = true }
 # The `project.water` settings group, read into the water feature's settings.
 pulsar_settings = { workspace = true }
-helio = { workspace = true }
-helio-pass-water-sim = { workspace = true }
+helio = { workspace = true, optional = true }
+helio-pass-water-sim = { workspace = true, optional = true }
 # The plugin gate and the builder its registrations go through.
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
-water_component = { workspace = true }
-helio-water-api = { workspace = true }
+water_component = { path = "component", default-features = false }
+helio-water-api = { workspace = true, optional = true }
 # The asset loader seam a volume's surface file loads through.
 helio_component = { workspace = true }
 water_editor = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
-engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
 # Level-record migrations (`pulsar_class::records`): the retired fields.
 pulsar_class = { workspace = true }
