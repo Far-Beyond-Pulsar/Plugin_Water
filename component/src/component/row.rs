@@ -115,7 +115,11 @@ mod tests {
     #[test]
     fn the_row_publishes_how_far_a_surface_mesh_reaches() {
         let mut component = WaterVolumeComponent::default();
-        assert_eq!(component.local_gpu().fog_params[2], 0.0, "a flat surface has no mesh");
+        assert_eq!(
+            component.local_gpu().fog_params[2],
+            0.0,
+            "a flat surface has no mesh"
+        );
         component.surface_vertices = Arc::from([[3.0, 0.0, 4.0, 1.0], [0.0, -1.0, 0.0, 1.0]]);
         assert_eq!(component.local_gpu().fog_params[2], 5.0);
     }
@@ -163,19 +167,34 @@ mod tests {
         assert!(saved.get("surface_indices").is_none());
         let loaded: WaterVolumeComponent = serde_json::from_value(saved).unwrap();
         assert_eq!(loaded.surface_file, water.surface_file);
-        assert!(!loaded.has_surface_mesh(), "the mesh comes from the file, bound later");
+        assert!(
+            !loaded.has_surface_mesh(),
+            "the mesh comes from the file, bound later"
+        );
     }
 
     #[test]
     fn the_loader_decodes_a_surface_file() {
         let mesh = helio_water_api::WaterSurfaceMesh {
-            vertices: vec![[0.0, 1.0, 0.0, 0.5], [1.0, 1.0, 0.0, 0.0], [0.0, 1.0, 1.0, 0.2]],
+            vertices: vec![
+                [0.0, 1.0, 0.0, 0.5],
+                [1.0, 1.0, 0.0, 0.0],
+                [0.0, 1.0, 1.0, 0.2],
+            ],
             indices: vec![0, 2, 1],
         };
-        let path = std::env::temp_dir().join(format!("water_surface_test_{}.watersurface", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "water_surface_test_{}.watersurface",
+            std::process::id()
+        ));
         std::fs::write(&path, mesh.encode()).unwrap();
         let payload = load_surface(path.to_str().unwrap()).unwrap();
-        assert_eq!(payload.downcast_ref::<helio_water_api::WaterSurfaceMesh>().unwrap(), &mesh);
+        assert_eq!(
+            payload
+                .downcast_ref::<helio_water_api::WaterSurfaceMesh>()
+                .unwrap(),
+            &mesh
+        );
         assert_eq!(surface_payload_size(&payload), 3 * 16 + 3 * 4);
         std::fs::write(&path, b"nonsense").unwrap();
         assert!(load_surface(path.to_str().unwrap()).is_err());
