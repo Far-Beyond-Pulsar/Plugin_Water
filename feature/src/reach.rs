@@ -248,7 +248,14 @@ mod tests {
 
     fn judged(rows: &[GpuWaterVolume], margin: f64) -> Reach {
         let rows: Vec<ReachRow> = rows.iter().filter_map(ReachRow::of).collect();
-        judge(&rows, DVec3::ZERO, &planes(), DVec3::ZERO, Vec3::ZERO, |_| margin)
+        judge(
+            &rows,
+            DVec3::ZERO,
+            &planes(),
+            DVec3::ZERO,
+            Vec3::ZERO,
+            |_| margin,
+        )
     }
 
     #[test]

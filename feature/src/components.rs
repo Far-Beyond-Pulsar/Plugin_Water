@@ -19,7 +19,7 @@ pub struct WaterVolumeRow {
     pub ssr_params: [f32; 4],
     pub sim_dynamics: [f32; 4],
     pub wind_params: [f32; 4],
-    pub _pad6: [f32; 4],
+    pub world_phase: [f32; 4],
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit

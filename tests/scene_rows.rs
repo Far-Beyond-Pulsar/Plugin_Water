@@ -12,7 +12,9 @@ use water_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
+use engine_backend::scene::{
+    SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments,
+};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
@@ -481,7 +483,12 @@ fn bodies_on_the_water_sim_channel_become_water_hitboxes() {
     );
 
     // The hitbox follows its owner; a hidden body still pushes water.
-    scene.world.get_mut::<Transform>(boat).unwrap().get_mut().position = [4.0, -1.0, -2.0];
+    scene
+        .world
+        .get_mut::<Transform>(boat)
+        .unwrap()
+        .get_mut()
+        .position = [4.0, -1.0, -2.0];
     scene.world.get_mut::<Visibility>(boat).unwrap().visible = false;
     let out = join.run(&mut scene);
     let rows: Vec<HitboxRow> = join.read(&out, "water_hitboxes");

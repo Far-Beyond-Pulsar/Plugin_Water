@@ -479,7 +479,7 @@ impl ApplicationHandler for App {
                     [0.0, 0.0],
                     [1600.0, 1600.0],
                     0.0,
-                    &forest_scene::Lake,
+                    |x, z| Some(forest_scene::height(x as f32, z as f32).into()),
                 )
                 .expect("shoreline bake"),
             ));

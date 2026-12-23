@@ -6,3 +6,5 @@ description = "The water feature's public contract: the terrain elevation seam i
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+bytemuck = { workspace = true, features = ["derive"] }
+pulsar_scenedb = { workspace = true }

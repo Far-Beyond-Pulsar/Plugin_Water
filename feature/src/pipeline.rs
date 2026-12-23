@@ -1714,7 +1714,6 @@ impl WaterSimPass {
 
         Self {
             ocean_fft: crate::ocean_fft::LazyOcean::default(),
-            surface_queries: crate::surface_query::WaterSurfaceQueries::new(device),
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,
             water_in_view: crate::capture_schedule::WaterInView::new(),
@@ -1740,8 +1739,6 @@ impl WaterSimPass {
             depth_sampler,
             hitbox_origin: [0.0; 3],
             hitbox_prev_shift: [0.0; 3],
-            pending_drops: std::collections::VecDeque::new(),
-            drop_staged: false,
             top_vbuf,
             top_ibuf,
             surface_draws,
