@@ -13,10 +13,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     // ── Where water is ──────────────────────────────────────────────────────
 
-    p.add(pulsar_waters::WatersRegistration {
+    p.add(pulsar_liquids::LiquidsRegistration {
         origin: p.origin(),
         name: "water.volumes",
-        waters: water_component::waters::waters,
+        liquids: water_component::waters::waters,
     });
 
     // ── Records ─────────────────────────────────────────────────────────────

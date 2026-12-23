@@ -318,6 +318,10 @@ impl CausticsProjection {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ..uniform_buffer_entry(4, crate::places::PLACES_BYTES)
+                },
             ],
         });
 
@@ -330,7 +334,11 @@ impl CausticsProjection {
             device,
             "Water Caustics Shader",
             helio_core::include_wgsl!("../shaders/caustics.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PICK_SNIPPET],
+            &[
+                crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
+                crate::WATER_PICK_SNIPPET,
+            ],
         );
         let vbl = vec4_vbl();
         let caustics_pipeline = helio_core::shader::create_render_pipeline_deferred(
@@ -1007,8 +1015,8 @@ impl WaterSimPass {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
-                    // Global FFT displacement and per-cascade f64-reduced
-                    // phase, matching the surface pass's sampling contract.
+                    // Global FFT displacement and where the waters lie, as
+                    // the surface pass takes them.
                     wgpu::BindGroupLayoutEntry {
                         binding: 9,
                         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1056,6 +1064,7 @@ impl WaterSimPass {
             helio_core::include_wgsl!("../shaders/underwater_fog.wgsl"),
             &[
                 crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
                 WATER_SHORE_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
                 WATER_SKY_SNIPPET,
@@ -1120,7 +1129,7 @@ impl WaterSimPass {
                     wgpu::TextureViewDimension::D2Array,
                 ),
                 sampler_entry(7, wgpu::SamplerBindingType::Filtering),
-                uniform_buffer_entry(8, 64),
+                uniform_buffer_entry(8, crate::places::PLACES_BYTES),
                 texture_entry(
                     9,
                     wgpu::TextureSampleType::Float { filterable: true },
@@ -1145,6 +1154,7 @@ impl WaterSimPass {
             helio_core::include_wgsl!("../shaders/underwater_shafts.wgsl"),
             &[
                 crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
                 WATER_SHORE_SNIPPET,
             ],
@@ -1207,6 +1217,7 @@ impl WaterSimPass {
                 helio_frame_api::gbuffer::SURFACE_SNIPPET,
                 helio_frame_api::gbuffer::BSDF_SNIPPET,
                 crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
                 helio_pass_hiz::HIZ_SNIPPET,
                 WATER_SHORE_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
@@ -1467,7 +1478,7 @@ impl WaterSimPass {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(64),
+                        min_binding_size: wgpu::BufferSize::new(crate::places::PLACES_BYTES),
                     },
                     count: None,
                 },
@@ -1507,7 +1518,11 @@ impl WaterSimPass {
             device,
             "Water Spray Shader",
             helio_core::include_wgsl!("../shaders/spray.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PICK_SNIPPET],
+            &[
+                crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
+                crate::WATER_PICK_SNIPPET,
+            ],
         );
         let spray_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Water Spray PL"),
@@ -1713,6 +1728,7 @@ impl WaterSimPass {
         });
 
         Self {
+            places: crate::places::WaterPlaces::new(device),
             ocean_fft: crate::ocean_fft::LazyOcean::default(),
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,

@@ -7,21 +7,19 @@
 //! frame's, as the lighting always did: the simulation runs after lighting).
 
 use helio_core::graph::{ResourceBuilder, ResourceSize};
-use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_core::{PassContext, RenderPass, ResourceKey, Result as HelioResult};
 use helio_frame_api::lighting::{
     TRANSMISSION, TRANSMISSION_FORMAT, VIEW_REMAPS, VIEW_REMAPS_BYTES,
 };
-use wgpu::util::DeviceExt;
 
 /// Writes `transmission` while the scene has water.
 pub struct WaterTransmissionPass {
     pipeline: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
-    phase: wgpu::Buffer,
     sampler: wgpu::Sampler,
     fallback_remaps: wgpu::Buffer,
-    frame_group: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
+    frame_group: Option<([wgpu::Buffer; 4], wgpu::BindGroup)>,
     texture_group: Option<([wgpu::TextureView; 4], wgpu::BindGroup)>,
 }
 
@@ -66,7 +64,7 @@ impl WaterTransmissionPass {
             entries: &[
                 entry(0, buffer(true)),
                 entry(1, buffer(true)),
-                entry(2, uniform(16)),
+                entry(2, uniform(crate::places::PLACES_BYTES)),
                 entry(3, uniform(VIEW_REMAPS_BYTES)),
             ],
         });
@@ -91,7 +89,11 @@ impl WaterTransmissionPass {
             device,
             "Water transmission",
             helio_core::include_wgsl!("../shaders/transmission.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PICK_SNIPPET],
+            &[
+                crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
+                crate::WATER_PICK_SNIPPET,
+            ],
         );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Water transmission"),
@@ -126,11 +128,6 @@ impl WaterTransmissionPass {
                 cache: None,
             },
         );
-        let phase = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Water transmission phase"),
-            contents: &[0u8; 16],
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
         // Bound until a view remap is published; only remapped pixels index it.
         let fallback_remaps = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Water transmission: no view remaps"),
@@ -152,7 +149,6 @@ impl WaterTransmissionPass {
             pipeline,
             frame_layout,
             texture_layout,
-            phase,
             sampler,
             fallback_remaps,
             frame_group: None,
@@ -182,6 +178,7 @@ impl RenderPass for WaterTransmissionPass {
             helio_frame_api::gbuffer::SURFACE,
             "water_caustics",
             "water_caustics_deep",
+            crate::places::PLACES,
         ]
     }
 
@@ -191,19 +188,6 @@ impl RenderPass for WaterTransmissionPass {
             TRANSMISSION_FORMAT,
             ResourceSize::MatchSurface,
         );
-    }
-
-    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        // Periodic over 12 m: reduced from the f64 origin, never through an
-        // f32 world position.
-        let phase = [
-            ctx.world_origin.x.rem_euclid(12.0) as f32,
-            ctx.world_origin.z.rem_euclid(12.0) as f32,
-            0.0,
-            0.0,
-        ];
-        ctx.write_buffer(&self.phase, 0, bytemuck::cast_slice(&phase));
-        Ok(())
     }
 
     fn render_pass_descriptor_with_storage<'a>(
@@ -242,11 +226,13 @@ impl RenderPass for WaterTransmissionPass {
         else {
             return Ok(());
         };
-        let (Some(near), Some(deep), Some(surface_tag)) = (
+        let (Some(near), Some(deep), Some(surface_tag), Some(places)) = (
             ctx.registry.get(ResourceKey::new("water_caustics")),
             ctx.registry.get(ResourceKey::new("water_caustics_deep")),
             ctx.registry
                 .get(ResourceKey::new(helio_frame_api::gbuffer::SURFACE)),
+            ctx.registry
+                .get::<&wgpu::Buffer>(ResourceKey::new(crate::places::PLACES)),
         ) else {
             return Ok(());
         };
@@ -256,7 +242,7 @@ impl RenderPass for WaterTransmissionPass {
             .registry
             .get::<&wgpu::Buffer>(ResourceKey::new(VIEW_REMAPS))
             .map_or_else(|| self.fallback_remaps.clone(), |buffer| buffer.clone());
-        let frame_key = [ctx.camera.clone(), volumes, remaps];
+        let frame_key = [ctx.camera.clone(), volumes, places.clone(), remaps];
         if self
             .frame_group
             .as_ref()
@@ -276,11 +262,11 @@ impl RenderPass for WaterTransmissionPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.phase.as_entire_binding(),
+                        resource: frame_key[2].as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: frame_key[2].as_entire_binding(),
+                        resource: frame_key[3].as_entire_binding(),
                     },
                 ],
             });

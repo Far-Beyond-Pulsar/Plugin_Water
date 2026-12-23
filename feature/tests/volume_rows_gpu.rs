@@ -11,6 +11,12 @@ use wgpu::util::DeviceExt;
 
 const ROW_FLOATS: usize = 64;
 
+const SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
+    helio_pass_water_sim::WATER_VOLUME_SNIPPET,
+    helio_pass_water_sim::WATER_PLACE_SNIPPET,
+    helio_pass_water_sim::WATER_PICK_SNIPPET,
+];
+
 /// Runs `source`'s `main` over `rows` (binding 0) and `points` (binding 1, when
 /// the shader reads them), and returns the `words` it writes at binding 2.
 fn run(
@@ -90,6 +96,17 @@ fn run(
             binding: 2,
             resource: output.as_entire_binding(),
         });
+        // Every volume here is flat.
+        let places = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: helio_pass_water_sim::PLACES_BYTES,
+            mapped_at_creation: false,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 3,
+            resource: places.as_entire_binding(),
+        });
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
@@ -122,16 +139,21 @@ fn run(
 /// contains, bit 2 live, bit 3 mesh.
 fn evaluate(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<u32>> {
     let source = r#"//!use water_volume
+//!use water_place
+//!use water_pick
 @group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(1) var<storage, read> points: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> output: array<u32>;
+@group(0) @binding(3) var<uniform> ocean_phase: WaterPlaces;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let vol = volumes[id.x];
     let p = points[id.y].xyz;
     var bits = 0u;
-    if water_volume_covers(vol, p.xz) { bits |= 1u; }
-    if water_volume_contains(vol, p) { bits |= 2u; }
+    water = water_place(vol);
+    let holds = water_volume_holds(vol);
+    if holds && water_covers(p.xz) { bits |= 1u; }
+    if holds && water_contains(water_at(p)) { bits |= 2u; }
     if water_volume_live(vol) { bits |= 4u; }
     if water_volume_is_mesh(vol) { bits |= 8u; }
     output[id.x * arrayLength(&points) + id.y] = bits;
@@ -139,7 +161,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 "#;
     run(
         source,
-        &[helio_pass_water_sim::WATER_VOLUME_SNIPPET],
+        &SNIPPETS,
         rows,
         Some(points),
         rows.len() * points.len(),
@@ -276,10 +298,12 @@ fn every_loop_over_the_rows_is_bounded() {
 /// one the caustics field is projected for, `MAX_SIM_VOLUMES` for none.
 fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 4]>> {
     let source = r#"//!use water_volume
+//!use water_place
 //!use water_pick
 @group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(1) var<storage, read> points: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> output: array<vec4u>;
+@group(0) @binding(3) var<uniform> ocean_phase: WaterPlaces;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let p = points[id.x].xyz;
@@ -289,10 +313,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 "#;
     let words = run(
         source,
-        &[
-            helio_pass_water_sim::WATER_VOLUME_SNIPPET,
-            helio_pass_water_sim::WATER_PICK_SNIPPET,
-        ],
+        &SNIPPETS,
         rows,
         Some(points),
         points.len() * 4,
@@ -340,7 +361,6 @@ fn a_lake_behind_a_river_in_row_zero_gets_its_effects() {
 
 #[test]
 fn each_of_two_flat_volumes_takes_its_own_place() {
-    let none = helio_pass_water_sim::MAX_SIM_VOLUMES;
     let rows = [
         // a pool without caustics, and a lake higher up beside it
         row([-10.0, -5.0, -10.0], [10.0, 5.0, 10.0], 0.0, true, None),

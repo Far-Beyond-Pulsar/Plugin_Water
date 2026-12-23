@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_place
 //!use water_shore_surface
 //!use frame_sky
 //!use water_sky
@@ -37,8 +38,7 @@
 @group(0) @binding(6) var water_interaction: texture_2d_array<f32>;
 @group(0) @binding(7) var water_samp:    sampler;
 @group(0) @binding(9) var ocean_displacement: texture_2d_array<f32>;
-struct OceanPhase { patches: array<vec4f, 4> }
-@group(0) @binding(10) var<uniform> ocean_phase: OceanPhase;
+@group(0) @binding(10) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(11) var shafts_tex: texture_2d<f32>;
 const UNDER_SCATTERING: f32 = 0.03;  // UnderwaterPass params.scattering (1/m)
 @group(0) @binding(20) var<uniform> sky_frame: SkyFrame;
@@ -85,17 +85,18 @@ fn global_surface_height(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> f32
     return water_surface_at(world_xz, vol, vol_idx);
 }
 
+/// The interface's normal in the world at a place of its map.
 fn global_surface_normal(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> vec3f {
     let e = 0.12;
     let dx = global_surface_height(world_xz + vec2f(e, 0.0), vol, vol_idx)
            - global_surface_height(world_xz - vec2f(e, 0.0), vol, vol_idx);
     let dz = global_surface_height(world_xz + vec2f(0.0, e), vol, vol_idx)
            - global_surface_height(world_xz - vec2f(0.0, e), vol, vol_idx);
-    return normalize(vec3f(-dx / (2.0 * e), 1.0, -dz / (2.0 * e)));
+    return water_turn(world_xz) * normalize(vec3f(-dx / (2.0 * e), 1.0, -dz / (2.0 * e)));
 }
 
 fn underwater_sky(ray: vec3f, light_dir: vec3f) -> vec3f {
-    let up = clamp(ray.y, 0.0, 1.0);
+    let up = clamp(dot(ray, water_up_here), 0.0, 1.0);
     let sky = mix(vec3f(0.80, 0.90, 1.0), vec3f(0.10, 0.30, 0.80), up * up);
     let sun = pow(max(dot(normalize(light_dir), ray), 0.0), 5000.0);
     return sky + vec3f(sun) * vec3f(10.0, 8.0, 6.0);
@@ -162,14 +163,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var submersion = 0.0;
     for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
         let v = volumes[i];
+        if !water_volume_live(v) || water_volume_is_mesh(v) { continue; }
+        water_take(v);
+        let eye = water_at(cam_pos);
         // A lake or pool submerges only a camera inside its box.
-        if !water_volume_contains(v, cam_pos) { continue; }
+        if !water_contains(eye) { continue; }
         // Against the DISPLACED surface, not the flat plane — otherwise the
         // test is wrong precisely when the camera is at the waterline. The
         // old volume floor is not a boundary for the continuous global ocean.
-        water_take_waves(v);
-        let surf = water_surface_at(cam_pos.xz, v, i);
-        let depth_under = surf - cam_pos.y;
+        let depth_under = water_surface_at(eye.xz, v, i) - eye.y;
         if depth_under <= -SUBMERGE_BLEND { continue; }
 
         submersion = smoothstep(-SUBMERGE_BLEND, SUBMERGE_BLEND, depth_under);
@@ -183,9 +185,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     let vol       = volumes[u32(vol_idx)];
-    water_take_waves(vol);
-    let surface_h = water_surface_at(cam_pos.xz, vol, u32(vol_idx));
-    let cam_depth = max(surface_h - cam_pos.y, 0.0);
+    water_take(vol);
+    water_up_here = water_up(cam_pos);
+    let eye = water_at(cam_pos);
+    let surface_h = water_surface_at(eye.xz, vol, u32(vol_idx));
+    let cam_depth = max(surface_h - eye.y, 0.0);
 
     // ── Lens wobble + chromatic aberration ───────────────────────────────────
     // Kept, but well below the previous magnitudes: the depth-based extinction
@@ -237,15 +241,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     // A ray heading upward leaves the water at the surface; it should only
     // accumulate medium up to that crossing.
-    if ray_dir.y > 1e-4 {
-        var t_surface = (surface_h - cam_pos.y) / ray_dir.y;
+    let climb = dot(ray_dir, water_up_here);
+    if climb > 1e-4 || water_is_round() {
+        var t_surface = water_exit(eye, ray_dir, surface_h);
         // Resolve the ray/interface intersection against the displaced FFT
         // field. Two fixed-point steps are stable for the bounded wave slope
         // and avoid the visible flat-waterline cut at grazing angles.
         for (var step = 0u; step < 2u; step++) {
             if t_surface > 0.0 {
-                let point = cam_pos + ray_dir * t_surface;
-                t_surface = (global_surface_height(point.xz, vol, u32(vol_idx)) - cam_pos.y) / ray_dir.y;
+                let point = water_at(cam_pos + ray_dir * t_surface);
+                t_surface = water_exit(eye, ray_dir, global_surface_height(point.xz, vol, u32(vol_idx)));
             }
         }
         if t_surface > 0.0 {
@@ -256,7 +261,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             // the critical cone stay in the submerged medium (TIR).
             if helio_is_sky(depth) {
                 let hit_pos = cam_pos + ray_dir * t_surface;
-            let normal_up = global_surface_normal(hit_pos.xz, vol, u32(vol_idx));
+                let normal_up = global_surface_normal(water_at(hit_pos).xz, vol, u32(vol_idx));
                 let transmitted = refract(ray_dir, -normal_up, 1.0 / max(vol.sim_params.x, 1.0));
                 if dot(transmitted, transmitted) > 0.25 {
                     let cos_theta = clamp(dot(-ray_dir, -normal_up), 0.0, 1.0);
@@ -283,9 +288,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let sun_dir  = normalize(vol.sun_direction.xyz);
     let sun_rad  = water_sun_radiance(sun_dir);
     let inscatter = vol.water_color.rgb
-        * (water_sky_ambient(sun_dir) + sun_rad * max(sun_dir.y, 0.0))
+        * (water_sky_ambient(sun_dir) + sun_rad * max(dot(sun_dir, water_up_here), 0.0))
         * exp(-extinction * cam_depth * 0.5)
-        * mix(0.55, 1.35, ray_dir.y * 0.5 + 0.5);
+        * mix(0.55, 1.35, climb * 0.5 + 0.5);
 
     var color = lit * transmit + inscatter * (1.0 - transmit);
 

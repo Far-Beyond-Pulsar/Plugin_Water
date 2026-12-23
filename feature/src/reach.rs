@@ -20,6 +20,9 @@
 //!   displaced. A row that published none (a host that writes rows itself)
 //!   reaches everywhere.
 //!
+//! Round water ([`crate::places`]) is judged by what its host says of it, not
+//! by its row.
+//!
 //! The rows come back to the CPU by the non-blocking readback of
 //! [`crate::capture_schedule::WaterInView`], so they are two frames old: the
 //! gate only closes once two consecutive readbacks agree, and a volume that
@@ -37,7 +40,7 @@ pub const MESH_REACH_WORD: usize = 2;
 
 /// Metres added to every box and sphere: the frustum planes are in `f32`
 /// and the camera jitters by a fraction of a pixel.
-const SLACK: f64 = 1.0;
+pub(crate) const SLACK: f64 = 1.0;
 
 /// Pierson-Moskowitz significant wave height per square metre-per-second of
 /// wind, for a fully developed sea (`Hs = 0.0246 U^2`).
@@ -70,6 +73,8 @@ pub fn displacement_reach(spectrum: &OceanSpectrum, wave_amplitude: f32) -> f64 
 /// What of a placed volume's row decides where it can show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReachRow {
+    /// The source row it was placed from.
+    pub source: u32,
     min: [f32; 3],
     max: [f32; 3],
     /// The surface's height, frame-relative.
@@ -86,6 +91,7 @@ impl ReachRow {
     pub fn of(row: &GpuWaterVolume) -> Option<Self> {
         let live = (0..3).any(|i| row.bounds_max[i] - row.bounds_min[i] > 1e-4);
         live.then(|| Self {
+            source: row.source_row(),
             min: [row.bounds_min[0], row.bounds_min[1], row.bounds_min[2]],
             max: [row.bounds_max[0], row.bounds_max[1], row.bounds_max[2]],
             surface: row.bounds_max[3],
@@ -126,6 +132,20 @@ impl Reach {
         caustics: true,
         underwater: true,
     };
+    /// No water, or none that shows.
+    pub const NONE: Self = Self {
+        surface: false,
+        caustics: false,
+        underwater: false,
+    };
+
+    pub fn or(self, other: Self) -> Self {
+        Self {
+            surface: self.surface || other.surface,
+            caustics: self.caustics || other.caustics,
+            underwater: self.underwater || other.underwater,
+        }
+    }
 }
 
 /// Whether a box (frame space) may show inside `planes`.
@@ -137,7 +157,7 @@ pub fn box_in_frustum(planes: &[[f32; 4]; 6], min: Vec3, max: Vec3) -> bool {
     })
 }
 
-fn sphere_in_frustum(planes: &[[f32; 4]; 6], center: Vec3, radius: f32) -> bool {
+pub(crate) fn sphere_in_frustum(planes: &[[f32; 4]; 6], center: Vec3, radius: f32) -> bool {
     planes
         .iter()
         .all(|plane| Vec3::new(plane[0], plane[1], plane[2]).dot(center) + plane[3] >= -radius)
@@ -159,11 +179,7 @@ pub fn judge(
     // Rows are frame-relative to `row_origin`; the view is to `origin`.
     let shift = (row_origin - origin).as_vec3();
     let slack = SLACK as f32;
-    let mut reach = Reach {
-        surface: false,
-        caustics: false,
-        underwater: false,
-    };
+    let mut reach = Reach::NONE;
     for row in rows {
         let min = Vec3::from(row.min) + shift;
         let max = Vec3::from(row.max) + shift;
@@ -248,7 +264,14 @@ mod tests {
 
     fn judged(rows: &[GpuWaterVolume], margin: f64) -> Reach {
         let rows: Vec<ReachRow> = rows.iter().filter_map(ReachRow::of).collect();
-        judge(&rows, DVec3::ZERO, &planes(), DVec3::ZERO, Vec3::ZERO, |_| margin)
+        judge(
+            &rows,
+            DVec3::ZERO,
+            &planes(),
+            DVec3::ZERO,
+            Vec3::ZERO,
+            |_| margin,
+        )
     }
 
     #[test]
@@ -270,11 +293,7 @@ mod tests {
         assert!(!still(&mesh));
     }
 
-    const NONE: Reach = Reach {
-        surface: false,
-        caustics: false,
-        underwater: false,
-    };
+    const NONE: Reach = Reach::NONE;
 
     /// Seen from outside: surface and caustics, no medium around the eye.
     const SEEN: Reach = Reach {

@@ -1,30 +1,38 @@
 //! Where a volume's water is, for whatever floats or swims in it
-//! ([`pulsar_waters`]).
+//! ([`pulsar_liquids`]) and for what draws it ([`publish_rounds`]).
 //!
 //! On a planet a volume lies as the ground there does: its surface is round
 //! the planet's centre. An ocean goes all the way round it, at the height its
 //! object is, or at the planet's ground where that is the planet itself. A lake
 //! is as high as its object, and its box stands on the ground.
 
-use glam::{DQuat, DVec3};
+use glam::{DMat4, DQuat, DVec3};
 use pulsar_gravity::{Gravity, Well};
+use pulsar_liquids::{Basin, Liquid, Liquids, Pool, Surface};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
-use pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_scenedb::World;
-use pulsar_waters::{Basin, FRESH, Liquid, Surface, Water, Waters};
+use pulsar_scene_model::hierarchy_transform::world_matrix_of;
+use pulsar_scenedb::{Entity, World};
 
 use crate::WaterVolumeComponent;
+
+/// Which liquid it is.
+pub const WATER: Liquid = Liquid::named("water");
+/// What a cubic metre of fresh water weighs, kg.
+const FRESH: f64 = 1000.0;
 
 /// An object closer to a planet's centre than this share of its radius is the
 /// planet, not something on it.
 const INSIDE: f64 = 0.5;
 
-/// Where a volume is that an object at `position` with `scale` has.
+/// Where the water of a volume is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub surface: Surface,
     /// None for an ocean.
     pub basin: Option<Basin>,
+    /// How far below and above the water at rest the volume goes.
+    pub below: f64,
+    pub above: f64,
 }
 
 /// The planet that pulls at `position`.
@@ -34,77 +42,139 @@ fn planet(gravity: &Gravity, position: DVec3) -> Option<Well> {
     around.or_else(|| gravity.puller(position)).copied()
 }
 
-/// Where the water of `volume` is.
-pub fn place(
-    volume: &WaterVolumeComponent,
-    position: DVec3,
-    scale: DVec3,
-    gravity: &Gravity,
-) -> Place {
-    let rise = f64::from(volume.surface_height_offset) * scale.y;
-    let half = glam::Vec3::from(volume.size).as_dvec3() * scale.abs() * 0.5;
+/// Where the water of `volume` is, whose object `at` takes to the world.
+pub fn place(volume: &WaterVolumeComponent, at: DMat4, gravity: &Gravity) -> Place {
+    let (scale, turn, position) = at.to_scale_rotation_translation();
+    let rise = f64::from(volume.surface_height_offset) * scale.y.abs();
+    let size = glam::Vec3::from(volume.size).as_dvec3() * 0.5;
     let planet = planet(gravity, position);
-    let surface = match planet {
-        None => Surface::Flat(position.y + rise),
+    let (surface, rotation, half) = match planet {
+        // Flat water is drawn in the box along the world's axes that its own
+        // turned one fits in.
+        None => {
+            let axes = [at.x_axis, at.y_axis, at.z_axis].map(|axis| axis.truncate().abs());
+            let half = axes[0] * size.x + axes[1] * size.y + axes[2] * size.z;
+            (Surface::Flat(position.y + rise), DQuat::IDENTITY, half)
+        }
         Some(well) => {
-            let out = position.distance(well.centre);
-            let height = if out < INSIDE * well.radius {
+            let out = position - well.centre;
+            let height = if out.length() < INSIDE * well.radius {
                 well.radius
             } else {
-                out
+                out.length()
             };
-            Surface::Round {
+            let surface = Surface::Round {
                 centre: well.centre,
                 radius: height + rise,
-            }
+            };
+            // On the ground there, headed as its object is.
+            let up = out.try_normalize().unwrap_or(DVec3::Y);
+            let stands = DQuat::from_rotation_arc((turn * DVec3::Y).normalize(), up) * turn;
+            (surface, stands, size * scale.abs())
         }
     };
-    let up = planet.and_then(|well| (position - well.centre).try_normalize());
-    let basin = volume.bounded.then(|| Basin {
+    let basin = volume.bounded.then_some(Basin {
         middle: position,
-        rotation: DQuat::from_rotation_arc(DVec3::Y, up.unwrap_or(DVec3::Y)),
+        rotation,
         half,
     });
-    Place { surface, basin }
+    Place {
+        surface,
+        basin,
+        below: half.y + rise,
+        above: half.y - rise,
+    }
 }
 
-/// Every enabled volume in `world`. One whose surface is a file's has none: the
-/// file says how it looks, not what is under it.
-pub fn waters(world: &World, waters: &mut Waters) {
-    let volumes = world.query::<(&WaterVolumeComponent, &ComponentOwner)>();
+/// What a volume is, and where.
+struct Placed<'a> {
+    instance: Entity,
+    object: Entity,
+    volume: &'a WaterVolumeComponent,
+    place: Place,
+}
+
+/// Every enabled volume in `world`. One whose surface is a mesh is not here:
+/// the mesh says how it looks, not what is under it.
+fn placed(world: &World) -> impl Iterator<Item = Placed<'_>> {
     let mut gravity = None;
-    for (instance, (volume, owner)) in volumes {
-        let live = volume.enabled && volume.surface_file.trim().is_empty();
-        if !live || !attachments::is_enabled(world, instance) {
-            continue;
+    let volumes = world.query::<(&WaterVolumeComponent, &ComponentOwner)>();
+    volumes.filter_map(move |(instance, (volume, owner))| {
+        let mesh = volume.has_surface_mesh() || !volume.surface_file.trim().is_empty();
+        if !volume.enabled || mesh || !attachments::is_enabled(world, instance) {
+            return None;
         }
         let object = owner.entity();
-        let Some(at) = world_transform_of(world, object) else {
-            continue;
-        };
+        let at = world_matrix_of(world, object)?;
         // Which planets there are is all that is asked: the level's own pull
         // makes nothing round.
         let gravity = gravity.get_or_insert_with(|| Gravity {
             wells: pulsar_gravity::wells(world),
             ..Gravity::default()
         });
-        let scale = glam::Vec3::from(at.scale).as_dvec3();
-        let place = place(volume, at.position.into(), scale, gravity);
-        waters.still.push(Water {
+        Some(Placed {
+            instance,
             object,
-            liquid: Liquid::WATER,
-            surface: place.surface,
-            basin: place.basin,
-            flow: DVec3::ZERO,
-            density: FRESH,
-        });
+            volume,
+            place: place(volume, at, gravity),
+        })
+    })
+}
+
+/// The water of every volume in `world`.
+pub fn waters(world: &World, waters: &mut Liquids) {
+    waters.still.extend(placed(world).map(|placed| Pool {
+        object: placed.object,
+        liquid: WATER,
+        surface: placed.place.surface,
+        basin: placed.place.basin,
+        flow: DVec3::ZERO,
+        density: FRESH,
+    }));
+}
+
+/// The volumes whose water is round, for the pass that draws them.
+#[cfg(feature = "gpu")]
+pub fn publish_rounds(
+    world: &World,
+    _problems: &mut Vec<String>,
+) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let rounds: Vec<_> = placed(world).filter_map(|placed| round(&placed)).collect();
+    if rounds.is_empty() {
+        return None;
     }
+    Some(std::sync::Arc::new(rounds))
+}
+
+#[cfg(feature = "gpu")]
+fn round(placed: &Placed) -> Option<helio_pass_water_sim::RoundWater> {
+    let Place {
+        surface,
+        basin,
+        below,
+        above,
+    } = placed.place;
+    let Surface::Round { centre, radius } = surface else {
+        return None;
+    };
+    Some(helio_pass_water_sim::RoundWater {
+        row: placed.instance.index(),
+        centre,
+        radius,
+        below,
+        above,
+        lake: basin.map(|basin| helio_pass_water_sim::Lake {
+            rotation: basin.rotation,
+            half: glam::DVec2::new(basin.half.x, basin.half.z),
+        }),
+        waves: placed.volume.wave_amplitude,
+        caustics: placed.volume.caustics_enabled,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulsar_scenedb::Entity;
 
     const RADIUS: f64 = 6.4e6;
 
@@ -122,7 +192,7 @@ mod tests {
     }
 
     fn at(volume: &WaterVolumeComponent, position: DVec3, gravity: &Gravity) -> Place {
-        place(volume, position, DVec3::ONE, gravity)
+        place(volume, DMat4::from_translation(position), gravity)
     }
 
     #[test]
@@ -134,6 +204,19 @@ mod tests {
         let flat = at(&ocean, DVec3::new(5.0, 10.0, 0.0), &Gravity::default());
         assert_eq!(flat.surface, Surface::Flat(12.0));
         assert_eq!(flat.basin, None);
+    }
+
+    #[test]
+    fn a_turned_flat_lake_is_the_box_it_fits_in() {
+        let lake = WaterVolumeComponent {
+            bounded: true,
+            size: [20.0, 4.0, 6.0],
+            ..Default::default()
+        };
+        let turned = DMat4::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        let basin = place(&lake, turned, &Gravity::default()).basin.unwrap();
+        assert!((basin.half - DVec3::new(3.0, 2.0, 10.0)).length() < 1e-9);
+        assert_eq!(basin.rotation, DQuat::IDENTITY);
     }
 
     #[test]
@@ -171,5 +254,12 @@ mod tests {
         assert_eq!(basin.half, DVec3::new(20.0, 5.0, 10.0));
         let radius = RADIUS + 504.0;
         assert_eq!(place.surface, Surface::Round { centre, radius });
+        assert_eq!((place.below, place.above), (9.0, 1.0));
+
+        // Headed as its object, whichever way that stands.
+        let turn = DQuat::from_rotation_arc(DVec3::Y, DVec3::Z) * DQuat::from_rotation_y(1.0);
+        let at = DMat4::from_rotation_translation(turn, middle);
+        let basin = super::place(&lake, at, &planet()).basin.unwrap();
+        assert!(basin.rotation.angle_between(turn) < 1e-6);
     }
 }

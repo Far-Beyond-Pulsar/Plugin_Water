@@ -76,13 +76,15 @@ pub struct WaterVolumeComponent {
     #[property(category = "Bounds")]
     pub size: [f32; 3],
     /// Water surface height, as a Y offset from the owning object's
-    /// position (0 = surface sits exactly at the object's own Y).
+    /// position (0 = surface sits exactly at the object's own Y). An ocean on
+    /// the planet's own object: from the planet's radius.
     #[property(category = "Bounds")]
     pub surface_height_offset: f32,
     /// A lake or pool: the surface, the underwater medium and the caustics
     /// stay inside the box (`size` around the owner). Off: an ocean, whose
     /// surface reaches the horizon at the owner's height (the box only bounds
-    /// the local interaction heightfield).
+    /// the local interaction heightfield), or goes all the way round the
+    /// planet the owner is on.
     #[property(category = "Bounds")]
     pub bounded: bool,
     /// A river's or lake's surface that follows the land: a `.watersurface`

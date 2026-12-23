@@ -190,6 +190,12 @@ fn project(gpu: &Gpu, slope: f32) -> Stats {
         ]),
         usage: wgpu::BufferUsages::UNIFORM,
     });
+    let places = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Test Places"),
+        size: helio_pass_water_sim::PLACES_BYTES,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    });
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Test Caustics"),
         layout: &projection.bind_group_layout,
@@ -209,6 +215,10 @@ fn project(gpu: &Gpu, slope: f32) -> Stats {
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: slice.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: places.as_entire_binding(),
             },
         ],
     });

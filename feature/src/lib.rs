@@ -18,6 +18,7 @@ mod capture_schedule;
 pub mod components;
 pub mod gpu_types;
 pub mod ocean_fft;
+pub mod places;
 mod reach;
 pub mod reactivity;
 mod reflection_capture;
@@ -31,6 +32,7 @@ pub use components::WATER_VOLUMES;
 pub use components::{WaterHitboxRow, WaterVolumeRow};
 pub use gpu_types::*;
 pub use ocean_fft::{OceanSpectrum, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
+pub use places::{Lake, RoundWater, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET};
 pub use reactivity::WaterReactivityPass;
 pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
 pub use transmission::WaterTransmissionPass;
@@ -237,6 +239,8 @@ fn vec4_vbl() -> wgpu::VertexBufferLayout<'static> {
 pub struct WaterSimPass {
     /// Ultra-Water's four-cascade spectral ocean. Its output is published for
     /// the surface stage and remains independent of volume-local hitbox data.
+    /// Where the waters lie, for every shader that asks.
+    pub(crate) places: places::WaterPlaces,
     pub(crate) ocean_fft: ocean_fft::LazyOcean,
     /// Secondary mirrored opaque view, rendered before the surface shade and
     /// retained across frames so its HDR target and graph survive resize.
@@ -841,6 +845,7 @@ impl RenderPass for WaterSimPass {
         // consumer ordering without allocating one-mip placeholder textures.
         builder.write_buffer("water_caustics");
         builder.write_buffer("water_caustics_deep");
+        builder.write_buffer(places::PLACES);
         builder.read_optional(helio_light_api::LIGHT_ZBINS);
         builder.read_optional(helio_light_api::LIGHT_ZBIN_DATA);
         builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
@@ -874,6 +879,7 @@ impl RenderPass for WaterSimPass {
             "water_shore_params",
             "water_caustics",
             "water_caustics_deep",
+            places::PLACES,
             "water_planar_reflection",
             "water_planar_reflection_camera",
             reactivity::WATER_SURFACE_DEPTH,
@@ -956,6 +962,12 @@ impl RenderPass for WaterSimPass {
             caustics_deep,
             "WaterSim",
         );
+        let places: &'a wgpu::Buffer = unsafe { std::mem::transmute(self.places.buffer()) };
+        frame.write(
+            helio_core::ResourceKey::new(places::PLACES),
+            places,
+            "WaterSim",
+        );
         // Shared with voxel terrain's optional scene-material path: the terrain
         // evaluates the same travel-time field for beach run-up and wet sand.
         let shore_fields: &'a wgpu::TextureView = unsafe { std::mem::transmute(&self.shore_view) };
@@ -1020,12 +1032,19 @@ impl RenderPass for WaterSimPass {
         let planes = helio_core::depth::frustum_planes(ctx.camera_data.view_proj);
         let spectrum = self.ocean_fft.spectrum();
         let eye = ctx.camera_data.position_near;
-        self.reach = self.water_in_view.reach(
-            &planes,
-            ctx.world_origin,
-            glam::Vec3::new(eye[0], eye[1], eye[2]),
-            |amplitude| reach::displacement_reach(&spectrum, amplitude),
-        );
+        let near = glam::Vec3::new(eye[0], eye[1], eye[2]);
+        let from = places::From {
+            origin: ctx.world_origin,
+            eye: ctx.world_origin + near.as_dvec3(),
+        };
+        let margin_of = |amplitude| reach::displacement_reach(&spectrum, amplitude);
+        let rounds = ctx.scene_buffers.payload(&ROUND_WATERS);
+        let rounds = rounds.as_deref().map_or(&[][..], |rounds| &rounds[..]);
+        self.places.prepare(ctx.queue, rounds, from, margin_of);
+        self.reach = self
+            .water_in_view
+            .reach(rounds, &planes, ctx.world_origin, near, margin_of)
+            .or(places::reach(rounds, &planes, from, margin_of));
         ctx.write_buffer(
             self.surface_draws.view_buffer(),
             0,
@@ -1058,12 +1077,8 @@ impl RenderPass for WaterSimPass {
                 due
             }
         };
-        self.ocean_fft.prepare(
-            ctx.queue,
-            ctx.time_delta.max(0.0),
-            ctx.world_origin,
-            ocean_read && ocean_due,
-        );
+        self.ocean_fft
+            .prepare(ctx.queue, ctx.time_delta.max(0.0), ocean_read && ocean_due);
         if self.spray_emitters_dirty {
             let limits = ctx.device.limits();
             let binding_limit =
@@ -1311,6 +1326,10 @@ impl RenderPass for WaterSimPass {
                                         binding: 3,
                                         resource:
                                             self.caustics_slice_params[slice].as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 4,
+                                        resource: self.places.buffer().as_entire_binding(),
                                     },
                                 ],
                             }));
@@ -1816,7 +1835,7 @@ impl RenderPass for WaterSimPass {
                                 },
                                 wgpu::BindGroupEntry {
                                     binding: 14,
-                                    resource: self.ocean_fft.phase_binding().as_entire_binding(),
+                                    resource: self.places.buffer().as_entire_binding(),
                                 },
                                 wgpu::BindGroupEntry {
                                     binding: 15,
@@ -1947,7 +1966,12 @@ impl RenderPass for WaterSimPass {
                     let mut cmds = ctx.graphics_cmds();
                     ctx.begin_gpu_scope(&mut cmds, "Water: surface");
                     if self.reach.surface {
-                        self.surface_draws.encode(ctx.device, &mut cmds, vols_buf);
+                        self.surface_draws.encode(
+                            ctx.device,
+                            &mut cmds,
+                            vols_buf,
+                            self.places.buffer(),
+                        );
                     }
                     let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Water Surface"),
@@ -2039,10 +2063,7 @@ impl RenderPass for WaterSimPass {
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 8,
-                                        resource: self
-                                            .ocean_fft
-                                            .phase_binding()
-                                            .as_entire_binding(),
+                                        resource: self.places.buffer().as_entire_binding(),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 9,
@@ -2146,10 +2167,7 @@ impl RenderPass for WaterSimPass {
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 8,
-                                        resource: self
-                                            .ocean_fft
-                                            .phase_binding()
-                                            .as_entire_binding(),
+                                        resource: self.places.buffer().as_entire_binding(),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 9,
@@ -2272,10 +2290,7 @@ impl RenderPass for WaterSimPass {
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 10,
-                                        resource: self
-                                            .ocean_fft
-                                            .phase_binding()
-                                            .as_entire_binding(),
+                                        resource: self.places.buffer().as_entire_binding(),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 11,

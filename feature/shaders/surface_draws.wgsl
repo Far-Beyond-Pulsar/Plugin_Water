@@ -1,4 +1,5 @@
 //!use water_volume
+//!use water_place
 
 // One indirect draw of the camera-centred surface grid per volume row
 // (`surface_draws.rs`): the instance is the row, and the indices are only the
@@ -25,6 +26,7 @@ struct DrawIndexed {
 @group(0) @binding(1) var<storage, read> radii: array<f32>;
 @group(0) @binding(2) var<uniform> view: SurfaceView;
 @group(0) @binding(3) var<storage, read_write> draws: array<DrawIndexed>;
+@group(0) @binding(4) var<uniform> ocean_phase: WaterPlaces;
 
 // `make_top_grid`: its columns, and the radius past which a ring is the far
 // skirt that `vs_main` does not scale with the eye's height.
@@ -36,6 +38,16 @@ fn in_frustum(lo: vec3f, hi: vec3f) -> bool {
         let plane = view.planes[i];
         let farthest = select(lo, hi, plane.xyz >= vec3f(0.0));
         if dot(plane.xyz, farthest) + plane.w < 0.0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn sphere_in_frustum(middle: vec3f, radius: f32) -> bool {
+    for (var i = 0u; i < 6u; i++) {
+        let plane = view.planes[i];
+        if dot(plane.xyz, middle) + plane.w < -radius {
             return false;
         }
     }
@@ -62,24 +74,41 @@ fn surface_draw(row: u32) -> DrawIndexed {
     }
     let bands = arrayLength(&radii);
     let whole = DrawIndexed(band_start(bands), 1u, 0u, 0, row);
-    if vol.world_phase.z < 0.5 {
+    water = water_place(vol);
+    let reach = view.eye.w + 2.0 * abs(vol.wave_params.x);
+    if !water.bounded {
+        // A sea about a planet that is behind the eye is not drawn.
+        if water_is_round() {
+            let radius = 1.0 / water.curve;
+            if !sphere_in_frustum(water.start - water.axes[1] * radius, radius + reach) {
+                return nothing;
+            }
+        }
         return whole;
     }
-    let rest = vol.bounds_max.w;
-    let reach = view.eye.w + 2.0 * abs(vol.wave_params.x);
-    let lo = vec3f(vol.bounds_min.x - reach, min(vol.bounds_min.y, rest - reach), vol.bounds_min.z - reach);
-    let hi = vec3f(vol.bounds_max.x + reach, max(vol.bounds_max.y, rest + reach), vol.bounds_max.z + reach);
-    if !in_frustum(lo, hi) {
-        return nothing;
+    if water_is_round() {
+        // (Its corners lie lower than its middle, by less than its size.)
+        let far = length(vec3f(water.hi, max(water.below, water.above))) + reach;
+        if !sphere_in_frustum(water.start, far) {
+            return nothing;
+        }
+    } else {
+        let rest = vol.bounds_max.w;
+        let lo = vec3f(vol.bounds_min.x - reach, min(vol.bounds_min.y, rest - reach), vol.bounds_min.z - reach);
+        let hi = vec3f(vol.bounds_max.x + reach, max(vol.bounds_max.y, rest + reach), vol.bounds_max.z + reach);
+        if !in_frustum(lo, hi) {
+            return nothing;
+        }
     }
     // The nearest and farthest the box lies from the eye across the ground:
     // the grid's vertices sit at those distances before the waves move them,
     // and a fragment is kept by that undisplaced point.
-    let near_side = max(max(vol.bounds_min.xz - view.eye.xz, view.eye.xz - vol.bounds_max.xz), vec2f(0.0));
-    let far_side = max(abs(vol.bounds_min.xz - view.eye.xz), abs(vol.bounds_max.xz - view.eye.xz));
+    let eye = water_at(view.eye.xyz);
+    let near_side = max(max(water.lo - eye.xz, eye.xz - water.hi), vec2f(0.0));
+    let far_side = max(abs(water.lo - eye.xz), abs(water.hi - eye.xz));
     let nearest = length(near_side) * 0.999;
     let farthest = length(far_side) * 1.001;
-    let grid_scale = max(1.0, abs(view.eye.y - rest) * 0.5);
+    let grid_scale = max(1.0, abs(eye.y) * 0.5);
     var first = bands;
     var last = 0u;
     var inner = 0.0;

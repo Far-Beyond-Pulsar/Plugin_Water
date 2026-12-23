@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_place
 //!use water_pick
 // Wave-driven caustics by refracted triangle area-ratio splatting, following
 // Ultra-Water's three-depth raster pipeline. The source grid samples the 12 m
@@ -18,6 +19,7 @@ struct SliceParameters {
 @group(0) @binding(1) var ocean_slopes: texture_2d_array<f32>;
 @group(0) @binding(2) var water_samp: sampler;
 @group(0) @binding(3) var<uniform> slice: SliceParameters;
+@group(0) @binding(4) var<uniform> ocean_phase: WaterPlaces;
 
 const FFT_PATCH: f32 = 12.0;
 const MAX_AREA_RATIO: f32 = 16.0;
@@ -61,7 +63,8 @@ fn vs_main(@location(0) position: vec4f) -> VertexOutput {
     let projected = water_volume_of_caustics();
     var sun = vec3f(0.0);
     if projected < WATER_MAX_VOLUMES {
-        sun = normalize(volumes[projected].sun_direction.xyz);
+        // On the water's map, where it begins: under the eye.
+        sun = normalize(volumes[projected].sun_direction.xyz) * water.axes;
     }
     if sun.y <= 0.0 {
         // A flat unit field is the neutral direct-light multiplier at night

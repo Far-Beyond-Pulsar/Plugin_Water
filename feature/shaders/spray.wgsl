@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_place
 //!use water_pick
 
 // Camera-facing breaker spray and impact droplets. Shore emitters are a
@@ -8,7 +9,6 @@
 // CPU emitter simulation is required.
 
 struct ShoreParams { center_extent: vec4f, state: vec4f }
-struct OceanPhase { patches: array<vec4f, 4> }
 struct SprayParams { amount: f32, size: f32, max_distance: f32, emitter_count: u32 }
 struct Impact { position_age: vec4f, radius_strength: vec4f }
 struct SprayEmitter { position_seed: vec4f }
@@ -28,7 +28,7 @@ struct VertexOutput {
 @group(0) @binding(5) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(6) var ocean_displacement: texture_2d_array<f32>;
 @group(0) @binding(7) var ocean_sampler: sampler;
-@group(0) @binding(8) var<uniform> ocean_phase: OceanPhase;
+@group(0) @binding(8) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(9) var<uniform> spray_params: SprayParams;
 @group(0) @binding(10) var scene_depth: texture_depth_2d;
 @group(0) @binding(11) var water_interaction: texture_2d_array<f32>;
