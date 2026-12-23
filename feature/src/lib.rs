@@ -882,7 +882,7 @@ impl RenderPass for WaterSimPass {
             places::PLACES,
             "water_planar_reflection",
             "water_planar_reflection_camera",
-            reactivity::WATER_SURFACE_DEPTH,
+            helio_frame_api::depth::COVER_DEPTH,
             helio_frame_api::color::SCENE_COLOR,
         ]
     }
@@ -909,11 +909,12 @@ impl RenderPass for WaterSimPass {
             "WaterSim",
         );
         // The surface's own depth: where it drew this frame. TSR's reactivity
-        // pass (`WaterReactivityPass`) reads it to say where the water is.
+        // pass (`WaterReactivityPass`) reads it to say where the water is, and
+        // the fog ends there.
         let surface_depth: &'a wgpu::TextureView =
             unsafe { std::mem::transmute(&self.water_depth_view) };
         frame.write(
-            helio_core::ResourceKey::new(reactivity::WATER_SURFACE_DEPTH),
+            helio_core::ResourceKey::new(helio_frame_api::depth::COVER_DEPTH),
             surface_depth,
             "WaterSim",
         );
