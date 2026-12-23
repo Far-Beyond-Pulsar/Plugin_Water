@@ -741,6 +741,9 @@ fn water_foam_material(
 
 const SSR_MAX_DIST:    f32 = 100.0;
 const SSR_NORMAL_BIAS: f32 = 0.002;
+/// How far under a mesh surface a hit may be, in metres, and for each metre the
+/// ray went when that is more.
+const SSR_WATERLINE: f32 = 0.05;
 const SSR_START_LEVEL: i32 = 2;
 const SSR_MAX_LEVEL:   i32 = 8;
 
@@ -797,7 +800,11 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
         // absorption and make deep water look transparent. Underwater rays
         // intentionally retain submerged hits.
         let hit_world = helio_world_from_depth(cameras[0].view_proj_inv, hit_uv, hit_depth);
-        if hit_world.y < vol.bounds_max.w {
+        // A mesh surface has no rest height, and no ray goes down from it: a
+        // hit below where the ray began is a bank met at the waterline, as far
+        // off as the march is coarse.
+        let waterline = origin.y - max(SSR_WATERLINE * distance(hit_world, origin), SSR_WATERLINE);
+        if hit_world.y < select(vol.bounds_max.w, waterline, water_volume_is_mesh(vol)) {
             return result;
         }
     }
@@ -1257,9 +1264,11 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Reflection ───────────────────────────────────────────────────────────
     var reflected_ray = reflect(view_dir, normal);
-    // The sky's tables end at the horizon, and a sheet can mirror below it.
-    reflected_ray = normalize(vec3f(reflected_ray.x,
-        select(reflected_ray.y, max(reflected_ray.y, 0.02), falling > 0.0), reflected_ray.z));
+    // The sky's tables end at the horizon, and a sheet or a ripple at a slant
+    // can mirror below it.
+    if water_volume_is_mesh(vol) {
+        reflected_ray = normalize(vec3f(reflected_ray.x, max(reflected_ray.y, 0.02), reflected_ray.z));
+    }
     let reflected     = water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol);
 
     // Fade the reflection into the shoreline, otherwise the contact with
