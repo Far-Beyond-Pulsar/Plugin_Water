@@ -48,7 +48,14 @@ impl pulsar_scenedb::handle_ledger::ContentAddressed for WaterSurfaceKey {
 }
 
 /// Heightfield-simulation water volume, centered on the owning object.
-#[engine_class(category = "Rendering", clone, debug, serialize, deserialize, scene_store)]
+#[engine_class(
+    category = "Rendering",
+    clone,
+    debug,
+    serialize,
+    deserialize,
+    scene_store
+)]
 #[category("Bounds", category_color = "#3AA0FF")]
 #[category("Waves", category_color = "#3AA0FF")]
 #[category("Wind", category_color = "#3AA0FF")]
@@ -290,7 +297,6 @@ impl Default for WaterVolumeComponent {
 }
 
 impl WaterVolumeComponent {
-
     /// How far the surface mesh reaches from the owner, in metres: the
     /// farthest vertex (zero without a mesh). The renderer reads it from the
     /// row (`fog_params.z`) to tell where the surface can show.
@@ -340,7 +346,11 @@ fn clear_surface(component: &mut WaterVolumeComponent) {
 /// The absolute path of a project-relative file (an absolute one stays).
 fn source_path(project_root: &str, file: &str) -> String {
     let path = std::path::Path::new(file);
-    let abs = if path.is_absolute() { path.to_path_buf() } else { std::path::Path::new(project_root).join(path) };
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new(project_root).join(path)
+    };
     abs.to_string_lossy().into_owned()
 }
 
@@ -361,7 +371,8 @@ fn property_written(component: &mut WaterVolumeComponent, property: Option<&str>
 pub fn load_surface(source: &str) -> Result<AssetPayload, String> {
     let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source))
         .map_err(|e| format!("reading '{source}': {e}"))?;
-    let mesh = helio_water_api::WaterSurfaceMesh::decode(&bytes).map_err(|e| format!("'{source}': {e}"))?;
+    let mesh = helio_water_api::WaterSurfaceMesh::decode(&bytes)
+        .map_err(|e| format!("'{source}': {e}"))?;
     Ok(Arc::new(mesh))
 }
 
@@ -378,7 +389,11 @@ pub fn bind_surface(component: &mut WaterVolumeComponent, view: &AssetView) {
         return;
     }
     let Some(mesh) = view.payload::<helio_water_api::WaterSurfaceMesh>() else {
-        tracing::warn!("WaterVolumeComponent: '{}' is unavailable ({:?})", component.surface_file, view.state);
+        tracing::warn!(
+            "WaterVolumeComponent: '{}' is unavailable ({:?})",
+            component.surface_file,
+            view.state
+        );
         clear_surface(component);
         return;
     };
@@ -396,11 +411,13 @@ pub fn bind_surface(component: &mut WaterVolumeComponent, view: &AssetView) {
 /// Registers the surface asset kind's binding with SceneDB. The loader is the
 /// plugin root's `AssetLoaderRegistration`.
 pub fn register_surface_binding() {
-    pulsar_scenedb::register_binding::<WaterVolumeComponent>(WATER_SURFACE_ASSET_KIND, bind_surface);
+    pulsar_scenedb::register_binding::<WaterVolumeComponent>(
+        WATER_SURFACE_ASSET_KIND,
+        bind_surface,
+    );
 }
 
 /// The asset a volume's surface file names, declared so the world loads it.
 pub fn surface_asset_of(file: &str) -> AssetId {
     helio_component::asset_component::declared_asset_id(WATER_SURFACE_ASSET_KIND, file)
 }
-

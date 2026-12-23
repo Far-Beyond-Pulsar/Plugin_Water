@@ -2,8 +2,8 @@
 //! dedicated server is built without it.
 
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
-use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use engine_backend::subsystems::render::helio_renderer::project_settings;
+use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 
