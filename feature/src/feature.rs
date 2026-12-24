@@ -4,11 +4,14 @@
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::lighting::{inputs_order, InputsOrder};
-use helio_frame_api::{FrameNode, Phase, Slot};
+use helio_frame_api::{media, FrameNode, Phase, Slot};
 
-use crate::reactivity::WaterReactivityPass;
+use crate::reactivity::{WaterReactivityPass, WATER_SURFACE_DEPTH};
 use crate::transmission::WaterTransmissionPass;
 use crate::WaterSimPass;
+
+/// The scene buffers its surface comes from.
+const ROWS: &[&str] = &[crate::WATER_VOLUMES.name()];
 
 /// Water ([`crate`]).
 pub struct WaterFeature;
@@ -59,7 +62,15 @@ impl Feature for WaterFeature {
                         &crate::water_settings(build.env),
                     );
                     build.graph.add_pass(Box::new(pass));
-                    Ok(())
+                    // Drawn over the lit scene and not in its depth: fog ends at it,
+                    // and the clouds in front of it go back over it.
+                    media::publish_surface(
+                        build.env,
+                        media::MediaSurface {
+                            depth: WATER_SURFACE_DEPTH,
+                            rows: ROWS,
+                        },
+                    )
                 },
             )
             .with_marker_after()
