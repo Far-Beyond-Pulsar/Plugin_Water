@@ -15,8 +15,8 @@ use helio_scene_join::{placement::*, BufferKey, Placement, RowJoin, RowJoinKeys,
 use helio_foliage_api::{GLOBAL_WIND_MARK_WORD, WIND_SOURCE_ROW_BYTES};
 
 /// `WaterVolumeSourceRow`: local size (`w`: surface height above the
-/// owner), then the water volume row after its bounds (56 words).
-pub const WATER_VOLUME_SOURCE_ROW_BYTES: u64 = 60 * 4;
+/// owner), then the water volume row after its two bound vec4s.
+pub const WATER_VOLUME_SOURCE_ROW_BYTES: u64 = size_of::<crate::WaterVolumeRow>() as u64 - 32 + 16;
 /// Rows the water passes read: placed water volumes beyond these are not
 /// drawn.
 pub const MAX_WATER_VOLUMES: u32 = crate::MAX_SIM_VOLUMES;
@@ -74,7 +74,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: WaterRowSou
                 WATER_VOLUMES_KEY,
                 sources.water_volumes,
                 WATER_VOLUME_SOURCE_ROW_BYTES,
-                64,
+                (size_of::<crate::WaterVolumeRow>() / 4) as u32,
                 OWNER_AABB | GATE_HIDDEN,
             )
             .placed_by(VOLUMES_PLACEMENT)
@@ -86,7 +86,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: WaterRowSou
                     WATER_VOLUMES_KEY,
                     sources.wind,
                     WIND_SOURCE_ROW_BYTES,
-                    64,
+                    (size_of::<crate::WaterVolumeRow>() / 4) as u32,
                     0,
                 )
                 .placed_by(WIND_PLACEMENT)
@@ -97,7 +97,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: WaterRowSou
                 WATER_HITBOXES_KEY,
                 sources.water_hitboxes,
                 WATER_HITBOX_SOURCE_ROW_BYTES,
-                20,
+                (size_of::<crate::WaterHitboxRow>() / 4) as u32,
                 0,
             )
             .placed_by(HITBOXES_PLACEMENT)
