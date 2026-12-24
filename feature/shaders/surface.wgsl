@@ -337,6 +337,24 @@ fn water_fresnel(normal: vec3f, view_dir: vec3f, alpha: f32) -> f32 {
     return f0 + (f90 - f0) * pow(1.0 - no_v, 5.0);
 }
 
+/// The surface from below: the way a ray along `view_dir` goes on in the air
+/// (xyz), and the share of light that leaves with it (w). Schlick's form takes
+/// the angle in the air, the thinner medium, so the share falls to nothing at
+/// the critical angle and is nothing past it (total internal reflection). A
+/// surface as rough as `alpha` has facets on both sides of that angle: the
+/// edge of Snell's window is as wide as they are spread. `normal` faces the
+/// water, `eta` is water's index over the air's.
+fn water_escape(normal: vec3f, view_dir: vec3f, alpha: f32, eta: f32) -> vec4f {
+    let cos_in = clamp(dot(normal, -view_dir), 0.0, 1.0);
+    // The squared cosine in the air; negative past the critical angle.
+    let out2 = 1.0 - eta * eta * (1.0 - cos_in * cos_in);
+    let spread = 2.0 * eta * eta * max(cos_in, 0.05) * alpha;
+    let cos_out = sqrt(clamp(0.5 * (out2 + sqrt(out2 * out2 + spread * spread)), 0.0, 1.0));
+    let ray = eta * view_dir + (eta * cos_in - sqrt(max(out2, 0.0))) * normal;
+    let share = 0.98 * (1.0 - pow(1.0 - cos_out, 5.0)) * smoothstep(-spread, spread, out2);
+    return vec4f(normalize(ray), share);
+}
+
 /// Beckmann-style slope variance encoded alongside the FFT slopes. The
 /// cascade mips already filter unresolved waves; subtracting the local mean
 /// slope leaves variance suitable for specular anti-aliasing.
@@ -1446,14 +1464,11 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let geometric_variance = min(0.25 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18);
     let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y
         + in.unresolved_variance * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
-    let fresnel = water_fresnel(normal, view_dir, alpha);
 
-    // Water → air. A zero-length result is total internal reflection.
-    let refracted_ray = refract(view_dir, normal, ior_water / IOR_AIR);
-    var above_color   = vec3f(0.0);
-    let escapes       = length(refracted_ray) > 0.5;
-    if escapes {
-        above_color = sky_color(refracted_ray, light_dir);
+    let escape = water_escape(normal, view_dir, alpha, ior_water / IOR_AIR);
+    var above_color = vec3f(0.0);
+    if escape.w > 0.0 {
+        above_color = sky_color(escape.xyz, light_dir);
     }
 
     // Reflected back down onto the submerged scene.
@@ -1483,11 +1498,10 @@ fn fs_under(in: VertexOutput) -> vec4f {
     // Full depth-based underwater extinction is #145.
     below_color *= max(vol.water_color.rgb, vec3f(0.02));
 
-    let escape_factor = select(0.0, 1.0, escapes);
     let under_view_z = max(-(cameras[0].view * vec4f(in.world_pos, 1.0)).z, cameras[0].position_near.w);
     let local_lighting = water_local_lighting(
         in.position.xy, under_view_z, in.world_pos, normal, normal, view_dir, alpha, light_dir);
-    return vec4f(mix(below_color, above_color, (1.0 - fresnel) * escape_factor)
+    return vec4f(mix(below_color, above_color, escape.w)
         + local_lighting.specular, 1.0);
 }
 

@@ -78,28 +78,9 @@ fn water_surface_at(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> f32 {
     return water_surface_height_at(world_xz, vol, vol_idx, 0.0, true, 4u);
 }
 
-/// Reconstruct the global FFT interface for underwater sky rays. Central
-/// differences use a footprint close to the finest authored band, so the
-/// Snell window follows the actual displaced surface instead of a flat plane.
+/// The displaced interface's height, where a ray leaves the water.
 fn global_surface_height(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> f32 {
     return water_surface_at(world_xz, vol, vol_idx);
-}
-
-/// The interface's normal in the world at a place of its map.
-fn global_surface_normal(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> vec3f {
-    let e = 0.12;
-    let dx = global_surface_height(world_xz + vec2f(e, 0.0), vol, vol_idx)
-           - global_surface_height(world_xz - vec2f(e, 0.0), vol, vol_idx);
-    let dz = global_surface_height(world_xz + vec2f(0.0, e), vol, vol_idx)
-           - global_surface_height(world_xz - vec2f(0.0, e), vol, vol_idx);
-    return water_turn(world_xz) * normalize(vec3f(-dx / (2.0 * e), 1.0, -dz / (2.0 * e)));
-}
-
-fn underwater_sky(ray: vec3f, light_dir: vec3f) -> vec3f {
-    let up = clamp(dot(ray, water_up_here), 0.0, 1.0);
-    let sky = mix(vec3f(0.80, 0.90, 1.0), vec3f(0.10, 0.30, 0.80), up * up);
-    let sun = pow(max(dot(normalize(light_dir), ray), 0.0), 5000.0);
-    return sky + vec3f(sun) * vec3f(10.0, 8.0, 6.0);
 }
 
 // ── Noise (lens wobble) ──────────────────────────────────────────────────────
@@ -219,7 +200,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     var dist: f32;
     var ray_dir: vec3f;
-    var lit = scene;
     // The distance the shafts pass stored for this pixel (before `dist` is
     // clipped at the surface below); sky pixels store its far clamp.
     var shaft_dist = 1000.0;
@@ -240,7 +220,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     // A ray heading upward leaves the water at the surface; it should only
-    // accumulate medium up to that crossing.
+    // accumulate medium up to that crossing. What it meets there (the sky
+    // through Snell's window, the seabed mirrored outside it) is in the scene:
+    // the surface pass drew its underside (`surface.wgsl` `fs_under`).
     let climb = dot(ray_dir, water_up_here);
     if climb > 1e-4 || water_is_round() {
         var t_surface = water_exit(eye, ray_dir, surface_h);
@@ -255,24 +237,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         }
         if t_surface > 0.0 {
             dist = min(dist, t_surface);
-            // The opaque scene's sky ray is the only environment available to
-            // this pass. Refract it through the local water interface, then
-            // apply Schlick transmission inside Snell's window. Rays outside
-            // the critical cone stay in the submerged medium (TIR).
-            if helio_is_sky(depth) {
-                let hit_pos = cam_pos + ray_dir * t_surface;
-                let normal_up = global_surface_normal(water_at(hit_pos).xz, vol, u32(vol_idx));
-                let transmitted = refract(ray_dir, -normal_up, 1.0 / max(vol.sim_params.x, 1.0));
-                if dot(transmitted, transmitted) > 0.25 {
-                    let cos_theta = clamp(dot(-ray_dir, -normal_up), 0.0, 1.0);
-                    let f0_base = (max(vol.sim_params.x, 1.0) - 1.0)
-                                / (max(vol.sim_params.x, 1.0) + 1.0);
-                    let f0 = f0_base * f0_base;
-                    let fresnel = f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
-                    let window = underwater_sky(normalize(transmitted), normalize(vol.sun_direction.xyz));
-                    lit = mix(lit, window, 1.0 - fresnel);
-                }
-            }
         }
     }
 
@@ -292,7 +256,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         * exp(-extinction * cam_depth * 0.5)
         * mix(0.55, 1.35, climb * 0.5 + 0.5);
 
-    var color = lit * transmit + inscatter * (1.0 - transmit);
+    var color = scene * transmit + inscatter * (1.0 - transmit);
 
     // ── God rays ─────────────────────────────────────────────────────────────
     // col += sunColor * shafts * (scattering * shaftStrength): the JS default
