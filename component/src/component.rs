@@ -122,9 +122,10 @@ pub struct WaterVolumeComponent {
     pub surface_behind: f32,
 
     // ── Waves ───────────────────────────────────────────────────────────
-    /// Peak wave displacement in metres, above and below the rest height.
-    /// Clamped by the shader to the headroom within `size`, so waves can
-    /// never leave the volume.
+    /// How high the waves stand. A bounded volume's rise and fall this many
+    /// metres, held to the headroom within `size` so that they never leave
+    /// it. An unbounded one is a share of the open sea's spectrum: 0.5 is that
+    /// sea whole, its largest waves several metres high, and 0.05 a calm one.
     #[property(min = 0.0, max = 20.0, step = 0.05, category = "Waves")]
     pub wave_amplitude: f32,
     #[property(min = 0.0, max = 10.0, step = 0.01, category = "Waves")]
