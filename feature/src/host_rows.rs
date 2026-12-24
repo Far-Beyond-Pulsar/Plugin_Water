@@ -42,10 +42,10 @@ pub struct WaterVolumeComponent {
     #[gpu]
     pub wind_params: [f32; 4],
     #[gpu]
-    pub _pad6: [f32; 4],
+    pub world_phase: [f32; 4],
 }
 
-same_layout!(WaterVolumeComponent, crate::WaterVolumeRow, crate::WATER_VOLUMES, "water_volumes"; bounds_min, bounds_max, wave_params, wave_direction, water_color, extinction, reflection_refraction, caustics_params, fog_params, sim_params, shadow_params, sun_direction, ssr_params, sim_dynamics, wind_params, _pad6);
+same_layout!(WaterVolumeComponent, crate::WaterVolumeRow, crate::WATER_VOLUMES, "water_volumes"; bounds_min, bounds_max, wave_params, wave_direction, water_color, extinction, reflection_refraction, caustics_params, fog_params, sim_params, shadow_params, sun_direction, ssr_params, sim_dynamics, wind_params, world_phase);
 
 #[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]

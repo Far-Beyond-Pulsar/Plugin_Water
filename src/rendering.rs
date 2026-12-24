@@ -6,6 +6,8 @@ use engine_backend::subsystems::render::helio_renderer::project_settings;
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
+use pulsar_world_registry::SceneSubsystemRegistration;
+use water_component::live::LiveSurfaces;
 
 /// The project's water settings, handed to the water feature.
 fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
@@ -47,6 +49,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "water.volumes",
         register_columns: water_component::register_columns,
         derivation: Some(water_component::derivation),
+    });
+
+    // Draws the surfaces that other plugins simulate.
+    p.add(SceneSubsystemRegistration {
+        origin: p.origin(),
+        name: LiveSurfaces::NAME,
+        install: |scene| scene.register_subsystem(LiveSurfaces),
     });
 
     // Water simulates on the frame clock: any enabled volume keeps a realtime
