@@ -128,6 +128,11 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
     helio_feature_api::FeatureSet::new().with(helio_pass_water_sim::WaterFeature)
 }
 
+// The join reads rows of these sizes.
+const _: () = assert!(
+    size_of::<WaterVolumeSourceRow>() as u64 == helio_pass_water_sim::scene_rows::WATER_VOLUME_SOURCE_ROW_BYTES
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
