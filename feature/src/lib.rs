@@ -22,6 +22,7 @@ mod reach;
 pub mod reactivity;
 mod reflection_capture;
 pub mod settings;
+mod sun_reach;
 mod surface_draws;
 pub use settings::{water_settings, WaterSettings};
 pub mod shoreline;
@@ -350,6 +351,8 @@ pub struct WaterSimPass {
     /// pulls every volume's triangles from the surface pools in one draw,
     /// shaded by the same `fs_main`.
     pub(crate) surface_mesh_pipeline: helio_core::shader::DeferredRender,
+    /// What cuts the sun on the surface.
+    pub(crate) sun: sun_reach::SunReach,
 
     pub(crate) _pre_aa_fallback_tex: wgpu::Texture,
     pub(crate) pre_aa_fallback_view: wgpu::TextureView,
@@ -797,7 +800,11 @@ impl RenderPass for WaterSimPass {
             helio_water_api::SURFACE_VERTICES_HANDLES,
             helio_water_api::SURFACE_INDICES_HANDLES,
         ];
-        LIST
+        if !self.sun.traces() {
+            return LIST;
+        }
+        let meshes = helio_mesh_api::RayOccluders::SCENE_BUFFERS;
+        helio_frame_api::static_names(&[LIST, &meshes].concat())
     }
 
     fn name(&self) -> &'static str {
@@ -846,6 +853,7 @@ impl RenderPass for WaterSimPass {
         builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
         builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
         builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
+        self.sun.declare(builder);
     }
 
     fn reads(&self) -> &'static [&'static str] {
@@ -985,6 +993,9 @@ impl RenderPass for WaterSimPass {
     ) {
         if ctx.scene_buffers.get(WATER_VOLUMES.key()).is_some() {
             demands.demand(helio_frame_api::depth::HIZ_NEAREST);
+            if !self.sun.traces() {
+                demands.demand(helio_light_api::SUN_SHADOW_MAPS);
+            }
         }
     }
 
@@ -1739,6 +1750,7 @@ impl RenderPass for WaterSimPass {
                     _ => 0,
                 };
 
+                let sun_bg = self.sun.bind_group(ctx);
                 // Rebuilt whenever anything it binds changes.
                 let render_bg = self
                     .render_bg
@@ -1972,6 +1984,7 @@ impl RenderPass for WaterSimPass {
                     if self.reach.surface {
                         pass.set_pipeline(&self.surface_pipeline);
                         pass.set_bind_group(0, &render_bg, &[]);
+                        pass.set_bind_group(sun_reach::GROUP, &sun_bg, &[]);
                         pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
                         pass.set_index_buffer(self.top_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         self.surface_draws.draw(&mut pass);

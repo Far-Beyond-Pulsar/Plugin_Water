@@ -148,24 +148,9 @@ fn render(
     whole_grid: bool,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
-    let source = format!("{}\n{PROBE}", include_str!("../shaders/surface.wgsl"));
-    let shader = helio_core::shader::module_with(
-        device,
-        "Water surface probe",
-        &source,
-        &[
-            helio_frame_api::gbuffer::SURFACE_SNIPPET,
-            helio_frame_api::gbuffer::BSDF_SNIPPET,
-            crate::WATER_VOLUME_SNIPPET,
-            helio_pass_hiz::HIZ_SNIPPET,
-            crate::pipeline::WATER_SHORE_SNIPPET,
-            helio_frame_api::lighting::sky::SKY_SNIPPET,
-            crate::pipeline::WATER_SKY_SNIPPET,
-            helio_light_api::LIGHT_LIST_SNIPPET,
-            helio_light_api::LIGHT_ZBINS_SNIPPET,
-            helio_light_api::SUN_OCCLUSION_SNIPPET,
-        ],
-    );
+    let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
+    let source = format!("{surface}\n{PROBE}");
+    let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: None,
