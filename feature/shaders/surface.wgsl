@@ -251,25 +251,17 @@ fn water_path_length(
     return clamp(t_scene, 0.0, max_path);
 }
 
-/// The surface pass is composited without a hardware depth attachment, so it
-/// must preserve opaque terrain/object visibility explicitly. The depth copy
-/// contains only the opaque scene; if its linear view depth is in front of the
-/// displaced water point, that water fragment is occluded.
-fn water_surface_occluded(screen_uv: vec2f, surface_pos: vec3f) -> bool {
-    let pixel = clamp(
-        vec2i(screen_uv * viewport.xy),
-        vec2i(0),
-        vec2i(viewport.xy) - vec2i(1),
-    );
+/// Whether the opaque scene hides the water at a pixel. The scene's depth is
+/// not this pass's attachment (the surface's own is, `water_surface_depth`),
+/// so the pass compares with a copy of it, in the depths both store.
+fn water_surface_occluded(position: vec4f) -> bool {
+    let pixel = clamp(vec2i(position.xy), vec2i(0), vec2i(viewport.xy) - vec2i(1));
     let scene_depth = textureLoad(depth_texture, pixel, 0);
     if helio_is_sky(scene_depth) {
         return false;
     }
-    let surface_view = (cameras[0].view * vec4f(surface_pos, 1.0)).xyz;
-    let surface_view_depth = max(-surface_view.z, cameras[0].position_near.w);
-    let opaque_view_depth = helio_view_depth(cameras[0].proj, scene_depth);
-    // (Beyond a kilometre a 32-bit depth tells less than these 2 cm.)
-    return opaque_view_depth + max(0.02, 2e-5 * surface_view_depth) < surface_view_depth;
+    return water_behind(helio_view_depth(cameras[0].proj, position.z),
+        helio_view_depth(cameras[0].proj, scene_depth));
 }
 
 /// The displaced surface's height above the water at rest, at any place of its
@@ -650,10 +642,17 @@ fn water_shore_factor(path: f32, vol: WaterVolume) -> f32 {
     return smoothstep(0.0, fade, path);
 }
 
+/// The depth (m) of water a shore's contact foam reaches, and how steeply a
+/// shore usually goes down.
+const WATER_CONTACT_FOAM: f32 = 0.35;
+const WATER_SHORE_SLOPE: f32 = 0.2;
+
 /// Foam coverage from Ultra-Water's combined damped Jacobian field plus
-/// independent shoreline contact foam.
+/// independent shoreline contact foam. `pixel` is how wide the pixel is at the
+/// water (m).
 fn water_foam(
     view_depth_difference: f32,
+    pixel: f32,
     world_xz: vec2f,
     vol: WaterVolume,
 ) -> f32 {
@@ -662,7 +661,12 @@ fn water_foam(
     // shallows so props and deep water do not acquire a white frill.
     let depth_below = max(-shore_field(world_xz, 0).x, 0.0);
     let shallow = 1.0 - smoothstep(2.0, 6.0, depth_below);
-    let contact = (1.0 - smoothstep(0.0, 0.35, view_depth_difference)) * shallow * 0.9;
+    // Far off a pixel is wider than the film. It then holds the film's share
+    // of all the depths it covers, spread over them: one pixel in several, as
+    // white as foam up close, would be a row of specks.
+    let reach = max(WATER_CONTACT_FOAM, WATER_SHORE_SLOPE * pixel);
+    let contact = (1.0 - smoothstep(0.0, reach, view_depth_difference))
+        * (WATER_CONTACT_FOAM / reach) * shallow * 0.9;
 
     var jacobian = 0.0;
     let cascade_damp = shore_ocean_damp(world_xz);
@@ -1364,7 +1368,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Foam ─────────────────────────────────────────────────────────────────
     let shore = shore_wave(in.surface_xz);
-    var foam_source = water_foam(max(refr_z - view_z, 0.0), in.surface_xz, vol);
+    var foam_source = water_foam(max(refr_z - view_z, 0.0),
+        2.0 * view_z * viewport.w / cameras[0].proj[1][1], in.surface_xz, vol);
     let shallow_depth = vol.shadow_params.w;
     // A mesh surface's depth at this pixel: straight down to the scene behind
     // it (the bed or the bank), so shallows and the edge follow the ground at
@@ -1521,7 +1526,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // A lake or pool draws inside its box only; a mesh is its own extent.
     if !mesh && !water_covers(in.surface_xz) { discard; }
     // Resolve opaque occlusion before evaluating waves, normals and optics.
-    if water_surface_occluded(in.position.xy * viewport.zw, in.world_pos) { discard; }
+    if water_surface_occluded(in.position) { discard; }
     let cam = cameras[0].position_near.xyz;
     // A mesh surface (a river falling along its course) has no one rest
     // height and no medium the camera can be in: it is seen from above.

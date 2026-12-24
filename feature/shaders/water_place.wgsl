@@ -169,3 +169,13 @@ fn water_contains(at: vec3f) -> bool {
 fn water_is_round() -> bool {
     return water.curve > 0.0;
 }
+
+// Whether ground at view depth `ground` hides water at view depth `surface`
+// (both as the frame's depths tell them). The ground wins a tie, and by a
+// little more than the two can differ in where they lie on each other: what
+// lays the clouds and the fog over the frame takes a pixel for water where the
+// surface's stored depth is the nearer one, so water let through behind the
+// ground is taken for ground, and shows through every cloud.
+fn water_behind(surface: f32, ground: f32) -> bool {
+    return ground - surface < max(0.002, 1e-6 * surface);
+}

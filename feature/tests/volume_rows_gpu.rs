@@ -410,3 +410,65 @@ fn an_eye_takes_the_water_over_it() {
     assert_eq!(picked[0][..2], [1, 1]);
     assert_eq!(picked[1][..2], [none, 1]);
 }
+
+/// Water that is let through is the nearer one by the stored depths too: what
+/// lays the clouds over the frame goes by those, and left them off the water
+/// where the two disagreed (white specks of shore foam through every cloud,
+/// seen from kilometres up).
+#[test]
+fn water_that_shows_is_nearer_by_its_stored_depth() {
+    let source = r#"//!use helio_prelude
+//!use water_volume
+//!use water_place
+@group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
+@group(0) @binding(1) var<storage, read> points: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> output: array<vec2u>;
+@group(0) @binding(3) var<uniform> ocean_phase: WaterPlaces;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    // An endless reverse-Z view whose near plane is 0.1 m off.
+    let near = 0.1;
+    let proj = mat4x4f(vec4f(1.0, 0.0, 0.0, 0.0), vec4f(0.0, 1.0, 0.0, 0.0),
+        vec4f(0.0, 0.0, 0.0, -1.0), vec4f(0.0, 0.0, near, 0.0));
+    let surface = near / points[id.x].x;
+    let ground = near / points[id.x].y;
+    let hidden = water_behind(helio_view_depth(proj, surface), helio_view_depth(proj, ground));
+    output[id.x] = vec2u(u32(hidden), u32(helio_depth_is_nearer(surface, ground)));
+    // (The layout holds every binding.)
+    if arrayLength(&volumes) == 0u { output[id.x].x = u32(ocean_phase.patches[0].x); }
+}
+"#;
+    // How far the ground lies behind the water, from 1 m in front of it.
+    let behind = [
+        -1.0f32, -0.1, -0.02, -0.001, 0.0, 0.0005, 0.001, 0.02, 0.1, 1.0,
+    ];
+    let points: Vec<[f32; 4]> = [0.5f32, 3.0, 40.0, 900.0, 5000.0, 9000.0, 300_000.0]
+        .iter()
+        .flat_map(|&at| behind.map(|by| [at, at + by, by, 0.0]))
+        .filter(|p| p[1] > 0.1)
+        .collect();
+    let snippets = [
+        helio_pass_water_sim::WATER_VOLUME_SNIPPET,
+        helio_pass_water_sim::WATER_PLACE_SNIPPET,
+    ];
+    let rows = [[0.0; ROW_FLOATS]];
+    let count = points.len();
+    let Some(words) = run(
+        source,
+        &snippets,
+        &rows,
+        Some(&points),
+        count * 2,
+        (count as u32, 1),
+    ) else {
+        return;
+    };
+    for (point, word) in points.iter().zip(words.chunks_exact(2)) {
+        let (hidden, nearer) = (word[0] != 0, word[1] != 0);
+        assert!(hidden || nearer, "water let through behind: {point:?}");
+        // And no more is lost than a film no one sees.
+        if point[2] <= 0.0 || point[2] >= 1.0 {
+            assert_eq!(hidden, point[2] <= 0.0, "{point:?}");
+        }
+    }
+}
