@@ -104,13 +104,6 @@ pub fn height(x: f32, z: f32) -> f32 {
     h
 }
 
-pub struct Lake;
-impl helio_pass_water_sim::shoreline::WaterTerrainProvider for Lake {
-    fn elevation_y(&self, x: f64, z: f64) -> Option<f64> {
-        Some(f64::from(height(x as f32, z as f32)))
-    }
-}
-
 fn normal_at(x: f32, z: f32) -> Vec3 {
     let e = 0.6;
     let dx = (height(x + e, z) - height(x - e, z)) / (2.0 * e);

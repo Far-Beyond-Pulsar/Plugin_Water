@@ -35,7 +35,7 @@ draw phases and api crates.
 - **Requires**: nothing. A project enables or disables the plugin in its
   `Pulsar.toml` (`[plugins]`); disabled, the kind is absent and the frame
   draws without it.
-- **Reads other kinds through**: `helio-foliage-api` (foliage); `helio-light-api` (lights); the frame's sky contracts (`helio_frame_api::lighting::sky`: sky frame, sky view, aerial perspective). Its planar reflection is a mirrored capture view of the frame (`helio_core::view`): every feature the frame places at the capture's slots and phases draws in it, and water names none of them.
+- **Reads other kinds through**: `helio-foliage-api` (foliage); `helio-light-api` (lights); `helio-mesh-api` and `helio-mats` (the meshes and materials a traced sun ray meets, optional); the frame's sky contracts (`helio_frame_api::lighting::sky`: sky frame, sky view, aerial perspective). Its planar reflection is a mirrored capture view of the frame (`helio_core::view`): every feature the frame places at the capture's slots and phases draws in it, and water names none of them.
 - **Its standalone hosts also compose**: `helio-pass-volumetric-fog` (fog); `helio-pass-gi` (gi); `helio-pass-flare, helio-pass-lens` (lens); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-asset-compat, helio-mesh-api, helio-mesh-host, helio-pass-forward-lit, helio-pass-vg, helio-vg-build, helio-vg-format, helio-vg-stream` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
@@ -48,6 +48,15 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.water_transmission` | Water: Caustics | Lighting-inputs slot, order 20 (builds nothing where lighting runs before the inputs) |
 | `helio.pass.water_sim` | Water: Simulate + Draw | Overlay phase drawer, order 30 |
 | `helio.pass.water_reactivity` | Water: TSR Reactivity | Transparent phase drawer, order 50 (builds only when the frame resolves temporally; runs only while the scene holds water) |
+
+## Sunlight on the surface
+
+What stands between a sun and the water takes the sun's glare, the light in the
+water and the light on its foam (`water_sun_visibility` in `surface.wgsl`), tinted
+where glass lets it through. The frame's shadow tier answers (`sun_reach.rs`): a ray
+per sun and pixel where the frame traces its shadows, else the sun's shadow maps,
+which water then asks for. Terrain and clouds take their part as before. Lamps are
+not shadowed on the water.
 
 ## Flat surfaces
 
@@ -82,15 +91,17 @@ water (`water_volume_live`). Water takes the frame's aerial perspective
 
 A surface that moves comes from whoever simulates it (the fluids plugin): a
 `helio_water_api::LiveSurface` on an object of its own, with the fluid's look.
-Once a frame `water_component::live` gives that object a water volume and, when
-the surface was replaced, its new mesh under a new key, so the same pools and
+Once a frame that is drawn, in the editor too, the scene subsystem
+`water_component::live::LiveSurfaces` gives that object a water volume and, when the surface
+was replaced, its new mesh under a new key, so the same pools and
 the same draw show it. A change uploads the whole mesh.
 
 ## Water simulation and GPU profiling
 
-The FFT ocean provides wind-driven waves. Local drops and moving bodies drive
+The FFT ocean provides wind-driven waves. Bodies that move through a flat volume drive
 a separate shallow-water heightfield. The water feature classifies the live
-volume rows on the GPU and dispatches one interaction layer per live slot.
+volume rows on the GPU and dispatches one interaction layer per live slot; a volume
+whose surface is a mesh has none.
 A retired slot is cleared once. Diagnostic layers keep their three-layer
 stride so existing readers can still find each slot's interaction layer.
 

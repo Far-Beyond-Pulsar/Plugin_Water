@@ -22,10 +22,10 @@ mod reach;
 pub mod reactivity;
 mod reflection_capture;
 pub mod settings;
+mod sun_reach;
 mod surface_draws;
 pub use settings::{water_settings, WaterSettings};
 pub mod shoreline;
-pub mod surface_query;
 pub mod transmission;
 pub use components::WATER_HITBOXES;
 pub use components::WATER_VOLUMES;
@@ -33,11 +33,7 @@ pub use components::{WaterHitboxRow, WaterVolumeRow};
 pub use gpu_types::*;
 pub use ocean_fft::{OceanSpectrum, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
 pub use reactivity::WaterReactivityPass;
-pub use shoreline::{WaterShoreMap, WaterTerrainProvider, SHORE_MAP_SIZE};
-pub use surface_query::{
-    WaterSurfaceQueries, WaterSurfaceQueryConsumer, WaterSurfaceQueryPoint,
-    WaterSurfaceQueryResult, MAX_WATER_SURFACE_QUERIES,
-};
+pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
 pub use transmission::WaterTransmissionPass;
 
 /// Simple fullscreen blit: copies a texture to the render target as-is.
@@ -58,7 +54,6 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 const SIM_SIZE: u32 = 256;
 const FOAM_TEXTURE_SIZE: u32 = 512;
 const FOAM_MIP_LEVELS: u32 = 10;
-const MAX_DROPS_BUFFERED: usize = 16;
 const MAX_WATER_SPRAY_IMPACTS: usize = 16;
 const MAX_WATER_SPRAY_IMPACT_AGE: f32 = 1.6;
 pub(crate) const MAX_WATER_SPRAY_EMITTERS: u32 = 150_000;
@@ -244,9 +239,6 @@ pub struct WaterSimPass {
     /// Ultra-Water's four-cascade spectral ocean. Its output is published for
     /// the surface stage and remains independent of volume-local hitbox data.
     pub(crate) ocean_fft: ocean_fft::LazyOcean,
-    /// Sparse asynchronous queries sample this pass's current rendered
-    /// spectrum, shoreline and localized interaction fields.
-    pub(crate) surface_queries: WaterSurfaceQueries,
     /// Secondary mirrored opaque view, rendered before the surface shade and
     /// retained across frames so its HDR target and graph survive resize.
     pub(crate) reflection_capture: Option<reflection_capture::PlanarReflectionCapture>,
@@ -299,9 +291,6 @@ pub struct WaterSimPass {
     /// shader subtracts from those rows.
     pub(crate) hitbox_origin: [f64; 3],
     pub(crate) hitbox_prev_shift: [f64; 3],
-
-    pub(crate) pending_drops: std::collections::VecDeque<simulation::DropUniform>,
-    pub(crate) drop_staged: bool,
 
     /// Static grid top face (normalized [-1,1] mapped to world by vertex shader)
     pub(crate) top_vbuf: wgpu::Buffer,
@@ -362,6 +351,8 @@ pub struct WaterSimPass {
     /// pulls every volume's triangles from the surface pools in one draw,
     /// shaded by the same `fs_main`.
     pub(crate) surface_mesh_pipeline: helio_core::shader::DeferredRender,
+    /// What cuts the sun on the surface.
+    pub(crate) sun: sun_reach::SunReach,
 
     pub(crate) _pre_aa_fallback_tex: wgpu::Texture,
     pub(crate) pre_aa_fallback_view: wgpu::TextureView,
@@ -548,46 +539,6 @@ fn pack_shore_spray_emitters(map: &WaterShoreMap, target_count: u32) -> Vec<[f32
 // ---- Public API ----------------------------------------------------------------
 
 impl WaterSimPass {
-    /// Replace the bounded request set for the next rendered frame. Each
-    /// point supplies its current world position and the water-volume row
-    /// whose rest plane/local interaction layer the rendered surface uses.
-    pub fn set_surface_queries(
-        &mut self,
-        points: impl IntoIterator<Item = WaterSurfaceQueryPoint>,
-    ) {
-        self.surface_queries.set_requests(points);
-    }
-
-    /// Drain results whose staged GPU readback has completed. This never
-    /// blocks and each result carries its dispatch frame/time for staleness
-    /// handling in physics.
-    pub fn take_surface_query_results(&mut self) -> Vec<WaterSurfaceQueryResult> {
-        self.surface_queries.take_completed()
-    }
-
-    /// Drain completed results into an engine-side adapter without coupling
-    /// Helio to a particular physics crate or stepping backend.
-    pub fn publish_surface_query_results(&mut self, consumer: &mut impl WaterSurfaceQueryConsumer) {
-        let mut results = self.take_surface_query_results();
-        results.sort_by_key(|result| result.sampled_frame);
-        let mut start = 0;
-        while start < results.len() {
-            let frame = results[start].sampled_frame;
-            let time = results[start].sampled_time;
-            let end = results[start..]
-                .iter()
-                .position(|result| result.sampled_frame != frame)
-                .map_or(results.len(), |relative| start + relative);
-            consumer.publish_water_surface_queries(frame, time, &results[start..end]);
-            start = end;
-        }
-    }
-
-    /// Release a body's pending request and velocity history on teardown.
-    pub fn remove_surface_query_body(&mut self, body_key: u64) {
-        self.surface_queries.remove_body(body_key);
-    }
-
     /// Scale (0..1) of the shoreline wave trains the shore map drives: 1 (the
     /// default) is the full breakers, 0 none. A lake has no ocean swell to
     /// break; the depth damping of the spectrum, which keeps waves off the
@@ -670,16 +621,6 @@ impl WaterSimPass {
     /// layers are reserved to preserve the diagnostic texture stride.
     pub fn sim_texture(&self) -> &wgpu::Texture {
         &self.sim_tex_a
-    }
-
-    pub fn add_drop(&mut self, center_x: f32, center_z: f32, radius: f32, strength: f32) {
-        if self.pending_drops.len() < MAX_DROPS_BUFFERED {
-            self.pending_drops.push_back(simulation::DropUniform {
-                center: [center_x, center_z],
-                radius,
-                strength,
-            });
-        }
     }
 
     /// Configure shoreline breaker spray and impact droplets. Invalid values
@@ -859,7 +800,11 @@ impl RenderPass for WaterSimPass {
             helio_water_api::SURFACE_VERTICES_HANDLES,
             helio_water_api::SURFACE_INDICES_HANDLES,
         ];
-        LIST
+        if !self.sun.traces() {
+            return LIST;
+        }
+        let meshes = helio_mesh_api::RayOccluders::SCENE_BUFFERS;
+        helio_frame_api::static_names(&[LIST, &meshes].concat())
     }
 
     fn name(&self) -> &'static str {
@@ -908,6 +853,7 @@ impl RenderPass for WaterSimPass {
         builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
         builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
         builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
+        self.sun.declare(builder);
     }
 
     fn reads(&self) -> &'static [&'static str] {
@@ -1047,11 +993,13 @@ impl RenderPass for WaterSimPass {
     ) {
         if ctx.scene_buffers.get(WATER_VOLUMES.key()).is_some() {
             demands.demand(helio_frame_api::depth::HIZ_NEAREST);
+            if !self.sun.traces() {
+                demands.demand(helio_light_api::SUN_SHADOW_MAPS);
+            }
         }
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        self.surface_queries.prepare();
         let scaled =
             |size: u32| ((size.max(1) as f32 * self.reflection_scale).ceil() as u32).max(1);
         let reflection_size = (scaled(ctx.width), scaled(ctx.height));
@@ -1100,15 +1048,11 @@ impl RenderPass for WaterSimPass {
         );
         let spray_live = self.spray_settings.enabled
             && (!self.spray_emitters_pending.is_empty() || !self.spray_impacts.is_empty());
-        // Flat water (`WaterSettings::skip_flat_ocean`): the surface and the
-        // queries scale every sample by the amplitude, so nothing reads it.
+        // Flat water (`WaterSettings::skip_flat_ocean`): the surface
+        // scales every sample by the amplitude, so nothing reads it.
         let flat = self.skip_flat_ocean && !spray_live && self.water_in_view.still();
         let ocean_read = !flat
-            && (self.reach.surface
-                || self.reach.caustics
-                || self.reach.underwater
-                || spray_live
-                || self.surface_queries.has_requests());
+            && (self.reach.surface || self.reach.caustics || self.reach.underwater || spray_live);
         // With a wave update rate set, the fields hold between updates; a
         // frame that reads them again after nothing did updates them at once.
         let ocean_due = match self.wave_update_interval {
@@ -1261,8 +1205,6 @@ impl RenderPass for WaterSimPass {
         }
         self.hitbox_origin = origin;
 
-        let drop = self.pending_drops.pop_front();
-        self.drop_staged = drop.is_some();
         self.interaction.prepare(
             ctx,
             &simulation::SimUniform {
@@ -1276,7 +1218,6 @@ impl RenderPass for WaterSimPass {
                     self.hitbox_prev_shift[2] as f32,
                     0.0,
                 ],
-                drop: drop.unwrap_or_default(),
             },
         );
 
@@ -1299,7 +1240,7 @@ impl RenderPass for WaterSimPass {
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         // Spectral ocean is the primary wave source. The legacy simulation
-        // remains a localized hitbox/drop interaction adapter; it no longer
+        // remains a localized hitbox interaction adapter; it no longer
         // supplies wind-sea waves.
         {
             let mut encoder = ctx.graphics_cmds();
@@ -1339,7 +1280,6 @@ impl RenderPass for WaterSimPass {
                     volumes,
                     hitboxes: water_hitboxes_buf,
                 },
-                self.drop_staged,
                 self.steps_this_frame,
             );
             ctx.end_gpu_scope(&mut encoder, "Water: interaction");
@@ -1550,30 +1490,6 @@ impl RenderPass for WaterSimPass {
                 }
                 ctx.end_gpu_scope(&mut cmds, "Water: caustics");
             }
-        }
-
-        // Floating bodies ask for the surface whether or not it is seen.
-        // Sampled from the finished fields; the copy/map is bounded and async,
-        // and if all staging generations are occupied this frame's request
-        // batch is dropped without delaying rendering.
-        if let Some(vols_buf) = water_volumes_buf {
-            let mut cmds = ctx.graphics_cmds();
-            self.surface_queries.encode(
-                ctx.device,
-                ctx.queue,
-                ctx.world_origin,
-                ctx.frame_num,
-                &mut cmds,
-                vols_buf,
-                self.ocean_fft.displacement_view(),
-                &self.output_sampler,
-                self.ocean_fft.slopes_view(),
-                &self.sim_array_view_a,
-                self.ocean_fft.phase_binding(),
-                &self.shore_view,
-                &self.shore_params,
-                f64::from(self.ocean_fft.time()),
-            );
         }
 
         // Everything below is screen-space and only reproduces `pre_aa` when
@@ -1834,6 +1750,7 @@ impl RenderPass for WaterSimPass {
                     _ => 0,
                 };
 
+                let sun_bg = self.sun.bind_group(ctx);
                 // Rebuilt whenever anything it binds changes.
                 let render_bg = self
                     .render_bg
@@ -2067,6 +1984,7 @@ impl RenderPass for WaterSimPass {
                     if self.reach.surface {
                         pass.set_pipeline(&self.surface_pipeline);
                         pass.set_bind_group(0, &render_bg, &[]);
+                        pass.set_bind_group(sun_reach::GROUP, &sun_bg, &[]);
                         pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
                         pass.set_index_buffer(self.top_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         self.surface_draws.draw(&mut pass);

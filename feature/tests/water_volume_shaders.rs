@@ -1,9 +1,8 @@
 //! Every water shader that reads the volumes' rows validates with the row's
 //! one declaration (`WATER_VOLUME_SNIPPET`) and the snippets its pass
-//! composes it with, as the passes build them.
+//! composes it with, as the passes build them (the surface's: `sun_reach.rs`).
 
 use helio_pass_water_sim::pipeline::{WATER_SHORE_SNIPPET, WATER_SKY_SNIPPET};
-use helio_pass_water_sim::surface_query::WATER_QUERY_SNIPPET;
 use helio_pass_water_sim::{WATER_PICK_SNIPPET, WATER_VOLUME_SNIPPET};
 
 fn validate(name: &str, text: &str, snippets: &[helio_core::shader::ShaderSnippet]) {
@@ -21,7 +20,6 @@ fn validate(name: &str, text: &str, snippets: &[helio_core::shader::ShaderSnippe
 #[test]
 fn the_water_shaders_validate_with_the_volume_row() {
     let atmosphere = helio_frame_api::lighting::sky::SKY_SNIPPET;
-    let hiz = helio_pass_hiz::HIZ_SNIPPET;
     let volume_only = [WATER_VOLUME_SNIPPET, WATER_PICK_SNIPPET];
     for (name, text) in [
         ("caustics.wgsl", include_str!("../shaders/caustics.wgsl")),
@@ -58,40 +56,6 @@ fn the_water_shaders_validate_with_the_volume_row() {
             WATER_VOLUME_SNIPPET,
             WATER_PICK_SNIPPET,
             WATER_SHORE_SNIPPET,
-        ],
-    );
-    let surface = include_str!("../shaders/surface.wgsl");
-    validate(
-        "surface.wgsl",
-        surface,
-        &[
-            helio_frame_api::gbuffer::SURFACE_SNIPPET,
-            helio_frame_api::gbuffer::BSDF_SNIPPET,
-            WATER_VOLUME_SNIPPET,
-            hiz,
-            WATER_SHORE_SNIPPET,
-            atmosphere,
-            WATER_SKY_SNIPPET,
-            helio_light_api::LIGHT_LIST_SNIPPET,
-            helio_light_api::LIGHT_ZBINS_SNIPPET,
-            helio_light_api::SUN_OCCLUSION_SNIPPET,
-        ],
-    );
-    validate(
-        "surface.wgsl + water_query",
-        surface,
-        &[
-            helio_frame_api::gbuffer::SURFACE_SNIPPET,
-            helio_frame_api::gbuffer::BSDF_SNIPPET,
-            WATER_VOLUME_SNIPPET,
-            hiz,
-            WATER_SHORE_SNIPPET,
-            atmosphere,
-            WATER_SKY_SNIPPET,
-            helio_light_api::LIGHT_LIST_SNIPPET,
-            helio_light_api::LIGHT_ZBINS_SNIPPET,
-            helio_light_api::SUN_OCCLUSION_SNIPPET,
-            WATER_QUERY_SNIPPET,
         ],
     );
 }

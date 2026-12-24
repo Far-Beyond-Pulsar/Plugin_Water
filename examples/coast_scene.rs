@@ -119,13 +119,6 @@ pub fn height(x: f32, z: f32) -> f32 {
     0.055 * z + 0.15 * (0.18 * x).sin() * (0.15 * z).sin() + 0.8 * (0.025 * x).sin()
 }
 
-pub struct Beach;
-impl helio_pass_water_sim::shoreline::WaterTerrainProvider for Beach {
-    fn elevation_y(&self, x: f64, z: f64) -> Option<f64> {
-        Some(height(x as f32, z as f32) as f64)
-    }
-}
-
 /// (x, z, width, yaw): width is the instance's largest dimension in metres.
 type Instance = (f32, f32, f32, f32);
 

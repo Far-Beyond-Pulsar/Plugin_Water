@@ -1,12 +1,9 @@
 //! Terrain-derived shoreline fields for the Ultra-Water travel-time model.
 //!
-//! A map is baked from an elevation provider, never inferred from water
-//! volume bounds. A terrain feature answers [`WaterTerrainProvider`] (water's
-//! api); water names no terrain (the voxel terrain's provider is
-//! `helio_pass_voxel_planet::VoxelShoreTerrain`).
+//! A map is baked from the heights the caller gives, never inferred from water
+//! volume bounds. Water names no terrain (the voxel terrain's heights are
+//! `helio_pass_voxel_planet::ground_height`).
 use rayon::prelude::*;
-
-pub use helio_water_api::WaterTerrainProvider;
 
 pub const SHORE_MAP_SIZE: u32 = 512;
 const N: usize = SHORE_MAP_SIZE as usize;
@@ -29,15 +26,17 @@ pub struct WaterShoreMap {
 }
 
 impl WaterShoreMap {
-    /// Bake a 512² map from actual terrain elevations. The terrain elevation
-    /// is sampled once per texel; coast distance is then computed from the
+    /// Bake a 512² map from actual terrain elevations: `elevation` answers the
+    /// ground's height at an absolute world X and Z, or `None` where there is
+    /// no terrain data, which fails the bake rather than passing for ocean
+    /// floor. It is sampled once per texel; coast distance is then computed from the
     /// water/land boundary, followed by a fast-swept eikonal solution using
     /// shallow-water speed `sqrt(g * depth)`.
     pub fn from_terrain(
         center_xz: [f64; 2],
         extent_xz: [f32; 2],
         rest_y: f64,
-        provider: &impl WaterTerrainProvider,
+        elevation: impl Fn(f64, f64) -> Option<f64> + Sync,
     ) -> Result<Self, &'static str> {
         validate_domain(center_xz, extent_xz)?;
         if !rest_y.is_finite() {
@@ -45,7 +44,7 @@ impl WaterShoreMap {
         }
         let dx = extent_xz[0] / N as f32;
         let dz = extent_xz[1] / N as f32;
-        let elevation: Result<Vec<f32>, &'static str> = (0..COUNT)
+        let heights: Result<Vec<f32>, &'static str> = (0..COUNT)
             .into_par_iter()
             .map(|idx| {
                 let (i, j) = (idx % N, idx / N);
@@ -53,17 +52,15 @@ impl WaterShoreMap {
                     center_xz[0] + ((i as f64 + 0.5) / N as f64 - 0.5) * f64::from(extent_xz[0]);
                 let z =
                     center_xz[1] + ((j as f64 + 0.5) / N as f64 - 0.5) * f64::from(extent_xz[1]);
-                let h = provider
-                    .elevation_y(x, z)
-                    .ok_or("terrain provider has no elevation at a shore-map sample")?;
+                let h = elevation(x, z).ok_or("no terrain elevation at a shore-map sample")?;
                 let relative = (h - rest_y) as f32;
                 if !relative.is_finite() {
-                    return Err("terrain provider returned a non-finite elevation");
+                    return Err("a terrain elevation is not finite");
                 }
                 Ok(relative)
             })
             .collect();
-        let elevation = elevation?;
+        let elevation = heights?;
 
         // Water is where the ocean rest plane is above terrain. The zero
         // contour is the only shoreline source; no water-volume geometry is

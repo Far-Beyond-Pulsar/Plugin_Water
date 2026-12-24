@@ -6,10 +6,10 @@
 //!use helio_hiz
 //!use frame_sky
 //!use water_sky
-//!use water_query
 //!use light_list
 //!use light_zbins
 //!use sun_occlusion
+//!use water_light_reach
 //
 // Water surface — above-water and underwater views.
 //
@@ -70,7 +70,7 @@ fn water_sky_lut(uv: vec2f) -> vec3f {
 // vertices (`[x, y, z, depth]` in its owner's space) and triangle indices in
 // two pools, each volume's range by its source row in the handle tables
 // (`{offset, count}` in elements).
-@group(0) @binding(29) var<storage, read> surface_vertices: array<vec4f>;
+@group(0) @binding(29) var<storage, read> surface_vertices: array<SurfaceVertex>;
 @group(0) @binding(30) var<storage, read> surface_indices: array<u32>;
 @group(0) @binding(31) var<storage, read> surface_vertex_handles: array<vec2u>;
 @group(0) @binding(32) var<storage, read> surface_index_handles: array<vec2u>;
@@ -100,9 +100,27 @@ struct VertexOutput {
     @location(2) cell_size: f32,
     @location(3) surface_xz: vec2f,
     @location(4) unresolved_variance: f32,
-    // Of a mesh surface: its vertices' depth (metres).
+    // Of a mesh surface, from its vertices (`SurfaceVertex`): the depth
+    // (metres), the flow (m/s) and how much the surface climbs along XZ, and
+    // the white water.
     @location(5) depth: f32,
+    @location(6) flow: vec2f,
+    @location(7) slope: vec2f,
+    @location(8) foam: f32,
 }
+
+// A mesh surface's vertex (`helio_water_api::SurfaceVertex`), its flow and
+// slope in 16 bits an axis of the most they tell.
+struct SurfaceVertex {
+    place: vec3f,
+    depth: f32,
+    flow:  u32,
+    slope: u32,
+    rise:  f32,
+    foam:  f32,
+}
+const SURFACE_FLOW_MOST: f32 = 16.0;
+const SURFACE_SLOPE_MOST: f32 = 4.0;
 
 // ── Volume geometry ──────────────────────────────────────────────────────────
 
@@ -154,31 +172,6 @@ fn water_unresolved_variance(vol: WaterVolume) -> f32 {
     return max(0.003 + 0.00512 * vol.wind_params.z - resolved, 0.0);
 }
 
-/// World-space surface normal from all cascades, computed by summing
-/// per-cascade slopes (reconstructed from the stored normal) weighted by
-/// each cascade's amplitude fraction, then normalizing.
-fn water_total_normal(world_xz: vec2f, vol: WaterVolume, vol_index: u32, cell_size: f32) -> vec3f {
-    var total_slope = vec2f(0.0);
-    let shore_damp = shore_ocean_damp(world_xz);
-    for (var i = 0u; i < 4u; i++) {
-        let patch_size = OCEAN_PATCH_SIZES[i];
-        let uv = fract(water_tiling_xz(world_xz, i) / patch_size);
-        let lod = max(log2(max(cell_size, 1e-4) * 256.0 / patch_size) + 1.0, 0.0);
-        total_slope += textureSampleLevel(ocean_slope_moments, water_samp, uv, i, lod).xy
-            * shore_damp[i];
-    }
-    let interaction_uv = water_world_xz_to_sim_uv(world_xz, vol);
-    if all(interaction_uv >= vec2f(0.0)) && all(interaction_uv <= vec2f(1.0)) {
-        let interaction = textureSampleLevel(
-            water_interaction, water_samp, interaction_uv, sim_layer(vol_index, 0u), 0.0);
-        let ny = sqrt(max(1.0 - dot(interaction.ba, interaction.ba), 1e-6));
-        let extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
-        total_slope += (interaction.ba / ny) * (water_wave_amplitude(vol) / extent);
-    }
-    total_slope += shore_wave(world_xz).slope;
-    return normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
-}
-
 /// Fragment-stage slope sampling follows the true screen-space footprint, as
 /// in Ultra-Water's implicit texture() lookups. The displaced mesh cell size
 /// only controls geometric displacement; using it here overfilters fine waves
@@ -204,11 +197,11 @@ fn water_total_normal_fragment(world_xz: vec2f, vol: WaterVolume, vol_index: u32
     return normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
 }
 
-/// A river's ripples: the two short FFT cascades (12 m and 2.1 m) carried
-/// downstream along `flow` (m/s, world XZ) by two phases half a cycle apart,
-/// each weighted to zero as it resets, so the pattern travels with the water
-/// without stretching.
-fn water_river_normal(world_xz: vec2f, flow: vec2f) -> vec3f {
+/// The slope of a mesh surface's ripples: the two short FFT cascades (12 m and
+/// 2.1 m) carried downstream along `flow` (m/s, world XZ) by two phases half a
+/// cycle apart, each weighted to zero as it resets, so the pattern travels with
+/// the water without stretching.
+fn water_ripples(vol: WaterVolume, world_xz: vec2f, flow: vec2f) -> vec2f {
     let seconds = cameras[0].jitter_frame.z * 0.016;
     var slope = vec2f(0.0);
     for (var phase = 0u; phase < 2u; phase++) {
@@ -221,8 +214,8 @@ fn water_river_normal(world_xz: vec2f, flow: vec2f) -> vec3f {
             slope += textureSample(ocean_slope_moments, water_samp, uv, i).xy * weight;
         }
     }
-    slope *= WATER_RIVER_RIPPLE;
-    return normalize(vec3f(-slope.x, 1.0, -slope.y));
+    let rough = mix(1.0, WATER_RIVER_ROUGH, saturate(length(flow) / WATER_RIVER_ROUGH_SPEED));
+    return slope * WATER_RIVER_RIPPLE * rough * saturate(vol.wave_params.x / WATER_RIVER_RIPPLE_FULL);
 }
 
 /// World XZ → grid UV in [0,1].
@@ -437,6 +430,44 @@ fn water_sun_specular(
     return specular * water_sun_radiance(light_dir);
 }
 
+/// How much of the sun toward `light_dir` reaches the surface at `world_pos`:
+/// what the scene's casters and the terrain let through, tinted by glass.
+fn water_sun_visibility(world_pos: vec3f, normal: vec3f, light_dir: vec3f) -> vec3f {
+    let reach = water_sun_reach(world_pos, light_dir);
+    if all(reach <= vec3f(0.0)) { return reach; }
+    return reach * water_sun_occlusion(world_pos, normal, light_dir);
+}
+
+/// The suns this pixel asked for: the glare, the light in the water and the
+/// foam share one lookup each.
+const WATER_SUNS: u32 = 4u;
+var<private> suns_asked: u32 = 0u;
+var<private> sun_asked: array<vec3f, WATER_SUNS>;
+var<private> sun_answer: array<vec3f, WATER_SUNS>;
+
+fn water_sun_reach(world_pos: vec3f, light_dir: vec3f) -> vec3f {
+    for (var i = 0u; i < suns_asked; i++) {
+        if all(sun_asked[i] == light_dir) { return sun_answer[i]; }
+    }
+    var reach = vec3f(1.0);
+    let h = light_zbin_header();
+    for (var i = 0u; i < h.dir_count; i++) {
+        let light = lights[light_zbin_dir_index(i)];
+        if light.color_intensity.w <= 0.0 { continue; }
+        let arrival = light_arrival(light, world_pos);
+        if dot(arrival.L, normalize(light_dir)) > 0.9999 {
+            reach = water_light_reach(light, arrival, world_pos);
+            break;
+        }
+    }
+    if suns_asked < WATER_SUNS {
+        sun_asked[suns_asked] = light_dir;
+        sun_answer[suns_asked] = reach;
+        suns_asked += 1u;
+    }
+    return reach;
+}
+
 fn water_sun_occlusion(world_pos: vec3f, normal: vec3f, light_dir: vec3f) -> f32 {
     if sun_occlusion_frame.info.x <= 0.0 {
         return 1.0;
@@ -476,7 +507,7 @@ fn water_eval_local_light(
     let arrival = light_arrival(light, world_pos);
     var radiance = arrival.radiance;
     if light.light_type == LIGHT_DIRECTIONAL {
-        radiance *= water_sun_occlusion(world_pos, normal, arrival.L);
+        radiance *= water_sun_visibility(world_pos, normal, arrival.L);
     }
     var out = acc;
     out.diffuse += radiance * max(dot(foam_normal, arrival.L), 0.0) / HELIO_PI;
@@ -539,13 +570,13 @@ fn water_all_sun_specular(
 ) -> vec3f {
     if sky_frame.planet.w < 0.5 {
         return water_sun_specular(normal, view_dir, fallback_light_dir, alpha, world_xz, camera_distance)
-            * water_sun_occlusion(world_pos, normal, fallback_light_dir);
+            * water_sun_visibility(world_pos, normal, fallback_light_dir);
     }
     var result = vec3f(0.0);
     for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
         let light_dir = sky_frame.directional_lights[i * 3u].xyz;
         result += water_sun_specular(normal, view_dir, light_dir, alpha, world_xz, camera_distance)
-            * water_sun_occlusion(world_pos, normal, light_dir);
+            * water_sun_visibility(world_pos, normal, light_dir);
     }
     return result;
 }
@@ -555,7 +586,7 @@ fn water_all_sun_specular(
 /// The HG term is normalized so 1.0 is isotropic — it brightens the water when
 /// looking toward the sun and darkens it looking away, which is what makes the
 /// medium read as lit rather than as a flat tint.
-fn water_inscatter(view_dir: vec3f, sun_dir: vec3f, vol: WaterVolume) -> vec3f {
+fn water_inscatter(world_pos: vec3f, normal: vec3f, view_dir: vec3f, sun_dir: vec3f, vol: WaterVolume) -> vec3f {
     // Ultra-Water weights the medium colour by ambient sky radiance and direct
     // sunlight. Keep its authored clear-water scatter values; the demo's
     // directional light carries intensity 3 and a warm tint.
@@ -564,13 +595,13 @@ fn water_inscatter(view_dir: vec3f, sun_dir: vec3f, vol: WaterVolume) -> vec3f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let light_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let light_radiance = water_sun_radiance(light_dir);
+            let light_radiance = water_sun_radiance(light_dir) * water_sun_visibility(world_pos, normal, light_dir);
             let phase = clamp(helio_hg_phase(dot(view_dir, light_dir), 0.35)
                 * 4.0 * HELIO_PI, 0.4, 2.0);
             direct += light_radiance * (0.3 + 0.7 * phase) * max(light_dir.y, 0.0);
         }
     } else {
-        let sun_radiance = water_sun_radiance(sun_dir);
+        let sun_radiance = water_sun_radiance(sun_dir) * water_sun_visibility(world_pos, normal, sun_dir);
         let phase = clamp(helio_hg_phase(dot(view_dir, sun_dir), 0.35)
             * 4.0 * HELIO_PI, 0.4, 2.0);
         direct = sun_radiance * (0.3 + 0.7 * phase) * max(sun_dir.y, 0.0);
@@ -749,6 +780,9 @@ fn water_foam_material(
 
 const SSR_MAX_DIST:    f32 = 100.0;
 const SSR_NORMAL_BIAS: f32 = 0.002;
+/// How far under a mesh surface a hit may be, in metres, and for each metre the
+/// ray went when that is more.
+const SSR_WATERLINE: f32 = 0.05;
 const SSR_START_LEVEL: i32 = 2;
 const SSR_MAX_LEVEL:   i32 = 8;
 
@@ -805,7 +839,11 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
         // absorption and make deep water look transparent. Underwater rays
         // intentionally retain submerged hits.
         let hit_world = helio_world_from_depth(cameras[0].view_proj_inv, hit_uv, hit_depth);
-        if hit_world.y < vol.bounds_max.w {
+        // A mesh surface has no rest height, and no ray goes down from it: a
+        // hit below where the ray began is a bank met at the waterline, as far
+        // off as the march is coarse.
+        let waterline = origin.y - max(SSR_WATERLINE * distance(hit_world, origin), SSR_WATERLINE);
+        if hit_world.y < select(vol.bounds_max.w, waterline, water_volume_is_mesh(vol)) {
             return result;
         }
     }
@@ -833,7 +871,32 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
     return result;
 }
 
-/// the ray leaves the screen or lands on opaque geometry.
+/// How far inside the visible sky `uv` is: 0 on anything opaque and at its
+/// outline, 1 from a tile of 32 pixels away. The sky on screen and the sky
+/// table differ (clouds, the sun's glow), so a hard switch between them would
+/// print the outline of every wall on the water.
+fn sky_openness(uv: vec2f) -> f32 {
+    let level = min(5, i32(textureNumLevels(hiz_nearest)) - 1);
+    let size  = vec2i(textureDimensions(hiz_nearest, level));
+    let at    = uv * vec2f(size) - 0.5;
+    let first = floor(at);
+    let part  = at - first;
+    var open  = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2i(i & 1, i >> 1);
+        let tile   = clamp(vec2i(first) + corner, vec2i(0), size - 1);
+        // The nearest depth of the tile: sky only when all of it is.
+        if helio_is_sky(textureLoad(hiz_nearest, tile, level).r) {
+            let near = mix(1.0 - part, part, vec2f(corner));
+            open += near.x * near.y;
+        }
+    }
+    // The tile that holds `uv` weighs at least a quarter.
+    return saturate((open - 0.75) * 4.0);
+}
+
+/// The sky on screen where a reflected ray would reach it, and how much to
+/// trust it: 0 when the ray leaves the screen or lands on opaque geometry.
 fn sky_from_screen(ray: vec3f) -> vec4f {
     let dir  = normalize(vec3f(ray.x, abs(ray.y), ray.z));
     let clip = cameras[0].view_proj * vec4f(cameras[0].position_near.xyz + dir * 10000.0, 1.0);
@@ -845,12 +908,12 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
     if border <= 0.0 {
         return vec4f(0.0);
     }
-    let depth = textureSampleLevel(depth_texture, depth_sampler, uv, 0);
-    if !helio_is_sky(depth) {
+    let open = sky_openness(uv);
+    if open <= 0.0 {
         return vec4f(0.0);
     }
     let rgb = textureSampleLevel(scene_color, shared_samp, uv, 0.0).rgb;
-    return vec4f(rgb, smoothstep(0.0, 0.08, border));
+    return vec4f(rgb, open * smoothstep(0.0, 0.08, border));
 }
 
 /// Whether the planar capture is the reflection of `vol`'s surface. There is
@@ -1025,7 +1088,8 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         }
         let v = surface_vertices[vertices.x + local];
         let owner = 0.5 * (vol.bounds_min.xyz + vol.bounds_max.xyz);
-        let world = owner + v.xyz;
+        // As it was `fog_params.w` seconds ago: lower by what it rose since.
+        let world = owner + v.place - vec3f(0.0, v.rise * vol.fog_params.w, 0.0);
         let distance_to_eye = distance(world, cameras[0].position_near.xyz);
         out.vol_index = i;
         out.position = cameras[0].view_proj * vec4f(world, 1.0);
@@ -1034,7 +1098,10 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         out.cell_size = max(distance_to_eye * 2.0 / (cameras[0].proj[1][1] * 1000.0), 1.0 / 16.0);
         out.surface_xz = world.xz;
         out.unresolved_variance = water_unresolved_variance(vol);
-        out.depth = v.w;
+        out.depth = v.depth;
+        out.flow = unpack2x16snorm(v.flow) * SURFACE_FLOW_MOST;
+        out.slope = unpack2x16snorm(v.slope) * SURFACE_SLOPE_MOST;
+        out.foam = v.foam;
         return out;
     }
     return out;
@@ -1049,24 +1116,26 @@ const WATER_SHALLOW_FOAM_PEAK: f32 = 0.6;
 // mesh surface fades in from the bank: its edge is where the ground rises
 // through it, at pixel resolution, and dissolves rather than cuts.
 const WATER_MESH_EDGE_FADE: f32 = 0.05;
-// A river's ripple strength (scale on the short cascades' slopes), its flow
-// speed per unit of the surface's fall (m/s), the slowest and fastest flow,
-// and the flow map's cycle (s).
+// A mesh surface's ripple strength (scale on the short cascades' slopes), the
+// wave amplitude (m) from which it has all of it (a thick fluid has none), how
+// much rougher fast water is and the speed (m/s) at which it is, and the flow
+// map's cycle (s).
 const WATER_RIVER_RIPPLE: f32 = 0.6;
-const WATER_RIVER_FLOW_PER_SLOPE: f32 = 12.0;
-const WATER_RIVER_FLOW_MIN: f32 = 0.25;
-const WATER_RIVER_FLOW_MAX: f32 = 2.5;
+const WATER_RIVER_RIPPLE_FULL: f32 = 0.3;
+const WATER_RIVER_ROUGH: f32 = 1.6;
+const WATER_RIVER_ROUGH_SPEED: f32 = 4.0;
 const WATER_RIVER_FLOW_CYCLE: f32 = 2.0;
 // Where a mesh surface is too steep to run and falls: a sheet from the lip
 // down, whose vertices' depth is its thickness. The upward part of the face's
 // normal at which it wholly falls, and at which it starts to (56 degrees).
 const WATER_FALL_FULL: f32 = 0.3;
 const WATER_FALL_NONE: f32 = 0.55;
-// Its speed (m/s), how much longer its pattern is than wide, and its white
-// water where the fluid foams at all.
+// Its speed (m/s), and how much longer its pattern is than wide.
 const WATER_FALL_SPEED: f32 = 5.0;
 const WATER_FALL_STRETCH: f32 = 0.22;
-const WATER_FALL_FOAM: f32 = 0.72;
+// What churned water (a vertex's foam of 1) feeds the foam material: just past
+// its fill point.
+const WATER_CHURN_FOAM: f32 = 0.95;
 
 /// The upward normal of the triangle at a pixel.
 fn water_face(world_pos: vec3f) -> vec3f {
@@ -1075,45 +1144,64 @@ fn water_face(world_pos: vec3f) -> vec3f {
     return up / max(length(up), 1e-20);
 }
 
+/// A rippled normal as the eye can see it. A ripple that leans further away
+/// than this is hidden behind the one before it, and would mirror what is
+/// under the water: `surface` is the normal without ripples, and where that
+/// faces the eye by `g`, a mirrored ray stays above the water from `g / 2`.
+fn water_seen(normal: vec3f, surface: vec3f, to_eye: vec3f) -> vec3f {
+    let least = 0.5 * max(dot(surface, to_eye), 0.0);
+    return normalize(normal + to_eye * max(least - dot(normal, to_eye), 0.0));
+}
+
 /// How much of a mesh surface with this normal falls rather than runs.
 fn water_falling(face: vec3f) -> f32 {
     return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, face.y);
+}
+
+/// Where on screen a ray that enters the water at `uv` is once it has come
+/// `offset` metres off its straight course.
+fn water_refracted_uv(uv: vec2f, offset: vec2f, lens: vec2f) -> vec2f {
+    let limit = vec2f(REFRACTION_MAX_OFFSET);
+    return clamp(uv + clamp(offset, -limit, limit) * lens, vec2f(0.001), vec2f(0.999));
 }
 
 fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
 
+    let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     var normal    = water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
     var falling   = 0.0;
-    // Where the foam's pattern is read: on the sheet, where the water falls.
+    // Where the foam's pattern and the sun's glints are read: on the sheet,
+    // where the water falls. (From above it is a line, all in one cell.)
     var pattern_xz = in.surface_xz;
     if water_volume_is_mesh(vol) {
-        // A river flows down its surface's fall (the face's slope), faster
-        // where it falls faster; a level reach still drifts slowly.
+        // The vertices' slope, not the triangle's: a flat triangle would
+        // show its edges in what it reflects.
+        let slope = in.slope + water_ripples(vol, in.surface_xz, in.flow);
+        normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
+        var surface = normalize(vec3f(-in.slope.x, 1.0, -in.slope.y));
         let face = water_face(in.world_pos);
-        // Downhill: the face normal leans the way the surface falls.
-        let fall = face.xz / max(face.y, 1e-4);
-        let steep = length(fall);
-        let along = select(vec2f(0.7071, 0.7071), fall / max(steep, 1e-6), steep > 1e-4);
-        let speed = clamp(steep * WATER_RIVER_FLOW_PER_SLOPE, WATER_RIVER_FLOW_MIN, WATER_RIVER_FLOW_MAX);
-        normal = water_river_normal(in.surface_xz, along * speed);
         falling = water_falling(face);
         if falling > 0.0 {
-            let across = vec3f(-along.y, 0.0, along.x);
+            // The side that is looked at. (Not the upper one: on an upright
+            // sheet that is either, from one pixel to the next.)
+            let out = select(face, -face, dot(face, view_dir) > 0.0);
+            let away = out.xz / max(length(out.xz), 1e-6);
+            let across = vec3f(-away.y, 0.0, away.x);
             let seconds = cameras[0].jitter_frame.z * 0.016;
             pattern_xz = vec2f(
                 dot(in.world_pos, across),
                 (in.world_pos.y + WATER_FALL_SPEED * seconds) * WATER_FALL_STRETCH,
             );
-            // The same ripples on the sheet, on the side that is looked at.
-            let out = select(face, -face, dot(face, in.world_pos - cameras[0].position_near.xyz) > 0.0);
-            let ripple = water_river_normal(pattern_xz, vec2f(0.0));
-            let on_sheet = out * ripple.y + across * ripple.x + cross(across, out) * ripple.z;
+            // The same ripples on the sheet.
+            let ripple = water_ripples(vol, pattern_xz, vec2f(0.0));
+            let on_sheet = normalize(out - across * ripple.x - cross(across, out) * ripple.y);
             normal = normalize(mix(normal, on_sheet, falling));
+            surface = normalize(mix(surface, out, falling));
         }
+        normal = water_seen(normal, surface, -view_dir);
     }
-    let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     let screen_uv = in.position.xy * viewport.zw;
     let cascade_damp = shore_ocean_damp(in.surface_xz);
     let slope_variance = ocean_slope_variance(in.surface_xz, cascade_damp);
@@ -1141,20 +1229,20 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let n_view   = (cameras[0].view * vec4f(normal, 0.0)).xyz;
 
     let bend = 1.0 - 1.0 / max(vol.sim_params.x, 1.0);
-    let world_offset = clamp(
-        n_view.xy * path_direct * bend * vol.reflection_refraction.y,
-        vec2f(-REFRACTION_MAX_OFFSET),
-        vec2f(REFRACTION_MAX_OFFSET),
-    );
+    let tilt = n_view.xy * bend * vol.reflection_refraction.y;
 
     // World offset at `view_z` → screen offset. `proj[0][0]` / `proj[1][1]` carry
     // the focal length and aspect, so dividing by view depth makes the
     // distortion perspective-correct: it no longer grows as the camera walks
     // away. View-space Y is up and UV Y is down, hence the flip.
-    let focal  = vec2f(cameras[0].proj[0][0], cameras[0].proj[1][1]);
-    let offset = vec2f(world_offset.x, -world_offset.y) * focal * 0.5 / view_z;
+    let lens = vec2f(cameras[0].proj[0][0], -cameras[0].proj[1][1]) * 0.5 / view_z;
 
-    var refract_uv = clamp(screen_uv + offset, vec2f(0.001), vec2f(0.999));
+    // The ray is that far off only after `path_direct` metres. What the first
+    // look finds nearer than that (a leg of a pier beside open water) the ray
+    // passed before it had come so far: look again where it was by then.
+    let first_uv = water_refracted_uv(screen_uv, tilt * path_direct, lens);
+    let first_path = water_path_length(first_uv, in.world_pos, vol);
+    var refract_uv = water_refracted_uv(screen_uv, tilt * min(path_direct, first_path), lens);
 
     // Foreground rejection: if the offset landed on something nearer than the
     // water surface — a rock breaking the waterline, a hull, a character — that
@@ -1185,7 +1273,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Medium ───────────────────────────────────────────────────────────────
     let transmittance = water_transmittance(path, vol);
-    let inscatter     = water_inscatter(view_dir, light_dir, vol);
+    let inscatter     = water_inscatter(in.world_pos, normal, view_dir, light_dir, vol);
     // A restrained crest lift uses the existing medium color; no unrelated
     // caustics or legacy volume parameter is repurposed as an SSS control.
     // Ultra-Water's SSS (uSSS = 1.6, 0.06, 0.05): sunlight glowing through
@@ -1198,7 +1286,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let light_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let sun_vis = water_sun_occlusion(in.world_pos, normal, light_dir);
+            let sun_vis = water_sun_visibility(in.world_pos, normal, light_dir);
             let sss_sun = water_sun_radiance(light_dir) * sun_vis;
             let n_dot_l = dot(normal, light_dir);
             let sss_k1 = 1.6 * crest_h
@@ -1209,7 +1297,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
                 + 0.05 * max(n_dot_l, 0.0) * vol.water_color.rgb * sss_sun;
         }
     } else {
-        let sun_vis = water_sun_occlusion(in.world_pos, normal, light_dir);
+        let sun_vis = water_sun_visibility(in.world_pos, normal, light_dir);
         let sss_sun = water_sun_radiance(light_dir) * sun_vis;
         let n_dot_l = dot(normal, light_dir);
         let sss_k1 = 1.6 * crest_h
@@ -1224,9 +1312,11 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Reflection ───────────────────────────────────────────────────────────
     var reflected_ray = reflect(view_dir, normal);
-    // The sky's tables end at the horizon, and a sheet can mirror below it.
-    reflected_ray = normalize(vec3f(reflected_ray.x,
-        select(reflected_ray.y, max(reflected_ray.y, 0.02), falling > 0.0), reflected_ray.z));
+    // The sky's tables end at the horizon, and a sheet or a ripple at a slant
+    // can mirror below it.
+    if water_volume_is_mesh(vol) {
+        reflected_ray = normalize(vec3f(reflected_ray.x, max(reflected_ray.y, 0.02), reflected_ray.z));
+    }
     let reflected     = water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol);
 
     // Fade the reflection into the shoreline, otherwise the contact with
@@ -1235,7 +1325,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     var color   = mix(through_water, reflected, fresnel)
                 + water_all_sun_specular(
                     in.world_pos,
-                    normal, view_dir, light_dir, alpha, in.surface_xz,
+                    normal, view_dir, light_dir, alpha, pattern_xz,
                     distance(in.world_pos, cameras[0].position_near.xyz));
 
     // ── Foam ─────────────────────────────────────────────────────────────────
@@ -1261,8 +1351,10 @@ fn fs_above(in: VertexOutput) -> vec4f {
         let shallow_t = 1.0 - smoothstep(0.0, shallow_depth, mesh_depth);
         foam_source = max(foam_source, WATER_SHALLOW_FOAM_PEAK * shallow_t * shallow_t);
     }
-    // Falling water is white with air, and has no bed: its edge is the lip.
-    foam_source = mix(foam_source, WATER_FALL_FOAM * saturate(vol.extinction.w), falling);
+    // White water where it falls, fell or flows met, as the vertices tell.
+    // Falling water has no bed: its edge is the lip.
+    let churned = in.foam * WATER_CHURN_FOAM;
+    foam_source = max(foam_source * (1.0 - falling), churned * saturate(vol.extinction.w));
     mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
     let foam = water_foam_material(pattern_xz, foam_source, shore);
     let foam_density = foam.density;
@@ -1282,14 +1374,14 @@ fn fs_above(in: VertexOutput) -> vec4f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let foam_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let foam_sun = water_sun_radiance(foam_dir) * water_sun_occlusion(in.world_pos, foam_normal, foam_dir);
+            let foam_sun = water_sun_radiance(foam_dir) * water_sun_visibility(in.world_pos, foam_normal, foam_dir);
             foam_light += foam_sun * (0.15 + 0.85 * clamp(dot(foam_normal, foam_dir) * 0.8 + 0.2, 0.0, 1.0))
                 * mix(foam_ao, 1.0, 0.4);
             foam_light += foam_sun * pow(clamp(dot(foam_dir, -view_dir), 0.0, 1.0), 4.0)
                 * 0.4 * (1.0 - foam_solid);
         }
     } else {
-        let foam_sun = water_sun_radiance(light_dir) * water_sun_occlusion(in.world_pos, foam_normal, light_dir);
+        let foam_sun = water_sun_radiance(light_dir) * water_sun_visibility(in.world_pos, foam_normal, light_dir);
         foam_light += foam_sun * (0.15 + 0.85 * clamp(dot(foam_normal, light_dir) * 0.8 + 0.2, 0.0, 1.0))
             * mix(foam_ao, 1.0, 0.4);
         foam_light += foam_sun * pow(clamp(dot(light_dir, -view_dir), 0.0, 1.0), 4.0)

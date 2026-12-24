@@ -30,6 +30,7 @@ glam = { workspace = true }
 helio = { workspace = true }
 helio-bake = { workspace = true }
 helio-bake-host = { workspace = true }
+helio-capture = { workspace = true }
 helio-components = { workspace = true }
 helio-core = { workspace = true }
 helio-feature-api = { workspace = true }

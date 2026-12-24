@@ -1,3 +1,4 @@
+use crate::sun_reach::SunReach;
 use crate::{
     make_caustics_grid, make_top_grid, vec4_vbl, WaterSimPass, BLIT_WGSL, CASCADE_COUNT,
     MAX_SIM_VOLUMES,
@@ -407,7 +408,7 @@ impl WaterSimPass {
 
     /// The pass with the host's water settings ([`crate::WaterSettings`]):
     /// its caustic tiles' size, its underwater shafts and its wave update rate
-    /// are fixed when it is built.
+    /// are fixed when it is built. The frame's shadow maps cut the sun.
     pub fn new_for(
         device: &wgpu::Device,
         camera_buf: &wgpu::Buffer,
@@ -416,14 +417,35 @@ impl WaterSimPass {
         surface_format: wgpu::TextureFormat,
         settings: &crate::WaterSettings,
     ) -> Self {
-        let mut pass = Self::build(
-            device,
-            camera_buf,
-            internal_width,
-            internal_height,
-            surface_format,
-            settings,
-        );
+        let size = [internal_width, internal_height];
+        let sun = SunReach::maps(device);
+        Self::with_sun(device, camera_buf, size, surface_format, settings, sun)
+    }
+
+    /// [`Self::new_for`] for a graph that draws no shadow maps
+    /// (`helio_light_api::shadows_traced`): rays against the frame's meshes
+    /// cut the sun. The device has ray queries.
+    pub fn traced(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        camera_buf: &wgpu::Buffer,
+        size: [u32; 2],
+        surface_format: wgpu::TextureFormat,
+        settings: &crate::WaterSettings,
+    ) -> Self {
+        let sun = SunReach::rays(device, queue);
+        Self::with_sun(device, camera_buf, size, surface_format, settings, sun)
+    }
+
+    fn with_sun(
+        device: &wgpu::Device,
+        camera_buf: &wgpu::Buffer,
+        size: [u32; 2],
+        surface_format: wgpu::TextureFormat,
+        settings: &crate::WaterSettings,
+        sun: SunReach,
+    ) -> Self {
+        let mut pass = Self::build(device, camera_buf, size, surface_format, settings, sun);
         pass.reflection_scale = settings.reflection_scale.clamp(0.25, 1.0);
         pass.wave_update_interval =
             (settings.wave_update_rate > 0).then(|| 1.0 / settings.wave_update_rate as f32);
@@ -435,10 +457,10 @@ impl WaterSimPass {
     fn build(
         device: &wgpu::Device,
         _camera_buf: &wgpu::Buffer,
-        internal_width: u32,
-        internal_height: u32,
+        [internal_width, internal_height]: [u32; 2],
         surface_format: wgpu::TextureFormat,
         settings: &crate::WaterSettings,
+        sun: SunReach,
     ) -> Self {
         // The near caustic tile's side; the deep one's is half.
         let caustics_size = settings.caustics_resolution;
@@ -1200,7 +1222,7 @@ impl WaterSimPass {
 
         let render_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Water Render PL"),
-            bind_group_layouts: &[Some(&render_bgl)],
+            bind_group_layouts: &[Some(&render_bgl), Some(sun.layout())],
             immediate_size: 0,
         });
 
@@ -1208,23 +1230,9 @@ impl WaterSimPass {
         // the vertex stage and every helper, so the surface can only be shaded
         // one way. They used to be separate files with the whole coordinate and
         // SSR apparatus duplicated between them.
-        let surface_shader = helio_core::shader::module_with(
-            device,
-            "Water Surface Shader",
-            helio_core::include_wgsl!("../shaders/surface.wgsl"),
-            &[
-                helio_frame_api::gbuffer::SURFACE_SNIPPET,
-                helio_frame_api::gbuffer::BSDF_SNIPPET,
-                crate::WATER_VOLUME_SNIPPET,
-                helio_pass_hiz::HIZ_SNIPPET,
-                WATER_SHORE_SNIPPET,
-                helio_frame_api::lighting::sky::SKY_SNIPPET,
-                WATER_SKY_SNIPPET,
-                helio_light_api::LIGHT_LIST_SNIPPET,
-                helio_light_api::LIGHT_ZBINS_SNIPPET,
-                helio_light_api::SUN_OCCLUSION_SNIPPET,
-            ],
-        );
+        let (source, snippets) = sun.surface_shader(device);
+        let surface_shader =
+            helio_core::shader::module_with(device, "Water Surface Shader", &source, &snippets);
 
         let vbl = vec4_vbl();
 
@@ -1727,7 +1735,6 @@ impl WaterSimPass {
 
         Self {
             ocean_fft: crate::ocean_fft::LazyOcean::default(),
-            surface_queries: crate::surface_query::WaterSurfaceQueries::new(device),
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,
             water_in_view: crate::capture_schedule::WaterInView::new(),
@@ -1753,8 +1760,6 @@ impl WaterSimPass {
             depth_sampler,
             hitbox_origin: [0.0; 3],
             hitbox_prev_shift: [0.0; 3],
-            pending_drops: std::collections::VecDeque::new(),
-            drop_staged: false,
             top_vbuf,
             top_ibuf,
             surface_draws,
@@ -1797,6 +1802,7 @@ impl WaterSimPass {
             caustics_pipeline: caustics.pipeline,
             surface_pipeline,
             surface_mesh_pipeline,
+            sun,
             _pre_aa_fallback_tex: pre_aa_fallback_tex,
             pre_aa_fallback_view,
             _gbuffer_fallback_tex: gbuffer_fallback_tex,
