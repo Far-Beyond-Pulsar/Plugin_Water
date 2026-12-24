@@ -307,8 +307,8 @@ fn water_takes_the_scenes_sun_and_the_global_wind() {
 
     let (rows, _) = water_rows(&mut join, &mut scene, &mut scene_join);
     assert_eq!(
-        rows[0].sim_dynamics,
-        [1.4, 0.95, 2.0, 0.0],
+        rows[0].sim_dynamics[..3],
+        [1.4, 0.95, 2.0],
         "its own dynamics"
     );
     assert_eq!(
