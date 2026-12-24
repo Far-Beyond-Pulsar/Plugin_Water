@@ -847,6 +847,7 @@ fn make_atlas(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat) -
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -885,6 +886,7 @@ fn make_ocean_outputs(device: &wgpu::Device) -> OceanOutputs {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let displacement = make("Ultra Water Displacement");
@@ -942,6 +944,7 @@ fn make_foam_history(device: &wgpu::Device, label: &str) -> FoamHistory {
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let array = texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some("Ultra Water Foam History Array"),
