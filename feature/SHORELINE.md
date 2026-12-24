@@ -49,18 +49,16 @@ the water resources remain available but voxel shading does not evaluate the
 swash yet. The swash currently uses Ultra-Water's default 0.55 m amplitude,
 30 m wavelength, and 1.0 speed.
 
-`WaterShoreMap::from_terrain` samples every texel from a typed
-`WaterTerrainProvider` and fails if any elevation is unavailable. It computes
+`WaterShoreMap::from_terrain` samples every texel from the heights its caller
+gives and fails if any elevation is unavailable. It computes
 an exact separable Euclidean coast-distance transform with light blur, floods
 land islets smaller than 64 texels, then solves the shallow-water eikonal field
 with fast sweeping and `sqrt(g * clamp(depth, 0.3, 14))` speed. Front direction
 and coherence, curvature, Green's-law shoaling and ray-tube convergence follow
 Ultra-Water's `shoreMap.js` pipeline.
 
-Water names no terrain. Helio's voxel terrain's provider is
-`helio_presets::water_shore::VoxelShoreTerrain` (and
-`shore_map_from_voxel_planet`, which bakes with it), where the two features
-meet: it samples the voxel world's canonical `Matter::Ground` column query,
+Water names no terrain. The voxel terrain's heights are
+`helio_pass_voxel_planet::ground_height`: it samples the voxel world's canonical `Matter::Ground` column query,
 including terrain edits. For sphere-shaped planets, it follows the planet's
 radial ground column under each ocean-plane sample; for voxel planes, this is
 the exact vertical column. Keep spherical-planet maps to a local tangent patch
