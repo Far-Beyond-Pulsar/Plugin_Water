@@ -40,7 +40,6 @@
 @group(0) @binding(9) var ocean_displacement: texture_2d_array<f32>;
 @group(0) @binding(10) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(11) var shafts_tex: texture_2d<f32>;
-const UNDER_SCATTERING: f32 = 0.03;  // UnderwaterPass params.scattering (1/m)
 @group(0) @binding(20) var<uniform> sky_frame: SkyFrame;
 @group(0) @binding(21) var sky_view_lut: texture_2d<f32>;
 fn water_sky_lut(uv: vec2f) -> vec3f {
@@ -241,20 +240,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     // ── Beer-Lambert toward the in-scattered medium colour ───────────────────
-    // Ultra-Water's UnderwaterPass, as written: extinction plus a 0.03 /m
-    // scattering coefficient, towards the surface underside's deep-water
-    // colour (the same `water_sky` helpers the surface uses), darker with the
-    // camera's depth and brighter looking up towards the light.
-    let extinction = max(vol.extinction.rgb, vec3f(1e-4));
-    let sigma_t    = extinction + vec3f(UNDER_SCATTERING);
-    let transmit   = exp(-sigma_t * dist);
+    // Ultra-Water's UnderwaterPass: extinction and scattering towards the deep
+    // water's colour, which the surface's underside mirrors (`water_sky`).
+    let transmit = exp(-water_extinction(vol) * dist);
 
     let sun_dir  = normalize(vol.sun_direction.xyz);
     let sun_rad  = water_sun_radiance(sun_dir);
-    let inscatter = vol.water_color.rgb
-        * (water_sky_ambient(sun_dir) + sun_rad * max(dot(sun_dir, water_up_here), 0.0))
-        * exp(-extinction * cam_depth * 0.5)
-        * mix(0.55, 1.35, climb * 0.5 + 0.5);
+    let inscatter = water_glow(vol, sun_dir, climb, cam_depth);
 
     var color = scene * transmit + inscatter * (1.0 - transmit);
 
@@ -264,7 +256,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // The shafts buffer holds the in-scattered sun for the distance the
     // shafts pass saw; sky pixels use the same far distance it clamps to.
     color += sun_rad * upsample_shafts(uv_g, shaft_dist)
-        * (UNDER_SCATTERING * 2.0 * vol.fog_params.y);
+        * (WATER_SCATTERING * 2.0 * vol.fog_params.y);
 
     // Ramp the whole effect in across the waterline.
     return vec4f(mix(scene_raw.rgb, color, submersion), 1.0);

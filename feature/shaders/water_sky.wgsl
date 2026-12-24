@@ -1,6 +1,6 @@
 // The sky as the water sees it, shared by the surface and the underwater
 // medium so the underside and the fog are one colour. Needs the `atmosphere`
-// snippet, an `atmosphere: SkyFrame` binding, and
+// snippet, `water_volume`, an `atmosphere: SkyFrame` binding, and
 // `fn water_sky_lut(uv: vec2f) -> vec3f` sampling the sky-view LUT.
 
 /// The place whose water is lit: up there, and where it is from the eye (km).
@@ -63,4 +63,15 @@ fn water_sky_ambient(sun_dir: vec3f) -> vec3f {
         return 0.5 * sky_irradiance(sky_frame, water_up_here);
     }
     return 0.5 * sky_color(water_up_here, sun_dir);
+}
+
+/// What a ray without end sees in the water from `depth` metres under its
+/// surface: the deep water's colour, darker with the depth and brighter looking
+/// up to the light. `climb` is the ray's share upwards.
+fn water_glow(vol: WaterVolume, sun_dir: vec3f, climb: f32, depth: f32) -> vec3f {
+    return vol.water_color.rgb
+        * (water_sky_ambient(sun_dir)
+            + water_sun_radiance(sun_dir) * max(dot(sun_dir, water_up_here), 0.0))
+        * exp(-max(vol.extinction.rgb, vec3f(1e-4)) * depth * 0.5)
+        * mix(0.55, 1.35, climb * 0.5 + 0.5);
 }

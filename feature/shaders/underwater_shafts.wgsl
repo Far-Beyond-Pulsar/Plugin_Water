@@ -26,8 +26,6 @@ struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f
 @group(0) @binding(9) var caustics_deep_tex: texture_2d<f32>;
 @group(0) @binding(10) var water_interaction: texture_2d_array<f32>;
 
-/// Scattering coefficient of the water (1/m): UnderwaterPass `params.scattering`.
-const UNDER_SCATTERING: f32 = 0.03;
 /// How far the beams are traced (m): `params.shaftRange`; the host's.
 override SHAFT_RANGE: f32 = 40.0;
 /// Samples along each beam (0: no shafts); the host's.
@@ -93,7 +91,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let turn = water_turn(start.xz);
     let along = dir * turn;
     let sun = normalize(vol.sun_direction.xyz) * turn;
-    let sig_t = max(vol.extinction.rgb, vec3f(1e-4)) + vec3f(UNDER_SCATTERING);
+    let sig_t = water_extinction(vol);
     // The sun's direction of travel inside the water; a sun at or below the
     // horizon throws no shafts.
     let rs = refract(-sun, vec3f(0.0, 1.0, 0.0), 1.0 / IOR_WATER);

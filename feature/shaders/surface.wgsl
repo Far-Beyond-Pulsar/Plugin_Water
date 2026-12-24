@@ -809,12 +809,15 @@ const SSR_MAX_LEVEL:   i32 = 8;
 struct SsrResult {
     color:      vec3f,
     confidence: f32,
+    /// From the ray's start to what it met, m.
+    distance:   f32,
 }
 
 fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_water: bool) -> SsrResult {
     var result: SsrResult;
     result.color      = vec3f(0.0);
     result.confidence = 0.0;
+    result.distance   = 0.0;
 
     let near = cameras[0].position_near.w;
 
@@ -853,12 +856,12 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
 
     let hit_uv = march.pos.xy;
     let hit_depth = textureSampleLevel(depth_texture, depth_sampler, hit_uv, 0);
+    let hit_world = helio_world_from_depth(cameras[0].view_proj_inv, hit_uv, hit_depth);
     if above_water {
         // Match the planar capture's water-plane clipping. The opaque scene
         // contains the seabed too; reflecting it would bypass Beer-Lambert
         // absorption and make deep water look transparent. Underwater rays
         // intentionally retain submerged hits.
-        let hit_world = helio_world_from_depth(cameras[0].view_proj_inv, hit_uv, hit_depth);
         // A mesh surface has no rest height, and no ray goes down from it: a
         // hit below where the ray began is a bank met at the waterline, as far
         // off as the march is coarse.
@@ -888,6 +891,7 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
 
     result.color      = textureSampleLevel(scene_color, shared_samp, hit_uv, 0.0).rgb;
     result.confidence = clamp(edge_fade * dist_fade, 0.0, 1.0);
+    result.distance   = distance(hit_world, origin);
     return result;
 }
 
@@ -1455,7 +1459,6 @@ fn fs_under(in: VertexOutput) -> vec4f {
 
     let normal    = -water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
-    let screen_uv = in.position.xy * viewport.zw;
 
     let cascade_damp = shore_ocean_damp(in.surface_xz);
     let slope_variance = ocean_slope_variance(in.surface_xz, cascade_damp);
@@ -1471,32 +1474,15 @@ fn fs_under(in: VertexOutput) -> vec4f {
         above_color = sky_color(escape.xyz, light_dir);
     }
 
-    // Reflected back down onto the submerged scene.
+    // Reflected back down: what it meets on screen through the water between,
+    // and the water itself where it meets nothing known.
     let reflected_ray = reflect(view_dir, normal);
-    var below_color   = vec3f(0.0);
-
-    var confidence = 0.0;
+    var below_color   = water_glow(vol, light_dir, dot(reflected_ray, water_up_here), 0.0);
     if vol.ssr_params.x > 0.5 {
         let hit = trace_ssr(in.world_pos, reflected_ray, normal, vol, false);
-        below_color = hit.color;
-        confidence  = hit.confidence;
+        let through = exp(-water_extinction(vol) * hit.distance) * hit.confidence;
+        below_color = mix(below_color, hit.color, through);
     }
-    if confidence < 0.999 {
-        // Screen-space approximation of the submerged scene. Distortion is in
-        // view space for the same reason as the above-water path.
-        let n_view = (cameras[0].view * vec4f(normal, 0.0)).xyz;
-        let reflect_uv = clamp(
-            screen_uv + vec2f(n_view.x, -n_view.y) * vol.reflection_refraction.y,
-            vec2f(0.001),
-            vec2f(0.999),
-        );
-        let fallback = textureSampleLevel(scene_color, shared_samp, reflect_uv, 0.0).rgb;
-        below_color = mix(fallback, below_color, confidence);
-    }
-
-    // The medium's own colour, from the descriptor rather than a hardcoded tint.
-    // Full depth-based underwater extinction is #145.
-    below_color *= max(vol.water_color.rgb, vec3f(0.02));
 
     let under_view_z = max(-(cameras[0].view * vec4f(in.world_pos, 1.0)).z, cameras[0].position_near.w);
     let local_lighting = water_local_lighting(

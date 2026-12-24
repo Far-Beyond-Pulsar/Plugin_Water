@@ -50,3 +50,11 @@ fn water_volume_is_mesh(vol: WaterVolume) -> bool {
 fn water_volume_live(vol: WaterVolume) -> bool {
     return any(vol.bounds_max.xyz - vol.bounds_min.xyz > vec3f(1e-4));
 }
+
+/// What the water scatters a metre, 1/m (Ultra-Water's UnderwaterPass).
+const WATER_SCATTERING: f32 = 0.03;
+
+/// The light the water takes from a ray a metre, 1/m.
+fn water_extinction(vol: WaterVolume) -> vec3f {
+    return max(vol.extinction.rgb, vec3f(1e-4)) + vec3f(WATER_SCATTERING);
+}

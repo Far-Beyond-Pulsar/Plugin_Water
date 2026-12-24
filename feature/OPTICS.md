@@ -107,7 +107,9 @@ either way. Terrain-derived shoreline depth/travel-time is opt-in through
   medium-specific surface tags/meniscus, and view-dependent underwater
   reflection treatment. The surface draws its own underside: the sky through
   Snell's window, dimmed by Fresnel, and total internal reflection outside it,
-  with an edge as soft as the unresolved waves are rough. The fullscreen medium
+  with an edge as soft as the unresolved waves are rough. It mirrors what is on
+  screen through the water between, and the deep water's colour (`water_glow`,
+  the medium's own) where that has nothing. The fullscreen medium
   only adds the water between the eye and what is drawn.
 - Caustics use the existing global 12 m FFT slope band and fixed three-depth
   slices. Terrain-accurate receiver depth is not available without a height
