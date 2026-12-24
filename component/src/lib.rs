@@ -29,8 +29,8 @@ mod rows;
 pub use rows::*;
 
 pub mod component;
-pub mod waters;
 #[cfg(feature = "gpu")]
 pub mod live;
+pub mod waters;
 
 pub use component::*;
