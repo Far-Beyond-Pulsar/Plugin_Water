@@ -10,6 +10,7 @@
 //!use light_list
 //!use light_zbins
 //!use sun_occlusion
+//!use water_light_reach
 //
 // Water surface — above-water and underwater views.
 //
@@ -431,6 +432,44 @@ fn water_sun_specular(
     return specular * water_sun_radiance(light_dir);
 }
 
+/// How much of the sun toward `light_dir` reaches the surface at `world_pos`:
+/// what the scene's casters and the terrain let through, tinted by glass.
+fn water_sun_visibility(world_pos: vec3f, normal: vec3f, light_dir: vec3f) -> vec3f {
+    let reach = water_sun_reach(world_pos, light_dir);
+    if all(reach <= vec3f(0.0)) { return reach; }
+    return reach * water_sun_occlusion(world_pos, normal, light_dir);
+}
+
+/// The suns this pixel asked for: the glare, the light in the water and the
+/// foam share one lookup each.
+const WATER_SUNS: u32 = 4u;
+var<private> suns_asked: u32 = 0u;
+var<private> sun_asked: array<vec3f, WATER_SUNS>;
+var<private> sun_answer: array<vec3f, WATER_SUNS>;
+
+fn water_sun_reach(world_pos: vec3f, light_dir: vec3f) -> vec3f {
+    for (var i = 0u; i < suns_asked; i++) {
+        if all(sun_asked[i] == light_dir) { return sun_answer[i]; }
+    }
+    var reach = vec3f(1.0);
+    let h = light_zbin_header();
+    for (var i = 0u; i < h.dir_count; i++) {
+        let light = lights[light_zbin_dir_index(i)];
+        if light.color_intensity.w <= 0.0 { continue; }
+        let arrival = light_arrival(light, world_pos);
+        if dot(arrival.L, normalize(light_dir)) > 0.9999 {
+            reach = water_light_reach(light, arrival, world_pos);
+            break;
+        }
+    }
+    if suns_asked < WATER_SUNS {
+        sun_asked[suns_asked] = light_dir;
+        sun_answer[suns_asked] = reach;
+        suns_asked += 1u;
+    }
+    return reach;
+}
+
 fn water_sun_occlusion(world_pos: vec3f, normal: vec3f, light_dir: vec3f) -> f32 {
     if sun_occlusion_frame.info.x <= 0.0 {
         return 1.0;
@@ -470,7 +509,7 @@ fn water_eval_local_light(
     let arrival = light_arrival(light, world_pos);
     var radiance = arrival.radiance;
     if light.light_type == LIGHT_DIRECTIONAL {
-        radiance *= water_sun_occlusion(world_pos, normal, arrival.L);
+        radiance *= water_sun_visibility(world_pos, normal, arrival.L);
     }
     var out = acc;
     out.diffuse += radiance * max(dot(foam_normal, arrival.L), 0.0) / HELIO_PI;
@@ -533,13 +572,13 @@ fn water_all_sun_specular(
 ) -> vec3f {
     if sky_frame.planet.w < 0.5 {
         return water_sun_specular(normal, view_dir, fallback_light_dir, alpha, world_xz, camera_distance)
-            * water_sun_occlusion(world_pos, normal, fallback_light_dir);
+            * water_sun_visibility(world_pos, normal, fallback_light_dir);
     }
     var result = vec3f(0.0);
     for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
         let light_dir = sky_frame.directional_lights[i * 3u].xyz;
         result += water_sun_specular(normal, view_dir, light_dir, alpha, world_xz, camera_distance)
-            * water_sun_occlusion(world_pos, normal, light_dir);
+            * water_sun_visibility(world_pos, normal, light_dir);
     }
     return result;
 }
@@ -549,7 +588,7 @@ fn water_all_sun_specular(
 /// The HG term is normalized so 1.0 is isotropic — it brightens the water when
 /// looking toward the sun and darkens it looking away, which is what makes the
 /// medium read as lit rather than as a flat tint.
-fn water_inscatter(view_dir: vec3f, sun_dir: vec3f, vol: WaterVolume) -> vec3f {
+fn water_inscatter(world_pos: vec3f, normal: vec3f, view_dir: vec3f, sun_dir: vec3f, vol: WaterVolume) -> vec3f {
     // Ultra-Water weights the medium colour by ambient sky radiance and direct
     // sunlight. Keep its authored clear-water scatter values; the demo's
     // directional light carries intensity 3 and a warm tint.
@@ -558,13 +597,13 @@ fn water_inscatter(view_dir: vec3f, sun_dir: vec3f, vol: WaterVolume) -> vec3f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let light_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let light_radiance = water_sun_radiance(light_dir);
+            let light_radiance = water_sun_radiance(light_dir) * water_sun_visibility(world_pos, normal, light_dir);
             let phase = clamp(helio_hg_phase(dot(view_dir, light_dir), 0.35)
                 * 4.0 * HELIO_PI, 0.4, 2.0);
             direct += light_radiance * (0.3 + 0.7 * phase) * max(dot(light_dir, water_up_here), 0.0);
         }
     } else {
-        let sun_radiance = water_sun_radiance(sun_dir);
+        let sun_radiance = water_sun_radiance(sun_dir) * water_sun_visibility(world_pos, normal, sun_dir);
         let phase = clamp(helio_hg_phase(dot(view_dir, sun_dir), 0.35)
             * 4.0 * HELIO_PI, 0.4, 2.0);
         direct = sun_radiance * (0.3 + 0.7 * phase) * max(dot(sun_dir, water_up_here), 0.0);
@@ -1131,6 +1170,13 @@ fn water_falling(face: vec3f) -> f32 {
     return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, face.y);
 }
 
+/// Where on screen a ray that enters the water at `uv` is once it has come
+/// `offset` metres off its straight course.
+fn water_refracted_uv(uv: vec2f, offset: vec2f, lens: vec2f) -> vec2f {
+    let limit = vec2f(REFRACTION_MAX_OFFSET);
+    return clamp(uv + clamp(offset, -limit, limit) * lens, vec2f(0.001), vec2f(0.999));
+}
+
 fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
@@ -1195,20 +1241,20 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let n_view   = (cameras[0].view * vec4f(normal, 0.0)).xyz;
 
     let bend = 1.0 - 1.0 / max(vol.sim_params.x, 1.0);
-    let world_offset = clamp(
-        n_view.xy * path_direct * bend * vol.reflection_refraction.y,
-        vec2f(-REFRACTION_MAX_OFFSET),
-        vec2f(REFRACTION_MAX_OFFSET),
-    );
+    let tilt = n_view.xy * bend * vol.reflection_refraction.y;
 
     // World offset at `view_z` → screen offset. `proj[0][0]` / `proj[1][1]` carry
     // the focal length and aspect, so dividing by view depth makes the
     // distortion perspective-correct: it no longer grows as the camera walks
     // away. View-space Y is up and UV Y is down, hence the flip.
-    let focal  = vec2f(cameras[0].proj[0][0], cameras[0].proj[1][1]);
-    let offset = vec2f(world_offset.x, -world_offset.y) * focal * 0.5 / view_z;
+    let lens = vec2f(cameras[0].proj[0][0], -cameras[0].proj[1][1]) * 0.5 / view_z;
 
-    var refract_uv = clamp(screen_uv + offset, vec2f(0.001), vec2f(0.999));
+    // The ray is that far off only after `path_direct` metres. What the first
+    // look finds nearer than that (a leg of a pier beside open water) the ray
+    // passed before it had come so far: look again where it was by then.
+    let first_uv = water_refracted_uv(screen_uv, tilt * path_direct, lens);
+    let first_path = water_path_length(first_uv, in.world_pos, vol);
+    var refract_uv = water_refracted_uv(screen_uv, tilt * min(path_direct, first_path), lens);
 
     // Foreground rejection: if the offset landed on something nearer than the
     // water surface — a rock breaking the waterline, a hull, a character — that
@@ -1239,7 +1285,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Medium ───────────────────────────────────────────────────────────────
     let transmittance = water_transmittance(path, vol);
-    let inscatter     = water_inscatter(view_dir, light_dir, vol);
+    let inscatter     = water_inscatter(in.world_pos, normal, view_dir, light_dir, vol);
     // A restrained crest lift uses the existing medium color; no unrelated
     // caustics or legacy volume parameter is repurposed as an SSS control.
     // Ultra-Water's SSS (uSSS = 1.6, 0.06, 0.05): sunlight glowing through
@@ -1252,7 +1298,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let light_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let sun_vis = water_sun_occlusion(in.world_pos, normal, light_dir);
+            let sun_vis = water_sun_visibility(in.world_pos, normal, light_dir);
             let sss_sun = water_sun_radiance(light_dir) * sun_vis;
             let n_dot_l = dot(normal, light_dir);
             let sss_k1 = 1.6 * crest_h
@@ -1263,7 +1309,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
                 + 0.05 * max(n_dot_l, 0.0) * vol.water_color.rgb * sss_sun;
         }
     } else {
-        let sun_vis = water_sun_occlusion(in.world_pos, normal, light_dir);
+        let sun_vis = water_sun_visibility(in.world_pos, normal, light_dir);
         let sss_sun = water_sun_radiance(light_dir) * sun_vis;
         let n_dot_l = dot(normal, light_dir);
         let sss_k1 = 1.6 * crest_h
@@ -1340,14 +1386,14 @@ fn fs_above(in: VertexOutput) -> vec4f {
     if sky_frame.planet.w >= 0.5 {
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let foam_dir = sky_frame.directional_lights[i * 3u].xyz;
-            let foam_sun = water_sun_radiance(foam_dir) * water_sun_occlusion(in.world_pos, foam_normal, foam_dir);
+            let foam_sun = water_sun_radiance(foam_dir) * water_sun_visibility(in.world_pos, foam_normal, foam_dir);
             foam_light += foam_sun * (0.15 + 0.85 * clamp(dot(foam_normal, foam_dir) * 0.8 + 0.2, 0.0, 1.0))
                 * mix(foam_ao, 1.0, 0.4);
             foam_light += foam_sun * pow(clamp(dot(foam_dir, -view_dir), 0.0, 1.0), 4.0)
                 * 0.4 * (1.0 - foam_solid);
         }
     } else {
-        let foam_sun = water_sun_radiance(light_dir) * water_sun_occlusion(in.world_pos, foam_normal, light_dir);
+        let foam_sun = water_sun_radiance(light_dir) * water_sun_visibility(in.world_pos, foam_normal, light_dir);
         foam_light += foam_sun * (0.15 + 0.85 * clamp(dot(foam_normal, light_dir) * 0.8 + 0.2, 0.0, 1.0))
             * mix(foam_ao, 1.0, 0.4);
         foam_light += foam_sun * pow(clamp(dot(light_dir, -view_dir), 0.0, 1.0), 4.0)

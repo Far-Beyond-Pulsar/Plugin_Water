@@ -8,7 +8,7 @@
 //! same hint transparent meshes give for their coverage.
 //!
 //! Reads the surface depth `WaterSimPass` publishes as
-//! [`COVER_DEPTH`]; a pixel the surface draw wrote is water.
+//! [`WATER_SURFACE_DEPTH`]; a pixel the surface draw wrote is water.
 //!
 //! A member only while the scene holds water, so a frame without water has
 //! no mask from it (the resolve then does no coverage work). Where the
@@ -18,7 +18,10 @@
 
 use helio_core::graph::{ResourceBuilder, ResourceSize};
 use helio_core::{PassContext, RenderPass, ResourceKey, Result as HelioResult};
-use helio_frame_api::depth::COVER_DEPTH;
+
+/// Graph key of the water surface's own depth ([`crate::WaterSimPass`] writes
+/// it): non-zero (reverse-Z) where the surface drew this frame.
+pub const WATER_SURFACE_DEPTH: &str = "water_surface_depth";
 
 /// The frame's reactive mask, which the temporal resolve reads.
 const MASK: &str = helio_frame_api::color::REACTIVE_MASK;
@@ -170,7 +173,7 @@ impl RenderPass for WaterReactivityPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let Some(depth) = ctx.registry.get(ResourceKey::new(COVER_DEPTH)) else {
+        let Some(depth) = ctx.registry.get(ResourceKey::new(WATER_SURFACE_DEPTH)) else {
             return Ok(());
         };
         let depth: &wgpu::TextureView = depth;
