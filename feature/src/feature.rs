@@ -52,15 +52,17 @@ impl Feature for WaterFeature {
                 "Passes: Overlays",
                 "Simulates and draws water volumes.",
                 |build| {
-                    let (iw, ih) = build.env.internal_size();
-                    let pass = WaterSimPass::new_for(
-                        build.env.device,
-                        build.env.camera_buffer,
-                        iw,
-                        ih,
-                        build.env.scene_format(),
-                        &crate::water_settings(build.env),
-                    );
+                    let traced = helio_light_api::shadows_traced(build.env);
+                    let settings = crate::water_settings(build.env);
+                    let env = &*build.env;
+                    let (device, camera, format) =
+                        (env.device, env.camera_buffer, env.scene_format());
+                    let (iw, ih) = env.internal_size();
+                    let pass = if traced {
+                        WaterSimPass::traced(device, env.queue, camera, [iw, ih], format, &settings)
+                    } else {
+                        WaterSimPass::new_for(device, camera, iw, ih, format, &settings)
+                    };
                     build.graph.add_pass(Box::new(pass));
                     // Drawn over the lit scene and not in its depth: fog ends at it,
                     // and the clouds in front of it go back over it.
