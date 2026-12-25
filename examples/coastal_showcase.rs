@@ -353,21 +353,6 @@ impl ApplicationHandler for App {
             water.sun_direction = [direction.x, direction.y, direction.z, sun_intensity];
         }
 
-        // NNE wind, Beaufort 4.
-        // wave_scale=0.45 => primary swell wavelength ~28m in the 240m domain.
-        // wave_speed=1.0 => phase velocity ~15 m/s for the primary swell.
-        // wind_strength=1.5 drives ~0.4m significant wave height.
-        // wave_spring=0.04 => sqrt(0.04) * 112.5 m/s = ~22 m/s -- realistic ocean swell.
-        // wave_damping=0.990 => moderate decay: waves persist ~2 s before damping out.
-        if let Some(water) = renderer.offered(WATER_CONTROL) {
-            water.apply(|sim| {
-                sim.set_wind([0.97, 0.14], 1.5);
-                sim.set_wave_scale(0.45);
-                sim.set_wave_speed(1.0);
-                sim.set_sim_dynamics(0.04, 0.990);
-            });
-        }
-
         coast_scene::build(&mut scene_db.world, Path::new(&assets), &device, &queue)
             .expect("coastal scan scene");
         if let Some(water) = renderer.offered(WATER_CONTROL) {

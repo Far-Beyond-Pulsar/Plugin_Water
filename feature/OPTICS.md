@@ -37,7 +37,7 @@ state is still not part of Helio's surface contract.
 The rendered surface, underwater fog boundary, underwater shafts,
 and sparse surface queries now use one shared shore-surface WGSL helper. It
 combines the same three geometric FFT bands, shore-depth damping, authored shore
-wave displacement, and volume-local interaction height; the 2.1 m capillary
+wave displacement, and what was done to the water (`changes.rs`); the 2.1 m capillary
 band remains slope/roughness only. Surface vertices choose LOD from their grid
 cell size. Underwater queries use stable LOD 0 instead of pixel-derivative LOD,
 so changing fullscreen footprints do not shimmer the interface; fog uses four
@@ -85,11 +85,9 @@ its tag-aware underwater compositing behavior.
 A volume row supplies the water's height and optical parameters. An ocean
 (the default) is not capped by its XZ AABB: the surface, the caustics field and
 the underwater surface query reach the horizon. A bounded volume (a lake or
-pool, `world_phase.z` = 1, `WaterVolumeComponent::bounded`) draws its surface,
+pool, `shape.z` = 1, `WaterVolumeComponent::bounded`) draws its surface,
 submerges the camera and lights caustics only inside its box
-(`water_volume_covers` / `water_volume_contains` in `water_volume.wgsl`). The
-row's local interaction heightfield remains confined to its authored XZ bounds
-either way. Terrain-derived shoreline depth/travel-time is opt-in through
+(`water_volume_covers` / `water_volume_contains` in `water_volume.wgsl`). Terrain-derived shoreline depth/travel-time is opt-in through
 `WaterShoreMap`, since generic Helio scenes do not expose a terrain-height query.
 
 ## Remaining Ultra-Water differences

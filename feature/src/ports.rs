@@ -4,8 +4,9 @@ use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, Ports, Texture, Va
 use helio_frame_api::lighting::sky::{SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_VIEW};
 use helio_frame_api::{color, depth, gbuffer, media};
 
+use crate::changes::{ChangedWater, CHANGED_WATERS, CHANGES};
 use crate::places::{PLACES, ROUND_WATERS};
-use crate::{RoundWater, WaterControl, WATER_CONTROL, WATER_HITBOXES, WATER_VOLUMES};
+use crate::{RoundWater, WaterControl, WATER_CONTROL, WATER_VOLUMES};
 
 #[derive(Clone, Copy)]
 pub(crate) struct WaterSimPorts {
@@ -24,7 +25,8 @@ pub(crate) struct WaterSimPorts {
     pub volumes: Port<Buffer>,
     /// Which of the volumes are round.
     pub rounds: Opt<Value<Vec<RoundWater>>>,
-    pub hitboxes: Port<Buffer>,
+    /// What was done to them.
+    pub changed: Opt<Value<Vec<ChangedWater>>>,
     pub lights: Port<Buffer>,
     pub surface_vertices: Port<Buffer>,
     pub surface_indices: Port<Buffer>,
@@ -47,7 +49,7 @@ pub(crate) struct WaterSimPorts {
     pub shore_params: Port<Buffer>,
     /// Where the waters lie, for every shader that asks.
     pub places: Port<Buffer>,
-    pub simulation: Port<Value<wgpu::Texture>>,
+    pub changes: Port<Texture>,
 }
 
 impl Ports for WaterSimPorts {
@@ -63,7 +65,7 @@ impl Ports for WaterSimPorts {
         let aerial_transmittance = io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE);
         let volumes = io.scene(WATER_VOLUMES);
         let rounds = io.payload(ROUND_WATERS);
-        let hitboxes = io.scene(WATER_HITBOXES);
+        let changed = io.payload(CHANGED_WATERS);
         let lights = io.scene(helio_light_api::SCENE_LIGHTS);
         let surface_vertices = io.scene(helio_water_api::SURFACE_VERTICES);
         let surface_indices = io.scene(helio_water_api::SURFACE_INDICES);
@@ -92,7 +94,7 @@ impl Ports for WaterSimPorts {
             aerial_transmittance,
             volumes,
             rounds,
-            hitboxes,
+            changed,
             lights,
             surface_vertices,
             surface_indices,
@@ -113,7 +115,7 @@ impl Ports for WaterSimPorts {
             shore_fields: io.publish("shore_fields", helio_water_api::SHORE_FIELDS),
             shore_params: io.publish("shore_params", helio_water_api::SHORE_PARAMS),
             places: io.publish("places", PLACES),
-            simulation: io.publish("simulation", crate::WATER_SIMULATION),
+            changes: io.publish("changes", CHANGES),
         }
     }
 }

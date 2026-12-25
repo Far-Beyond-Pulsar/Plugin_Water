@@ -1,5 +1,6 @@
 //! Where a volume's water is, for whatever floats or swims in it
-//! ([`pulsar_liquids`]) and for what draws it ([`publish_rounds`]).
+//! ([`pulsar_liquids`]) and for what draws it ([`publish_rounds`],
+//! [`publish_changes`]).
 //!
 //! On a planet a volume lies as the ground there does: its surface is round
 //! the planet's centre. An ocean goes all the way round it, at the height its
@@ -28,6 +29,8 @@ const INSIDE: f64 = 0.5;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub surface: Surface,
+    /// Upright there, headed as its object is. Flat water is not turned.
+    pub rotation: DQuat,
     /// None for an ocean.
     pub basin: Option<Basin>,
     /// How far below and above the water at rest the volume goes.
@@ -80,6 +83,7 @@ pub fn place(volume: &WaterVolumeComponent, at: DMat4, gravity: &Gravity) -> Pla
     });
     Place {
         surface,
+        rotation,
         basin,
         below: half.y + rise,
         above: half.y - rise,
@@ -92,16 +96,16 @@ struct Placed<'a> {
     object: Entity,
     volume: &'a WaterVolumeComponent,
     place: Place,
+    /// Its surface is a mesh.
+    mesh: bool,
 }
 
-/// Every enabled volume in `world`. One whose surface is a mesh is not here:
-/// the mesh says how it looks, not what is under it.
+/// Every enabled volume in `world`.
 fn placed(world: &World) -> impl Iterator<Item = Placed<'_>> {
     let mut gravity = None;
     let volumes = world.query::<(&WaterVolumeComponent, &ComponentOwner)>();
     volumes.filter_map(move |(instance, (volume, owner))| {
-        let mesh = volume.has_surface_mesh() || !volume.surface_file.trim().is_empty();
-        if !volume.enabled || mesh || !attachments::is_enabled(world, instance) {
+        if !volume.enabled || !attachments::is_enabled(world, instance) {
             return None;
         }
         let object = owner.entity();
@@ -117,13 +121,16 @@ fn placed(world: &World) -> impl Iterator<Item = Placed<'_>> {
             object,
             volume,
             place: place(volume, at, gravity),
+            mesh: volume.has_surface_mesh() || !volume.surface_file.trim().is_empty(),
         })
     })
 }
 
-/// The water of every volume in `world`.
+/// The water of every volume in `world`. One whose surface is a mesh has none:
+/// the mesh says how it looks, not what is under it.
 pub fn waters(world: &World, waters: &mut Liquids) {
-    waters.still.extend(placed(world).map(|placed| Pool {
+    let still = placed(world).filter(|placed| !placed.mesh);
+    waters.still.extend(still.map(|placed| Pool {
         object: placed.object,
         liquid: WATER,
         surface: placed.place.surface,
@@ -146,10 +153,42 @@ pub fn publish_rounds(
     Some(std::sync::Arc::new(rounds))
 }
 
+/// What was done to the volumes' water ([`helio_water_api::SurfaceChange`]), for
+/// the pass that draws them. A mesh shows it by itself.
+#[cfg(feature = "gpu")]
+pub fn publish_changes(
+    world: &World,
+    _problems: &mut Vec<String>,
+) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    use helio_water_api::SurfaceChange;
+    let mut changes = world.query::<&SurfaceChange>().peekable();
+    changes.peek()?;
+    let rows: std::collections::HashMap<Entity, u32> = placed(world)
+        .filter(|placed| !placed.mesh)
+        .map(|placed| (placed.object, placed.instance.index()))
+        .collect();
+    let changed: Vec<_> = changes
+        .filter_map(|(object, change)| {
+            let at = world_matrix_of(world, object)?;
+            let (_, rotation, position) = at.to_scale_rotation_translation();
+            Some(helio_pass_water_sim::ChangedWater {
+                row: *rows.get(&change.of)?,
+                position,
+                rotation,
+                squares: change.squares.clone(),
+                behind: change.behind,
+            })
+        })
+        .collect();
+    (!changed.is_empty()).then(|| std::sync::Arc::new(changed) as _)
+}
+
 #[cfg(feature = "gpu")]
 fn round(placed: &Placed) -> Option<helio_pass_water_sim::RoundWater> {
+    use helio_pass_water_sim::Extent;
     let Place {
         surface,
+        rotation,
         basin,
         below,
         above,
@@ -163,10 +202,14 @@ fn round(placed: &Placed) -> Option<helio_pass_water_sim::RoundWater> {
         radius,
         below,
         above,
-        lake: basin.map(|basin| helio_pass_water_sim::Lake {
-            rotation: basin.rotation,
-            half: glam::DVec2::new(basin.half.x, basin.half.z),
-        }),
+        extent: match basin {
+            _ if placed.mesh => Extent::Mesh(rotation),
+            Some(basin) => Extent::Lake(helio_pass_water_sim::Lake {
+                rotation: basin.rotation,
+                half: glam::DVec2::new(basin.half.x, basin.half.z),
+            }),
+            None => Extent::Sea,
+        },
         waves: placed.volume.wave_amplitude,
         caustics: placed.volume.caustics_enabled,
     })
@@ -261,5 +304,34 @@ mod tests {
         let at = DMat4::from_rotation_translation(turn, middle);
         let basin = super::place(&lake, at, &planet()).basin.unwrap();
         assert!(basin.rotation.angle_between(turn) < 1e-6);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_mesh_on_a_planet_stands_as_its_object_does() {
+        use helio_pass_water_sim::Extent;
+        let sheet = WaterVolumeComponent {
+            bounded: true,
+            ..Default::default()
+        };
+        let middle = planet().wells[0].centre + DVec3::Z * (RADIUS + 20.0);
+        let turn = DQuat::from_rotation_arc(DVec3::Y, DVec3::Z) * DQuat::from_rotation_y(1.0);
+        let mut placed = Placed {
+            instance: Entity::DANGLING,
+            object: Entity::DANGLING,
+            volume: &sheet,
+            place: place(
+                &sheet,
+                DMat4::from_rotation_translation(turn, middle),
+                &planet(),
+            ),
+            mesh: true,
+        };
+        let Extent::Mesh(stands) = round(&placed).unwrap().extent else {
+            panic!("a surface with a mesh is drawn as one");
+        };
+        assert!(stands.angle_between(turn) < 1e-6);
+        placed.mesh = false;
+        assert!(matches!(round(&placed).unwrap().extent, Extent::Lake(_)));
     }
 }

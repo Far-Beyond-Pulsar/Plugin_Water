@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use water_volume
 //!use water_place
+//!use water_change
 //!use water_pick
 
 // The light water focuses onto what lies under it (caustics), at each pixel:
@@ -20,6 +21,8 @@
 @group(1) @binding(2) var water_caustics: texture_2d<f32>;
 @group(1) @binding(3) var water_caustics_deep: texture_2d<f32>;
 @group(1) @binding(4) var caustics_sampler: sampler;
+// What was done to the waters (`changes.rs`).
+@group(1) @binding(5) var water_changes: texture_2d_array<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -57,7 +60,7 @@ fn water_caustics_light(world_pos: vec3<f32>) -> vec3<f32> {
     let vol = volumes[over];
     let at = water_at(world_pos);
     let depth = -at.y;
-    if vol.caustics_params.x <= 0.5 {
+    if vol.caustics_params.x <= 0.5 || water_is_dry(at) {
         return vec3<f32>(0.0);
     }
     let uv = fract((at.xz + water.phase[2]) / 12.0);

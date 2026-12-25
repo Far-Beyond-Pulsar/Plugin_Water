@@ -158,7 +158,8 @@ impl WaterInView {
     /// ([`reach::judge`]); everything until two readbacks of the volumes
     /// agree (nothing known yet, or a volume is moving). `margin_of` is the
     /// surface's displacement for a volume of the given wave amplitude.
-    /// Without the round waters, `rounds`.
+    /// Without the round waters, `rounds`, but for the meshes: one reaches as
+    /// far from its object whichever way is up.
     pub(super) fn reach(
         &self,
         rounds: &[RoundWater],
@@ -169,8 +170,9 @@ impl WaterInView {
     ) -> Reach {
         match &self.reach_rows {
             Some((row_origin, rows)) if self.reach_settled >= 1 => {
-                let flat = |row: &&ReachRow| !rounds.iter().any(|round| round.row == row.source);
-                let rows: Vec<ReachRow> = rows.iter().filter(flat).copied().collect();
+                let round = |row: &ReachRow| rounds.iter().any(|round| round.row == row.source);
+                let judged = rows.iter().filter(|row| row.mesh || !round(row));
+                let rows: Vec<ReachRow> = judged.copied().collect();
                 reach::judge(&rows, *row_origin, planes, origin, eye, margin_of)
             }
             _ => Reach::ALL,
@@ -227,10 +229,10 @@ fn mirrored_surface(
 }
 
 /// A placed row's world bounds; `None` for an empty row (no extent) and for a
-/// volume whose surface is a mesh (`world_phase.w`): the capture mirrors the
+/// volume whose surface is a mesh (`shape.w`): the capture mirrors the
 /// flat surface's plane, which a mesh surface does not reflect from.
 fn placed(row: &GpuWaterVolume, origin: DVec3) -> Option<PlacedVolume> {
-    if row.world_phase[3] > 0.5 {
+    if row.shape[3] > 0.5 {
         return None;
     }
     let min = DVec3::new(
@@ -251,7 +253,7 @@ fn placed(row: &GpuWaterVolume, origin: DVec3) -> Option<PlacedVolume> {
         source: row.source_row(),
         min: min + origin,
         max: max + origin,
-        bounded: row.world_phase[2] >= 0.5,
+        bounded: row.shape[2] >= 0.5,
         surface: f64::from(row.bounds_max[3]) + origin.y,
     })
 }
@@ -285,7 +287,7 @@ mod tests {
         let mut row = GpuWaterVolume::zeroed();
         row.bounds_min = [-5.0, -15.0, -55.0, 0.0];
         row.bounds_max = [5.0, -5.0, -45.0, -8.0];
-        row.world_phase[2] = 1.0;
+        row.shape[2] = 1.0;
         let lake = placed(&row, origin).expect("placed");
         assert_eq!(
             mirrored_surface(&[lake], &[], &planes, origin, 1000.0),
@@ -336,7 +338,7 @@ mod tests {
         row.bounds_min = [-5.0, -5.0, -5.0, 0.0];
         row.bounds_max = [5.0, 5.0, 5.0, 0.0];
         assert!(placed(&row, DVec3::ZERO).is_some());
-        row.world_phase[3] = 4.0;
+        row.shape[3] = 4.0;
         assert!(placed(&row, DVec3::ZERO).is_none());
     }
 
@@ -348,7 +350,7 @@ mod tests {
         let mut row = GpuWaterVolume::zeroed();
         row.bounds_min = [-5.0, -5.0, 45.0, 0.0];
         row.bounds_max = [5.0, 5.0, 55.0, 0.0];
-        row.world_phase[2] = 1.0;
+        row.shape[2] = 1.0;
         let rows = vec![ReachRow::of(&row).unwrap()];
         let mut gate = WaterInView::new();
         let none = |_: f32| 0.0;

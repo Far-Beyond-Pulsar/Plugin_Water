@@ -192,34 +192,16 @@ fn water_geometric_displacement(world_xz: vec2f, cell_size: f32, force_lod0: boo
     return displacement;
 }
 
-/// Volume-local interaction height at the same undisplaced XZ used by the mesh.
-fn water_interaction_height(world_xz: vec2f, vol: WaterVolume, vol_index: u32) -> f32 {
-    // (What moves through water ripples the flat only, `interaction.wgsl`.)
-    if water_is_round() { return 0.0; }
-    let extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
-    let uv = (world_xz - vol.bounds_min.xz) / extent;
-    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 0.0; }
-    return textureSampleLevel(water_interaction, water_samp, uv, i32(vol_index * 3u), 0.0).r
-        * water_wave_amplitude(vol);
-}
-
-fn water_surface_height_offset(
-    world_xz: vec2f,
-    vol: WaterVolume,
-    vol_index: u32,
-    cell_size: f32,
-    force_lod0: bool,
-) -> f32 {
+fn water_surface_height_offset(world_xz: vec2f, cell_size: f32, force_lod0: bool) -> f32 {
     return water_geometric_displacement(world_xz, cell_size, force_lod0).y
-        + water_interaction_height(world_xz, vol, vol_index);
+        + water_change(world_xz).height;
 }
 
 /// The interface's height above the water at rest. Four fixed-point steps invert the lateral
-/// choppiness before evaluating vertical displacement and interaction.
+/// choppiness before evaluating the vertical displacement, and what was done
+/// to the water.
 fn water_surface_height_at(
     world_xz: vec2f,
-    vol: WaterVolume,
-    vol_index: u32,
     cell_size: f32,
     force_lod0: bool,
     inversion_steps: u32,
@@ -229,5 +211,5 @@ fn water_surface_height_at(
         let displacement = water_geometric_displacement(param_xz, cell_size, force_lod0);
         param_xz = world_xz - displacement.xz;
     }
-    return water_surface_height_offset(param_xz, vol, vol_index, cell_size, force_lod0);
+    return water_surface_height_offset(param_xz, cell_size, force_lod0);
 }

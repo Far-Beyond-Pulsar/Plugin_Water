@@ -87,16 +87,20 @@ with the eye and is moved on after 64 m or 1% of the radius, its waves
 with it, so nothing is stretched near the eye on any side of the planet. Flat water has a curve of zero, so
 one path draws both. The rings of the grid reach to the horizon seen from the eye's height.
 
+A surface given as a mesh (below) is not laid on the sphere: it keeps its shape, stands on the
+ground where its object is and is headed as the object is. Its ripples, foam and falls follow
+the ground's up there (`water_turn`, `water_up` in `water_place.wgsl`).
+
 Round water reflects the sky and the screen: it has no plane to mirror the scene
-in. Nothing that moves through it makes ripples yet, and its waves do not break on its shores.
+in. Its waves do not break on its shores.
 
 ## Surfaces given as meshes (rivers)
 
 A volume's surface is a flat rest height (an ocean, or a lake inside its box)
 unless `WaterVolumeComponent::surface_file` names a `.watersurface` file
 (`helio-water-api::surface`: vertices `[x, y, z, depth]` in the owner's space and
-triangle indices). Then the surface is that mesh, placed at the owner's position:
-a river that falls along its course. The file decodes on a SceneDB worker into two
+triangle indices). Then the surface is that mesh, placed at the owner's position
+(on a planet, turned as the owner is too): a river that falls along its course. The file decodes on a SceneDB worker into two
 pools (`water_surface_vertices`, `water_surface_indices`, with their `::handles`
 tables by the volume's row); the surface pass draws every mesh surface in one
 non-indexed draw over the index pool (`vs_mesh` finds each index's volume by its
@@ -117,14 +121,15 @@ the same draw show it. A change uploads the whole mesh.
 
 ## Water simulation and GPU profiling
 
-The FFT ocean provides wind-driven waves. Bodies that move through a flat volume drive
-a separate shallow-water heightfield. The water feature classifies the live
-volume rows on the GPU and dispatches one interaction layer per live slot; a volume
-whose surface is a mesh has none.
-A retired slot is cleared once. Diagnostic layers keep their three-layer
-stride so existing readers can still find each slot's interaction layer.
+The FFT ocean provides wind-driven waves. What happens in a water beyond them (a boat's
+wake, a splash, a hole dug in its bed) is not simulated here: whoever simulates it (the
+fluids plugin) puts a `helio_water_api::SurfaceChange` on an object, squares of points that
+say how far the water stands off its rest, where it is foam and where there is none. The
+feature draws the changes of up to four waters into maps around the eye (`changes.rs`), three
+levels of 512² out to 2 km, only while a water has any; the surface, the caustics, the
+spray, the underwater fog and shafts all read them.
 
-The graph's `WaterSim` timing contains the `Water: FFT`, `Water: interaction`,
+The graph's `WaterSim` timing contains the `Water: FFT`, `Water: changes`,
 `Water: caustics`, and `Water: surface` GPU subscopes. The planar reflection
 runs in the earlier mirrored view and has separate view-graph timings.
 

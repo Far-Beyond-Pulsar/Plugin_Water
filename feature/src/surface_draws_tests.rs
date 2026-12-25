@@ -1,14 +1,17 @@
 //! The flat surfaces of two volumes, drawn on a GPU by the real grid, draw
 //! writer (`surface_draws.wgsl`) and vertex stage (`vs_main`), seen over one
-//! another; a probe fragment stage writes which surface each pixel shows.
+//! another, and a mesh on a planet (`vs_mesh`); a probe fragment stage writes
+//! which surface each pixel shows.
 
 use bytemuck::Zeroable;
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use helio_core::{CommandRecorder, GpuCameraUniforms, RenderCmds};
+use helio_water_api::{ChangePoint, ChangedSquare, SurfaceVertex};
 use wgpu::util::DeviceExt;
 
 use super::SurfaceDraws;
-use crate::places::{From, RoundWater, WaterPlaces};
+use crate::changes::{ChangeMaps, ChangedWater};
+use crate::places::{Extent, From, RoundWater, WaterPlaces};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
 const SIZE: u32 = 256;
@@ -23,6 +26,7 @@ const PROBE: &str = r#"
 fn fs_probe(in: VertexOutput) -> @location(0) vec4f {
     let vol = volumes[in.vol_index];
     water_take(vol);
+    if water_change(in.surface_xz).hole > WATER_HOLE { discard; }
     let whole = water_is_round() && !water.bounded;
     if !whole && (any(in.surface_xz < water.lo) || any(in.surface_xz > water.hi)) {
         discard;
@@ -30,14 +34,35 @@ fn fs_probe(in: VertexOutput) -> @location(0) vec4f {
     return vec4f(f32(in.vol_index) + 1.0, in.world_pos.y, vol.water_color.x,
         select(0.0, 1.0, water_reflects_capture(vol)));
 }
+
+@fragment
+fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
+    water_take(volumes[in.vol_index]);
+    water_up_here = water_up(in.world_pos);
+    let face = water_face(in.world_pos);
+    let told = water_turn(in.surface_xz) * normalize(vec3f(-in.slope.x, 1.0, -in.slope.y));
+    return vec4f(f32(in.vol_index) + 1.0, in.world_pos.y, distance(face, told), water_falling(face));
+}
 "#;
+
+/// What is drawn of the rows.
+enum Draw<'a> {
+    /// Flat surfaces, by the written indirect draws.
+    Written,
+    /// Flat surfaces, by every index of the grid for each row.
+    WholeGrid,
+    /// The mesh of the first row. A pixel shows the row + 1, the surface's
+    /// height, how far the triangle's normal is from the one its vertices
+    /// tell, and how much it falls.
+    Mesh(&'a [SurfaceVertex], &'a [u32]),
+}
 
 fn lake(x: [f32; 2], z: [f32; 2], rest: f32, color: f32) -> GpuWaterVolume {
     let mut row = GpuWaterVolume::zeroed();
     row.bounds_min = [x[0], rest - 2.0, z[0], 0.0];
     row.bounds_max = [x[1], rest + 2.0, z[1], rest];
     row.water_color[0] = color;
-    row.world_phase[2] = 1.0;
+    row.shape[2] = 1.0;
     row
 }
 
@@ -142,32 +167,48 @@ fn texture(
     })
 }
 
-/// Renders the flat surfaces of `rows`, the capture mirrored about height
-/// `plane`: by the written indirect draws, or (`whole_grid`) by every index of
-/// the grid for each row. Returns the pixels and each row's index count.
+/// Renders the surfaces of `rows`, the capture mirrored about height `plane`.
+/// Returns the pixels and each flat row's index count.
 fn render(
     gpu: &Gpu,
     rows: &[GpuWaterVolume],
     rounds: &[RoundWater],
     plane: f32,
-    whole_grid: bool,
+    what: Draw,
+) -> (Vec<[f32; 4]>, Vec<u32>) {
+    render_changed(gpu, rows, rounds, &[], plane, what)
+}
+
+/// The same with what was done to the waters.
+fn render_changed(
+    gpu: &Gpu,
+    rows: &[GpuWaterVolume],
+    rounds: &[RoundWater],
+    changed: &[ChangedWater],
+    plane: f32,
+    what: Draw,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
     let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
     let source = format!("{surface}\n{PROBE}");
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
+    let grid = [Some(crate::vec4_vbl())];
+    let (vertex_stage, probe, buffers) = match what {
+        Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
+        _ => ("vs_main", "fs_probe", &grid[..]),
+    };
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: None,
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[Some(crate::vec4_vbl())],
+            entry_point: Some(vertex_stage),
+            buffers,
             compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_probe"),
+            entry_point: Some(probe),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::TextureFormat::Rgba32Float.into())],
         }),
@@ -205,7 +246,9 @@ fn render(
         origin,
         eye: origin + EYE.as_dvec3(),
     };
-    places.prepare(&gpu.queue, rounds, from, |_| 0.0);
+    let mut maps = ChangeMaps::new(device);
+    let mapped = maps.prepare((device, &gpu.queue), changed, from);
+    places.prepare(&gpu.queue, rounds, &mapped, from, |_| 0.0);
     let places = places.buffer();
     let shore_params = storage(&[0u8; 32]);
     let view_of = |layers| {
@@ -221,10 +264,9 @@ fn render(
             ..Default::default()
         })
     };
-    // A flat sea: zeroed spectrum, interaction and shore fields.
+    // A flat sea: zeroed spectrum and shore fields.
     let displacement = view_of(4);
     let slopes = view_of(4);
-    let interaction = view_of(3 * MAX_SIM_VOLUMES);
     let shore = view_of(2);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
@@ -243,24 +285,49 @@ fn render(
             resource: wgpu::BindingResource::TextureView(view),
         }
     }
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            buffer(0, &cameras),
-            buffer(1, &volumes),
+    let both = [
+        buffer(0, &cameras),
+        buffer(1, &volumes),
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::Sampler(&sampler),
+        },
+        view(12, &slopes),
+        buffer(14, places),
+    ];
+    let pools: [Vec<u8>; 4] = match what {
+        Draw::Mesh(vertices, indices) => {
+            let mut handles = [[[0u32; 2]; MAX_SIM_VOLUMES as usize]; 2];
+            let row = rows[0].shape[3] as usize - 1;
+            handles[0][row][1] = vertices.len() as u32;
+            handles[1][row][1] = indices.len() as u32;
+            [
+                bytemuck::cast_slice(vertices).to_vec(),
+                bytemuck::cast_slice(indices).to_vec(),
+                bytemuck::cast_slice(&handles[0]).to_vec(),
+                bytemuck::cast_slice(&handles[1]).to_vec(),
+            ]
+        }
+        _ => Default::default(),
+    };
+    let pools = pools.map(|bytes| storage(if bytes.is_empty() { &[0; 16] } else { &bytes }));
+    let its_own = match what {
+        Draw::Mesh(..) => (29..)
+            .zip(&pools)
+            .map(|(at, pool)| buffer(at, pool))
+            .collect(),
+        _ => vec![
             view(2, &displacement),
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-            view(12, &slopes),
-            view(13, &interaction),
-            buffer(14, places),
+            view(13, maps.view()),
             view(15, &shore),
             buffer(16, &shore_params),
             buffer(19, &reflection),
         ],
+    };
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[&both[..], &its_own].concat(),
     });
 
     let (vertices, indices, index_count) = crate::make_top_grid(device);
@@ -292,12 +359,10 @@ fn render(
     let written = readback(device, u64::from(MAX_SIM_VOLUMES) * 20);
 
     let mut encoder = device.create_command_encoder(&Default::default());
-    draws.encode(
-        device,
-        &mut CommandRecorder::from_encoder(&mut encoder),
-        &volumes,
-        places,
-    );
+    let mut commands = CommandRecorder::from_encoder(&mut encoder);
+    maps.draw(device, &mut commands, &volumes, places);
+    draws.encode(device, &mut commands, &volumes, places);
+    drop(commands);
     encoder.copy_buffer_to_buffer(&draws.draws, 0, &written, 0, written.size());
     {
         let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -328,12 +393,14 @@ fn render(
         pass.set_bind_group(0, &group, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-        if whole_grid {
-            for row in 0..rows.len() as u32 {
-                pass.draw_indexed(0..index_count, 0, row..row + 1);
+        match what {
+            Draw::Written => draws.draw(&mut pass),
+            Draw::WholeGrid => {
+                for row in 0..rows.len() as u32 {
+                    pass.draw_indexed(0..index_count, 0, row..row + 1);
+                }
             }
-        } else {
-            draws.draw(&mut pass);
+            Draw::Mesh(_, indices) => pass.draw(0..indices.len() as u32, 0..1),
         }
     }
     encoder.copy_texture_to_buffer(
@@ -370,7 +437,7 @@ fn two_volumes_at_two_heights_each_draw_and_the_nearer_wins() {
                 + 1.0
         };
         for plane in [0.0, 4.0] {
-            let (image, _) = render(&gpu, &rows, &[], plane, false);
+            let (image, _) = render(&gpu, &rows, &[], plane, Draw::Written);
             // The low lake beside the high one.
             let [row, height, color, capture] = image[pixel(Vec3::new(12.0, 0.0, -40.0))];
             assert_eq!([row, color], [row_of(0.25), 0.25]);
@@ -393,13 +460,13 @@ fn two_volumes_at_two_heights_each_draw_and_the_nearer_wins() {
 fn the_rings_of_a_box_draw_what_the_whole_grid_draws() {
     let Some(gpu) = gpu() else { return };
     let rows = [low(), high()];
-    let (clipped, counts) = render(&gpu, &rows, &[], 0.0, false);
+    let (clipped, counts) = render(&gpu, &rows, &[], 0.0, Draw::Written);
     // The reference: the same boxes as oceans, so no vertex moves.
     let reference = rows.map(|mut row| {
-        row.world_phase[2] = 0.0;
+        row.shape[2] = 0.0;
         row
     });
-    let (whole, _) = render(&gpu, &reference, &[], 0.0, true);
+    let (whole, _) = render(&gpu, &reference, &[], 0.0, Draw::WholeGrid);
     assert!(whole.iter().any(|p| p[0] == 1.0) && whole.iter().any(|p| p[0] == 2.0));
     let differing = clipped.iter().zip(&whole).filter(|(a, b)| a != b).count();
     assert_eq!(differing, 0);
@@ -410,12 +477,12 @@ fn the_rings_of_a_box_draw_what_the_whole_grid_draws() {
 fn a_surface_costs_the_rings_it_covers() {
     let Some(gpu) = gpu() else { return };
     let mut ocean = low();
-    ocean.world_phase[2] = 0.0;
+    ocean.shape[2] = 0.0;
     let far = lake([-10.0, 10.0], [-510.0, -490.0], 0.0, 0.0);
     let behind = lake([-10.0, 10.0], [190.0, 210.0], 0.0, 0.0);
     let mut river = low();
-    river.world_phase[3] = 1.0;
-    let (_, counts) = render(&gpu, &[ocean, far, behind, river], &[], 0.0, false);
+    river.shape[3] = 1.0;
+    let (_, counts) = render(&gpu, &[ocean, far, behind, river], &[], 0.0, Draw::Written);
     let (_, _, whole) = crate::make_top_grid(&gpu.device);
     assert_eq!(counts[0], whole, "an ocean takes every ring");
     assert!(
@@ -444,14 +511,14 @@ fn a_planets_sea_is_round_to_its_horizon() {
         radius: RADIUS,
         below: 1.0,
         above: 1.0,
-        lake: None,
+        extent: Extent::Sea,
         waves: 0.0,
         caustics: false,
     };
     let mut row = lake([-300.0, 300.0], [-300.0, 300.0], 0.0, 0.5);
-    row.world_phase[2] = 0.0;
-    row.sim_dynamics[3] = 7.0;
-    let (image, _) = render(&gpu, &[row], &[sea], 0.0, false);
+    row.shape[2] = 0.0;
+    row.source[3] = 7.0;
+    let (image, _) = render(&gpu, &[row], &[sea], 0.0, Draw::Written);
     let unproject = Mat4::from_cols_array(&camera().view_proj).inverse();
     let eye = EYE.as_dvec3() - centre;
     let (mut met, mut missed) = (0, 0);
@@ -492,7 +559,7 @@ fn a_lake_on_a_planets_side_is_drawn_where_it_is() {
         radius: RADIUS,
         below: 1.0,
         above: 1.0,
-        lake: Some(crate::Lake {
+        extent: Extent::Lake(crate::Lake {
             rotation: turn,
             half: glam::DVec2::new(4.0, 3.0),
         }),
@@ -500,8 +567,8 @@ fn a_lake_on_a_planets_side_is_drawn_where_it_is() {
         caustics: false,
     };
     let mut row = lake([-9.0, 9.0], [-40.0, -20.0], 0.0, 0.5);
-    row.sim_dynamics[3] = 3.0;
-    let (image, counts) = render(&gpu, &[row], &[lake_there], 0.0, false);
+    row.source[3] = 3.0;
+    let (image, counts) = render(&gpu, &[row], &[lake_there], 0.0, Draw::Written);
     let at = |x: f64, z: f64| {
         let up = glam::DQuat::from_rotation_x((z - 30.0) / RADIUS)
             * glam::DQuat::from_rotation_z(-x / RADIUS)
@@ -516,4 +583,240 @@ fn a_lake_on_a_planets_side_is_drawn_where_it_is() {
     }
     let (_, _, whole) = crate::make_top_grid(&gpu.device);
     assert!(counts[0] > 0 && counts[0] < whole / 4, "{}", counts[0]);
+}
+
+/// What a mesh shows on a planet's side stands upright there and is turned as
+/// its volume is, and its slopes are told along the ground.
+#[test]
+fn a_mesh_on_a_planets_side_stands_upright_there() {
+    let Some(gpu) = gpu() else { return };
+    const RADIUS: f64 = 200.0;
+    let centre = DVec3::new(0.0, -RADIUS, 0.0);
+    // 30 m ahead along the ground, headed half to the side.
+    let stands = glam::DQuat::from_rotation_x(-30.0 / RADIUS) * glam::DQuat::from_rotation_y(0.7);
+    let round = RoundWater {
+        row: 2,
+        centre,
+        radius: RADIUS,
+        below: 1.0,
+        above: 1.0,
+        extent: Extent::Mesh(stands),
+        waves: 0.0,
+        caustics: false,
+    };
+    // `x` and `z` metres along the ground from its middle, `height` over it.
+    let over = |x: f64, z: f64, height: f64| {
+        let far = x.hypot(z).max(1e-9);
+        let (sine, cosine) = (far / RADIUS).sin_cos();
+        let out = DVec3::new(x / far * sine, cosine, z / far * sine);
+        out * (RADIUS + height) - DVec3::Y * RADIUS
+    };
+    // 8 by 6 m, uphill from side to side.
+    let climb = 0.4;
+    let vertex = |x: f64, z: f64, height: f64| {
+        let place = over(x, z, height).as_vec3().to_array();
+        SurfaceVertex::new(place, 1.0).flowing([0.0; 2], [climb as f32, 0.0])
+    };
+    let mut vertices = Vec::new();
+    for column in 0..=16 {
+        let x = f64::from(column) * 0.5 - 4.0;
+        for row in 0..=12 {
+            let z = f64::from(row) * 0.5 - 3.0;
+            vertices.push(vertex(x, z, climb * x));
+        }
+    }
+    let quad = |a: u32, b: u32| [a, a + 1, b, b, a + 1, b + 1];
+    let mut indices = Vec::new();
+    for column in 0..16 {
+        for row in 0..12 {
+            indices.extend(quad(column * 13 + row, column * 13 + 13 + row));
+        }
+    }
+    let owner = (centre + stands * DVec3::Y * RADIUS).as_vec3();
+    let mut row = lake(
+        [owner.x - 1.0, owner.x + 1.0],
+        [owner.z - 1.0, owner.z + 1.0],
+        owner.y,
+        0.5,
+    );
+    row.source[3] = 3.0;
+    row.shape[3] = 3.0;
+    let show = |row: GpuWaterVolume, vertices: &[SurfaceVertex]| {
+        let mesh = Draw::Mesh(vertices, &indices);
+        render(&gpu, &[row], &[round], 0.0, mesh).0
+    };
+    let image = show(row, &vertices);
+    let world =
+        |x: f64, z: f64, height: f64| centre + stands * (over(x, z, height) + DVec3::Y * RADIUS);
+    for x in [-3.7, -1.2, 0.1, 2.6, 3.7] {
+        for z in [-2.7, 0.2, 2.7] {
+            let there = world(x, z, climb * x).as_vec3();
+            let [row, height, off, falls] = image[pixel(there)];
+            assert_eq!(row, 1.0, "{x}, {z}");
+            assert!(
+                (height - there.y).abs() < 0.08,
+                "{x}, {z}: {height} is not {}",
+                there.y
+            );
+            // (A triangle half a metre wide is flat, the ground is not.)
+            assert!(off < 0.01, "{x}, {z}: its normal is off by {off}");
+            assert_eq!(falls, 0.0, "{x}, {z}");
+        }
+    }
+    for (x, z) in [(-4.5, 0.0), (0.0, 3.6), (0.0, -3.6)] {
+        assert_eq!(
+            image[pixel(world(x, z, climb * x).as_vec3())],
+            [0.0; 4],
+            "{x}, {z}"
+        );
+    }
+    // What rose 1 m in the half second it is drawn behind.
+    row.fog_params[3] = 0.5;
+    for vertex in &mut vertices {
+        vertex.rise = 2.0;
+    }
+    let image = show(row, &vertices);
+    let there = world(0.0, 0.0, -1.0).as_vec3();
+    let [_, height, ..] = image[pixel(there)];
+    assert!(
+        (height - there.y).abs() < 0.08,
+        "{height} is not {}",
+        there.y
+    );
+}
+
+/// Half a metre between places: a bank of water 1 m high, 10 by 10 m, with a
+/// hole 4 m wide in it, 4 m from its middle. `over` puts a place, and its
+/// height over the water at rest, in the square's own space.
+fn a_bank(over: impl Fn(f64, f64, f64) -> DVec3) -> ChangedSquare {
+    let side = 0..ChangedSquare::SIDE;
+    let along = |index: usize| (index as f64 - (ChangedSquare::SIDE - 1) as f64 / 2.0) * 0.5;
+    let places = side.clone().flat_map(|j| side.clone().map(move |i| (i, j)));
+    let points = places.map(|(i, j)| {
+        let (x, z) = (along(i), along(j));
+        let is_high = x.abs() < 5.0 && z.abs() < 5.0;
+        ChangePoint {
+            place: over(x, z, f64::from(u8::from(is_high)))
+                .as_vec3()
+                .to_array(),
+            rise: 0.0,
+            foam: 0.0,
+            hole: f32::from(u8::from((x - 4.0).abs() < 2.0 && z.abs() < 2.0)),
+            dry_under: ChangePoint::NOT_DRY,
+            unused: 0.0,
+        }
+    });
+    ChangedSquare {
+        points: points.collect(),
+    }
+}
+
+/// What `a_bank` looks like: places on it, their height, and whether water is
+/// there.
+const ON_THE_BANK: [([f64; 2], f64, bool); 8] = [
+    ([0.0, 0.0], 1.0, true),
+    ([-4.0, 3.5], 1.0, true),
+    ([0.0, -4.0], 1.0, true),
+    ([3.0, 0.0], 1.0, false),
+    ([4.0, 3.5], 1.0, true),
+    ([-6.5, 0.0], 0.0, true),
+    ([0.0, 7.0], 0.0, true),
+    ([-12.0, 0.0], 0.0, true),
+];
+
+/// Water something was done to stands where that says, wherever the eye is, and
+/// has holes where it says.
+#[test]
+fn a_sea_stands_as_high_as_it_was_told() {
+    let Some(gpu) = gpu() else { return };
+    let mut row = low();
+    row.shape[2] = 0.0;
+    row.source[3] = 7.0;
+    // 25 m ahead, and turned.
+    let (position, rotation) = (
+        DVec3::new(0.0, 0.0, -25.0),
+        glam::DQuat::from_rotation_y(0.4),
+    );
+    let mut change = ChangedWater {
+        row: 6,
+        position,
+        rotation,
+        squares: [a_bank(|x, z, height| DVec3::new(x, height, z))].into(),
+        behind: 0.0,
+    };
+    let show = |change: &ChangedWater| {
+        render_changed(&gpu, &[row], &[], &[change.clone()], 0.0, Draw::Written).0
+    };
+    let image = show(&change);
+    let see = |image: &[[f32; 4]], x: f64, z: f64, height: f64| {
+        image[pixel((position + rotation * DVec3::new(x, height, z)).as_vec3())]
+    };
+    for ([x, z], height, is_water) in ON_THE_BANK {
+        let [row, seen, ..] = see(&image, x, z, height);
+        assert_eq!(row > 0.0, is_water, "{x}, {z}");
+        if is_water {
+            assert!((f64::from(seen) - height).abs() < 0.02, "{x}, {z}: {seen}");
+        }
+    }
+    // To another water nothing was done.
+    change.row = 5;
+    let image = show(&change);
+    assert!(see(&image, 0.0, 0.0, 0.0)[1].abs() < 1e-3);
+    assert_eq!(see(&image, 4.0, 0.0, 0.0)[0], 1.0);
+    // What rises 2 m a second and is drawn half a second ago is 1 m lower.
+    change.row = 6;
+    change.behind = 0.5;
+    let mut points = change.squares[0].points.to_vec();
+    points.iter_mut().for_each(|point| point.rise = 2.0);
+    change.squares = [ChangedSquare {
+        points: points.into(),
+    }]
+    .into();
+    let image = show(&change);
+    assert!(see(&image, 0.0, 0.0, 0.0)[1].abs() < 0.02);
+}
+
+/// The same on a planet's side, where the square stands upright.
+#[test]
+fn a_planets_sea_stands_as_high_as_it_was_told() {
+    let Some(gpu) = gpu() else { return };
+    const RADIUS: f64 = 200.0;
+    let centre = DVec3::new(0.0, -RADIUS, 0.0);
+    let sea = RoundWater {
+        row: 6,
+        centre,
+        radius: RADIUS,
+        below: 5.0,
+        above: 5.0,
+        extent: Extent::Sea,
+        waves: 0.0,
+        caustics: false,
+    };
+    let mut row = lake([-300.0, 300.0], [-300.0, 300.0], 0.0, 0.5);
+    row.shape[2] = 0.0;
+    row.source[3] = 7.0;
+    let over = |x: f64, z: f64, height: f64| {
+        let out = DVec3::new(x, (RADIUS * RADIUS - x * x - z * z).sqrt(), z) / RADIUS;
+        out * (RADIUS + height) - DVec3::Y * RADIUS
+    };
+    let rotation = glam::DQuat::from_rotation_x(-25.0 / RADIUS) * glam::DQuat::from_rotation_y(0.4);
+    let position = centre + rotation * DVec3::Y * RADIUS;
+    let change = ChangedWater {
+        row: 6,
+        position,
+        rotation,
+        squares: [a_bank(over)].into(),
+        behind: 0.0,
+    };
+    let (image, _) = render_changed(&gpu, &[row], &[sea], &[change], 0.0, Draw::Written);
+    for ([x, z], height, is_water) in ON_THE_BANK {
+        let there = position + rotation * over(x, z, height);
+        let [row, seen, ..] = image[pixel(there.as_vec3())];
+        assert_eq!(row > 0.0, is_water, "{x}, {z}");
+        if is_water {
+            let off = (f64::from(seen) - there.y).abs();
+            // (As far as the water falls away across a pixel.)
+            assert!(off < 0.08, "{x}, {z}: {seen} is not {}", there.y);
+        }
+    }
 }

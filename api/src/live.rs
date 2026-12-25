@@ -3,10 +3,13 @@
 
 use std::sync::Arc;
 
+use pulsar_scenedb::Entity;
+
 use crate::SurfaceVertex;
 
 /// A surface as triangles, drawn from above where it does not fall, a
-/// component of the object that places it (its position only). Never saved.
+/// component of the object that places it: its position, and on a planet how it
+/// is turned, for there it is upright. Never saved.
 /// Whoever makes it replaces the slices when the surface changes, and never
 /// writes into them.
 #[derive(Clone, Debug)]
@@ -34,4 +37,51 @@ pub struct SurfaceLook {
     pub foam: f32,
     /// How much wind ripples it, as a peak height in metres.
     pub ripples: f32,
+}
+
+/// What was done to water that a volume draws already: how much higher or
+/// lower it stands, and where there is none. A component of an object of its
+/// own that places it, as with a [`LiveSurface`]. Never saved.
+/// A square that did not change keeps its slice, and is not sent again.
+#[derive(Clone, Debug)]
+pub struct SurfaceChange {
+    /// The object whose volume it is.
+    pub of: Entity,
+    pub squares: Arc<[ChangedSquare]>,
+    /// As of a [`LiveSurface`].
+    pub behind: f32,
+}
+
+/// Places in rows, near enough to each other that the surface between them is
+/// level: [`Self::SIDE`] a row and as many rows. Where the water goes on
+/// unchanged, squares end with places that tell so.
+#[derive(Clone, Debug)]
+pub struct ChangedSquare {
+    pub points: Arc<[ChangePoint]>,
+}
+
+impl ChangedSquare {
+    pub const SIDE: usize = 34;
+}
+
+/// The water at a place (`Point` in `change_maps.wgsl`, field for field).
+#[repr(C)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChangePoint {
+    /// On its surface, in the owner's space, metres.
+    pub place: [f32; 3],
+    /// Metres a second that it rises here.
+    pub rise: f32,
+    /// White water, 0 to 1.
+    pub foam: f32,
+    /// 1 where none of the volume's water is, 0 where it is.
+    pub hole: f32,
+    /// Whoever is under this height, in metres over the water at rest, is not in
+    /// the water: a room lies under it. [`Self::NOT_DRY`] where none does.
+    pub dry_under: f32,
+    pub unused: f32,
+}
+
+impl ChangePoint {
+    pub const NOT_DRY: f32 = -1000.0;
 }

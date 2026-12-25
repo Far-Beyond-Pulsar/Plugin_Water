@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use water_volume
 //!use water_place
+//!use water_change
 //!use water_pick
 
 // Camera-facing breaker spray and impact droplets. Shore emitters are a
@@ -31,7 +32,7 @@ struct VertexOutput {
 @group(0) @binding(8) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(9) var<uniform> spray_params: SprayParams;
 @group(0) @binding(10) var scene_depth: texture_depth_2d;
-@group(0) @binding(11) var water_interaction: texture_2d_array<f32>;
+@group(0) @binding(11) var water_changes: texture_2d_array<f32>;
 
 const PI: f32 = 3.141592653589793;
 const PATCHES: array<f32, 3> = array<f32, 3>(600.0, 85.0, 12.0);
@@ -114,16 +115,8 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
         let lod = max(log2(max(cell_size, 1e-4) * 256.0 / PATCHES[band]) + 1.0, 0.0);
         height += textureSampleLevel(ocean_displacement, ocean_sampler, spectrum_uv, i32(band), lod).y * damp;
     }
-    // Localized impact waves remain part of the visible interface inside the
-    // volume's bounds; match the surface's normalized-height scaling.
-    let vol = volumes[under];
-    let interaction_extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
-    let interaction_uv = (world_xz - vol.bounds_min.xz) / interaction_extent;
-    if all(interaction_uv >= vec2f(0.0)) && all(interaction_uv <= vec2f(1.0)) {
-        let headroom = min(vol.bounds_max.w - vol.bounds_min.y, vol.bounds_max.y - vol.bounds_max.w);
-        let wave_amplitude = clamp(vol.wave_params.x, 0.0, max(headroom, 0.0));
-        height += textureSampleLevel(water_interaction, ocean_sampler, interaction_uv, i32(under * 3u), 0.0).r * wave_amplitude;
-    }
+    // What was done to the water moves its waves with it.
+    height += water_change(world_xz).height;
     var strength = 0.0;
     var main_amplitude = 0.0;
     var main_omega = 0.0;
