@@ -457,6 +457,11 @@ impl ChangeMaps {
         mapped.collect()
     }
 
+    /// Whether something was done to some water near the eye this frame.
+    pub fn any(&self) -> bool {
+        !self.drawn.is_empty()
+    }
+
     pub fn draw(
         &self,
         device: &wgpu::Device,

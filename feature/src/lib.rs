@@ -982,11 +982,15 @@ impl RenderPass for WaterSimPass {
         // are inert everywhere (no surface, no caustics, no tint).
         let live = water_volumes_buf.is_some();
         if let Some(volumes) = water_volumes_buf {
-            // Before all graphics: the light under the water asks for it too, and
-            // is worked out before this pass (`WaterTransmissionPass`).
-            let mut encoder = ctx.compute_cmds();
-            self.changes
-                .draw(ctx.device, &mut encoder, volumes, self.places.buffer());
+            if self.changes.any() {
+                // Before all graphics: the light under the water asks for it too, and
+                // is worked out before this pass (`WaterTransmissionPass`).
+                let mut encoder = ctx.compute_cmds();
+                ctx.begin_gpu_scope(&mut encoder, "Water: changes");
+                self.changes
+                    .draw(ctx.device, &mut encoder, volumes, self.places.buffer());
+                ctx.end_gpu_scope(&mut encoder, "Water: changes");
+            }
         }
 
         // Global FFT caustics by area-ratio triangle splats, while a receiver
