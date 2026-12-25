@@ -75,7 +75,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-water-sim"
 in_default_graph = false
-reads = ["directional_lights", "scene_lights", "water_hitboxes", "water_volumes"]
+reads = ["directional_lights", "scene_lights", "water_hitboxes", "water_surface_indices", "water_surface_indices::handles", "water_surface_vertices", "water_surface_vertices::handles", "water_volumes"]
 owner = "helio-presets (mapping); helio-pass-water-sim (algorithm)"
 disposition = "keep: classifies live interaction slots from water_volumes and displaces them with water_hitboxes (the PhysicsComponents on the WaterSim channel, #1080)"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
@@ -109,7 +109,7 @@ status = "verified"
 [[buffer]]
 key = "water_surface_indices"
 producers = ["WaterVolumeComponent"]
-consumers = []
+consumers = ["helio-pass-water-sim"]
 owner = "plugins/vendor/water/component"
 disposition = "keep: WaterVolumeComponent's surface geometry rows; producer and consumer columns are the ones the source declares"
 target_contract = "none: no contract doc or named test covers the water surface rows yet"
@@ -119,7 +119,7 @@ status = "unverified"
 [[buffer]]
 key = "water_surface_vertices"
 producers = ["WaterVolumeComponent"]
-consumers = []
+consumers = ["helio-pass-water-sim"]
 owner = "plugins/vendor/water/component"
 disposition = "keep: WaterVolumeComponent's surface geometry rows; producer and consumer columns are the ones the source declares"
 target_contract = "none: no contract doc or named test covers the water surface rows yet"
@@ -134,4 +134,24 @@ owner = "plugins/vendor/water/component/src/component.rs"
 disposition = "keep: the water component's own asset binding"
 target_contract = "none: no contract doc or named test covers the water surface rows yet"
 test = "none: no named test covers this site"
+status = "unverified"
+
+[[buffer]]
+key = "water_surface_indices::handles"
+producers = []
+consumers = ["helio-pass-water-sim"]
+owner = "plugins/vendor/water/component"
+disposition = "keep: the pool's handle table: where a row's block starts and how long it is, by row"
+target_contract = "none: no contract doc covers the water surface rows yet"
+test = "none: no named test covers this row yet"
+status = "unverified"
+
+[[buffer]]
+key = "water_surface_vertices::handles"
+producers = []
+consumers = ["helio-pass-water-sim"]
+owner = "plugins/vendor/water/component"
+disposition = "keep: the pool's handle table: where a row's block starts and how long it is, by row"
+target_contract = "none: no contract doc covers the water surface rows yet"
+test = "none: no named test covers this row yet"
 status = "unverified"
