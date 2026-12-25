@@ -1405,8 +1405,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // The air between the eye and the surface, as the ground beside it has.
     if sky_frame.planet.w >= 0.5 {
         let km = distance(in.world_pos, cameras[0].position_near.xyz) * 0.001;
-        let air = aerial_perspective_at(sky_aerial, shared_samp, screen_uv, km, sky_frame.sun_illuminance.w);
-        let through = aerial_transmittance_at(sky_aerial_transmittance, shared_samp, screen_uv, km, sky_frame.sun_illuminance.w);
+        let air = aerial_perspective_at(sky_aerial, shared_samp, screen_uv, km, sky_aerial_reach(sky_frame));
+        let through = aerial_transmittance_at(sky_aerial_transmittance, shared_samp, screen_uv, km, sky_aerial_reach(sky_frame));
         color = color * through + air.rgb;
     }
 
