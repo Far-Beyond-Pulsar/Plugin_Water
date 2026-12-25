@@ -20,7 +20,7 @@ fn zbin_buffer_for(row: u32, is_directional: bool) -> Vec<u32> {
     words[9] = (helio_light_api::LIGHT_ZBINS_COUNT as f32 / (1000.0f32 / 0.1).log2()).to_bits();
     words[10] = prefix as u32; // sorted_offset
     words[11] = (prefix + 1) as u32; // masks_offset
-    words[12] = (prefix + 2) as u32; // remapped_offset
+    words[12] = (prefix + 3) as u32; // remapped_offset
     if is_directional {
         words[helio_light_api::LIGHT_ZBIN_DIR_OFFSET as usize] = row;
     }
@@ -36,7 +36,8 @@ fn zbin_buffer_for(row: u32, is_directional: bool) -> Vec<u32> {
     }
     if !is_directional {
         words[prefix] = row; // sorted_indices[0] = row
-        words[prefix + 1] = 1; // tile 0 bitmask bit 0 set
+        words[prefix + 1] = 1; // light 0 spans tile column 0
+        words[prefix + 2] = 1; // and tile row 0
     }
     words
 }
