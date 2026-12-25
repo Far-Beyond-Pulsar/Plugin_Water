@@ -7,7 +7,7 @@ name = "Water"
 description = "Water volumes: their component, rows and the renderer feature that simulates, lights and draws them, with their caustics as the frame's transmission"
 enabled_by_default = true
 provides = [
-    { id = "pulsar.water.rows", kind = "buffer", members = ["water_volumes", "water_hitboxes"], version = 1 },
+    { id = "pulsar.water.rows", kind = "buffer", members = ["water_volumes"], version = 1 },
     { id = "pulsar.water.api", kind = "api", members = ["helio-water-api"], version = 1 },
 ]
 requires = [

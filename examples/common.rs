@@ -354,49 +354,6 @@ pub fn spawn_water_volume(world: &mut World, descriptor: WaterVolumeDescriptor) 
     entity
 }
 
-/// CPU-friendly description of one AABB water-displacement hitbox; packs into
-/// `helio_pass_water_sim::host_rows::WaterHitboxComponent` per `interaction.wgsl`'s
-/// `GpuWaterHitbox` layout. Coordinates are world space; the simulation
-/// maps the box into each water volume it overlaps.
-#[derive(Clone, Copy, Debug)]
-pub struct WaterHitboxDescriptor {
-    pub old_min: [f32; 3],
-    pub old_max: [f32; 3],
-    pub new_min: [f32; 3],
-    pub new_max: [f32; 3],
-    pub edge_softness: f32,
-    pub strength: f32,
-}
-
-impl WaterHitboxDescriptor {
-    pub fn to_component(&self) -> helio_pass_water_sim::host_rows::WaterHitboxComponent {
-        helio_pass_water_sim::host_rows::WaterHitboxComponent {
-            old_min: [self.old_min[0], self.old_min[1], self.old_min[2], 0.0],
-            old_max: [self.old_max[0], self.old_max[1], self.old_max[2], 0.0],
-            new_min: [self.new_min[0], self.new_min[1], self.new_min[2], 0.0],
-            new_max: [self.new_max[0], self.new_max[1], self.new_max[2], 0.0],
-            params: [self.edge_softness, self.strength, 0.0, 0.0],
-        }
-    }
-}
-
-/// Spawn a water hitbox row from its CPU-side descriptor.
-pub fn spawn_water_hitbox(world: &mut World, descriptor: WaterHitboxDescriptor) -> Entity {
-    let entity = world.spawn();
-    world.insert(entity, descriptor.to_component());
-    entity
-}
-
-/// Replace a previously spawned water hitbox's bounds (e.g. each frame, as
-/// the object displacing the water moves).
-pub fn update_water_hitbox(world: &mut World, entity: Entity, descriptor: WaterHitboxDescriptor) {
-    if let Some(mut existing) =
-        world.get_mut::<helio_pass_water_sim::host_rows::WaterHitboxComponent>(entity)
-    {
-        *existing = descriptor.to_component();
-    }
-}
-
 /// Spawn the atmosphere shared by the indoor-cathedral demo family: a dim,
 /// blue-tinted air. (Its
 /// cloud layer went with the procedural sky pass; clouds will return as

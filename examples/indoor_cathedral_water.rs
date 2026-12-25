@@ -22,9 +22,8 @@ mod common;
 use common::{
     box_mesh, make_material, new_scene_db_with_gpu_mirror, plane_mesh, point_light,
     scene_db_handle, spawn_indoor_cathedral_sky, spawn_light, spawn_material, spawn_mesh,
-    spawn_object, spawn_object_with_movability, spawn_water_hitbox, spawn_water_volume,
-    sphere_mesh, update_light, update_object_transform, update_water_hitbox, WaterHitboxDescriptor,
-    WaterVolumeDescriptor,
+    spawn_object, spawn_object_with_movability, spawn_water_volume, sphere_mesh, update_light,
+    update_object_transform, WaterVolumeDescriptor,
 };
 use helio::{Camera, HelioAction, HelioCommandBridge, Renderer, RendererBuilder, RendererConfig};
 use helio_bake::BakeConfig;
@@ -107,35 +106,6 @@ fn initial_ball_velocity() -> glam::Vec3 {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Build a WaterHitboxDescriptor for a sphere at `new_pos` (previously at `old_pos`).
-///
-/// Hitboxes are world-space boxes; the simulation maps them into each water
-/// volume it overlaps.
-fn ball_aabb(
-    old_pos: glam::Vec3,
-    new_pos: glam::Vec3,
-    radius: f32,
-    _surface_y: f32,
-    _pool_half_xz: f32,
-) -> WaterHitboxDescriptor {
-    let to_sim = |p: glam::Vec3| -> ([f32; 3], [f32; 3]) {
-        (
-            (p - glam::Vec3::splat(radius)).to_array(),
-            (p + glam::Vec3::splat(radius)).to_array(),
-        )
-    };
-    let (old_min, old_max) = to_sim(old_pos);
-    let (new_min, new_max) = to_sim(new_pos);
-    WaterHitboxDescriptor {
-        old_min,
-        old_max,
-        new_min,
-        new_max,
-        edge_softness: 0.15,
-        strength: 1.2,
-    }
-}
-
 fn main() {
     env_logger::init();
     let event_loop = EventLoop::new().expect("event loop");
@@ -187,10 +157,8 @@ struct AppState {
 
     // Ball physics
     ball_obj_id: Entity,
-    ball_hitbox_id: Entity,
     ball_pos: glam::Vec3,
     ball_vel: glam::Vec3,
-    ball_prev_pos: glam::Vec3,
 
     cam_pos: glam::Vec3,
     cam_yaw: f32,
@@ -308,7 +276,6 @@ impl ApplicationHandler for App {
             // Intensity is scaled up for this scene: at 0.035 m amplitude over a
             // 12 m pool the surface is nearly flat, so it focuses light only
             // weakly and the physical contribution alone would be invisible.
-            // The ball's ripples are what actually drive the pattern here.
             caustics_enabled: true,
             caustics_intensity: 3.0,
             caustics_scale: 8.0,
@@ -329,7 +296,8 @@ impl ApplicationHandler for App {
         spawn_water_volume(&mut scene_db.world, pool);
 
         // === BOUNCING BALL ===
-        // A shiny sphere that bounces perfectly on the water surface, creating ripple waves.
+        // A shiny sphere that floats and bounces about in the pool. It makes no waves: whoever
+        // simulates the water would tell of them (`helio_water_api::SurfaceChange`).
         const BALL_RADIUS: f32 = 0.5;
         const WATER_SURFACE: f32 = 1.8;
         const POOL_HALF_XZ: f32 = 6.0;
@@ -360,17 +328,6 @@ impl ApplicationHandler for App {
             Some(helio::Movability::Movable),
         )
         .expect("ball object");
-
-        let ball_hitbox_id = spawn_water_hitbox(
-            &mut scene_db.world,
-            ball_aabb(
-                ball_start,
-                ball_start,
-                BALL_RADIUS,
-                WATER_SURFACE,
-                POOL_HALF_XZ,
-            ),
-        );
 
         // Nave + aisles: total width = 22m (x: -11..+11), length = 60m (z: -28..+28), height = 21m
         // Expand floor to cover full cathedral footprint. 32m radius = 64m square.
@@ -774,10 +731,8 @@ impl ApplicationHandler for App {
             _chandelier_chains,
             _chandelier_rings,
             ball_obj_id,
-            ball_hitbox_id,
             ball_pos: ball_start,
             ball_vel: ball_start_vel,
-            ball_prev_pos: ball_start,
             // Start at entrance, looking over the pool toward the altar
             cam_pos: glam::Vec3::new(0.0, 7.0, 14.0),
             cam_yaw: 0.0,
@@ -978,7 +933,6 @@ impl AppState {
         let start_vel = initial_ball_velocity();
 
         self.ball_pos = start_pos;
-        self.ball_prev_pos = start_pos;
         self.ball_vel = start_vel;
         self.start_time = std::time::Instant::now();
 
@@ -988,17 +942,6 @@ impl AppState {
                 &mut renderer,
                 self.ball_obj_id,
                 glam::Mat4::from_translation(self.ball_pos),
-            );
-            update_water_hitbox(
-                &mut self.scene_db.world,
-                self.ball_hitbox_id,
-                ball_aabb(
-                    self.ball_prev_pos,
-                    self.ball_pos,
-                    BALL_RADIUS,
-                    WATER_SURFACE,
-                    POOL_HALF_XZ,
-                ),
             );
         }
     }
@@ -1113,7 +1056,6 @@ impl AppState {
         const WATER_DAMPING: f32 = 1.2;
         const WATER_DRAG: f32 = 0.35;
 
-        let prev_pos = self.ball_pos;
         self.ball_vel.y += GRAVITY * dt;
         self.ball_pos += self.ball_vel * dt;
 
@@ -1145,18 +1087,6 @@ impl AppState {
             self.ball_obj_id,
             glam::Mat4::from_translation(self.ball_pos),
         );
-        update_water_hitbox(
-            &mut self.scene_db.world,
-            self.ball_hitbox_id,
-            ball_aabb(
-                prev_pos,
-                self.ball_pos,
-                BALL_RADIUS,
-                WATER_SURFACE,
-                POOL_HALF_XZ,
-            ),
-        );
-        self.ball_prev_pos = prev_pos;
         // ---------------------------------------------------------------------
 
         // Upload this frame's SceneDB writes to the GPU mirror; without it they

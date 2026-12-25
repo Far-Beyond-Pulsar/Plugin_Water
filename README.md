@@ -92,7 +92,7 @@ ground where its object is and is headed as the object is. Its ripples, foam and
 the ground's up there (`water_turn`, `water_up` in `water_place.wgsl`).
 
 Round water reflects the sky and the screen: it has no plane to mirror the scene
-in. Nothing that moves through it makes ripples yet, and its waves do not break on its shores.
+in. Its waves do not break on its shores.
 
 ## Surfaces given as meshes (rivers)
 
@@ -121,14 +121,15 @@ the same draw show it. A change uploads the whole mesh.
 
 ## Water simulation and GPU profiling
 
-The FFT ocean provides wind-driven waves. Bodies that move through a flat volume drive
-a separate shallow-water heightfield. The water feature classifies the live
-volume rows on the GPU and dispatches one interaction layer per live slot; a volume
-whose surface is a mesh has none.
-A retired slot is cleared once. Diagnostic layers keep their three-layer
-stride so existing readers can still find each slot's interaction layer.
+The FFT ocean provides wind-driven waves. What happens in a water beyond them (a boat's
+wake, a splash, a hole dug in its bed) is not simulated here: whoever simulates it (the
+fluids plugin) puts a `helio_water_api::SurfaceChange` on an object, squares of points that
+say how far the water stands off its rest, where it is foam and where there is none. The
+feature draws the changes of up to four waters into maps around the eye (`changes.rs`), three
+levels of 512² out to 2 km, only while a water has any; the surface, the caustics, the
+spray, the underwater fog and shafts all read them.
 
-The graph's `WaterSim` timing contains the `Water: FFT`, `Water: interaction`,
+The graph's `WaterSim` timing contains the `Water: FFT`, `Water: changes`,
 `Water: caustics`, and `Water: surface` GPU subscopes. The planar reflection
 runs in the earlier mirrored view and has separate view-graph timings.
 

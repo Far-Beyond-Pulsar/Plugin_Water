@@ -1,7 +1,6 @@
 //! The water plugin's join over the engine's rows: water volumes, the
-//! lights' directional light, the foliage plugin's global wind and the
-//! bodies physics marks as pushing water reach the rows the water passes
-//! read. Placement and gating are read back from the join's outputs. Needs
+//! lights' directional light and the foliage plugin's global wind reach the
+//! rows the water passes read. Placement and gating are read back from the join's outputs. Needs
 //! a GPU adapter (lavapipe works); skips without one.
 
 // The join harness is the engine's; not every test here uses every helper.

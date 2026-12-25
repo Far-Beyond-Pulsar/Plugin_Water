@@ -13,9 +13,9 @@ category = "Rendering"
 world_registered = true
 own_gpu_columns = true
 owner = "water_component::component"
-disposition = "render, Phase 4. Its derived source row is written on every insert, write, removal and replay; the environment join gates, places and packs it into water_volumes, which water simulation, surface, caustics and deferred lighting read. The simulation reads each volume's own spring, damping, wave scale, wave speed and wind from its row and steps on the renderer's frame clock (#1065); the wind is the level's global wind unless the volume opts out (use_global_wind), and the sun is the lights' directional light, written into the row by the join (the authored sun_direction is retired by a load migration)"
+disposition = "render, Phase 4. Its derived source row is written on every insert, write, removal and replay; the environment join gates, places and packs it into water_volumes, which water simulation, surface, caustics and deferred lighting read. The ocean steps on the renderer's frame clock (#1065); the wind is the level's global wind unless the volume opts out (use_global_wind), and the sun is the lights' directional light, written into the row by the join (the authored sun_direction is retired by a load migration)"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/vendor/water/tests/scene_rows.rs (water_volumes_are_packed_into_the_leading_rows, water_takes_the_scenes_sun_and_the_global_wind); plugins/installed/tests/render_acceptance.rs (environment_components_reach_the_frame, water_volumes_simulate_with_their_own_dynamics_on_the_frame_clock)"
+test = "plugins/vendor/water/tests/scene_rows.rs (water_volumes_are_packed_into_the_leading_rows, water_takes_the_scenes_sun_and_the_global_wind); plugins/installed/tests/render_acceptance.rs (environment_components_reach_the_frame)"
 status = "verified"
 
 # ── GPU-bearing schemas ─────────────────────────────────────────
@@ -75,9 +75,9 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-water-sim"
 in_default_graph = false
-reads = ["directional_lights", "scene_lights", "water_hitboxes", "water_surface_indices", "water_surface_indices::handles", "water_surface_vertices", "water_surface_vertices::handles", "water_volumes"]
+reads = ["directional_lights", "scene_lights", "water_surface_indices", "water_surface_indices::handles", "water_surface_vertices", "water_surface_vertices::handles", "water_volumes"]
 owner = "helio-presets (mapping); helio-pass-water-sim (algorithm)"
-disposition = "keep: classifies live interaction slots from water_volumes and displaces them with water_hitboxes (the PhysicsComponents on the WaterSim channel, #1080)"
+disposition = "keep: draws the live rows of water_volumes, and what others did to them (helio_water_api::SurfaceChange) from the change maps"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
 test = "plugins/vendor/water/tests/scene_rows.rs; plugins/installed/tests/render_acceptance.rs (every_pass_of_the_editor_graph_runs)"
 status = "verified"
@@ -93,16 +93,6 @@ disposition = "keep: the kind's own, moved with it into its plugin (plugin-migra
 target_contract = "Phase C; plugin-migration.md"
 test = "none: no test names this row; the owning plugin's suites cover its behaviour"
 status = "unverified"
-
-[[buffer]]
-key = "water_hitboxes"
-producers = ["WaterHitboxComponent"]
-consumers = ["helio-pass-water-sim"]
-owner = "helio-scene-derivations environment join (execution output)"
-disposition = "keep: bodies on the WaterSim collision channel, joined on the GPU from water_hitbox_sources, the owner transform and its meshes' bounds and packed into the simulation's fixed rows; the simulation keeps each body's previous bounds itself (#1080)"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_channel_push_the_water); plugins/vendor/water/tests/scene_rows.rs (bodies_on_the_water_sim_channel_become_water_hitboxes)"
-status = "verified"
 
 # -- Water surface GPU buffer rows (Pulsar-Native#2312 gate run) --
 
