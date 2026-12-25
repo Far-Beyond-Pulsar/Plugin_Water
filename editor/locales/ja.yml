@@ -1,0 +1,13 @@
+# water plugin translations - ja
+
+# Property categories (keyed by the English text)
+"Bounds": "境界"
+"Caustics": "コースティクス"
+"Reflection": "反射"
+"Shadow": "影"
+"Underwater": "水中"
+"Visual": "ビジュアル"
+"Waves": "波"
+"Wind": "風"
+
+Water.Label.WaterVolume: "水ボリューム"
