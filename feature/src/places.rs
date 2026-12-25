@@ -40,7 +40,7 @@ pub(crate) const PLACES: Contract<Buffer> = Contract::buffer(
 pub const ROUND_WATERS: helio_core::PayloadContract<Vec<RoundWater>> =
     helio_core::PayloadContract::new("helio.water.rounds");
 
-/// Water whose surface is round: a planet's sea, or a lake on it.
+/// Water on a planet: its sea, a lake, or what a mesh shows of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundWater {
     /// The volume's source row: its component's entity index.
@@ -51,11 +51,21 @@ pub struct RoundWater {
     /// How far below and above the water at rest the volume goes.
     pub below: f64,
     pub above: f64,
-    /// None for a sea all the way round.
-    pub lake: Option<Lake>,
+    pub extent: Extent,
     /// The volume's wave amplitude.
     pub waves: f32,
     pub caustics: bool,
+}
+
+/// How much of the planet it covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Extent {
+    /// All of it.
+    Sea,
+    Lake(Lake),
+    /// Its volume's surface is a mesh, upright on the planet: this takes it
+    /// from upright at the origin to its place, as [`Lake::rotation`] does.
+    Mesh(DQuat),
 }
 
 /// Where on the planet a lake is.
@@ -212,9 +222,10 @@ impl WaterPlaces {
     fn round(&mut self, round: &RoundWater, from: From, waves: f64) -> GpuRound {
         let out = from.eye - round.centre;
         let up = out.try_normalize().unwrap_or(DVec3::Y);
-        let (rotation, begins, half, reach) = match round.lake {
-            Some(lake) => (lake.rotation, DVec2::ZERO, lake.half, 0.0),
-            None => {
+        let (rotation, begins, half, reach) = match round.extent {
+            Extent::Lake(lake) => (lake.rotation, DVec2::ZERO, lake.half, 0.0),
+            Extent::Mesh(rotation) => (rotation, DVec2::ZERO, DVec2::ZERO, 0.0),
+            Extent::Sea => {
                 let sea = match self.seas.iter_mut().find(|sea| sea.row == round.row) {
                     Some(sea) => sea,
                     None => {
@@ -231,7 +242,7 @@ impl WaterPlaces {
         let axis = |axis: DVec3, w: f64| (rotation * axis).as_vec3().extend(w as f32).to_array();
         let start = round.centre + rotation * DVec3::Y * round.radius - from.origin;
         let [a, b, c, d] = CASCADE_LENGTHS.map(|length| phase(begins, length));
-        let lake = f64::from(u8::from(round.lake.is_some()));
+        let lake = f64::from(u8::from(matches!(round.extent, Extent::Lake(_))));
         GpuRound {
             x: axis(DVec3::X, f64::from(round.row) + 1.0),
             up: axis(DVec3::Y, 1.0 / round.radius),
@@ -254,7 +265,7 @@ fn phase(place: DVec2, length: f32) -> [f32; 2] {
 }
 
 /// What of the round waters can show in the view of `planes` (relative to the
-/// frame's origin): `reach` judges the flat ones.
+/// frame's origin): `reach` judges the flat ones, and the meshes.
 pub(crate) fn reach(
     rounds: &[RoundWater],
     planes: &[[f32; 4]; 6],
@@ -264,16 +275,16 @@ pub(crate) fn reach(
     let mut reach = Reach::NONE;
     for round in rounds {
         let waves = margin_of(round.waves) + crate::reach::SLACK;
-        let up = round.lake.map(|lake| lake.rotation * DVec3::Y);
-        let (middle, radius) = match (up, round.lake) {
-            (Some(up), Some(lake)) => (
-                round.centre + up * round.radius,
+        let (middle, radius) = match round.extent {
+            Extent::Lake(lake) => (
+                round.centre + lake.rotation * DVec3::Y * round.radius,
                 DVec3::new(lake.half.x, round.below.max(round.above), lake.half.y).length(),
             ),
-            _ => (round.centre, round.radius),
+            Extent::Sea => (round.centre, round.radius),
+            Extent::Mesh(_) => continue,
         };
         let height = from.eye.distance(round.centre) - round.radius;
-        let near = round.lake.is_none() || from.eye.distance(middle) < radius + waves;
+        let near = round.extent == Extent::Sea || from.eye.distance(middle) < radius + waves;
         reach.underwater |= near && height < waves;
         let middle = (middle - from.origin).as_vec3();
         if crate::reach::sphere_in_frustum(planes, middle, (radius + waves) as f32) {

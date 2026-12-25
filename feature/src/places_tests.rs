@@ -9,7 +9,7 @@ fn sea(radius: f64) -> RoundWater {
         radius,
         below: 30.0,
         above: 30.0,
-        lake: None,
+        extent: Extent::Sea,
         waves: 0.5,
         caustics: true,
     }
@@ -109,7 +109,7 @@ fn round_water_reaches_the_views_that_can_show_it() {
     assert!(dives.underwater && dives.surface);
 
     let lake = RoundWater {
-        lake: Some(Lake {
+        extent: Extent::Lake(Lake {
             rotation: DQuat::IDENTITY,
             half: DVec2::splat(50.0),
         }),

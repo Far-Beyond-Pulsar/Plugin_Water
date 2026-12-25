@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::SurfaceVertex;
 
 /// A surface as triangles, drawn from above where it does not fall, a
-/// component of the object that places it (its position only). Never saved.
+/// component of the object that places it: its position, and on a planet how it
+/// is turned, for there it is upright. Never saved.
 /// Whoever makes it replaces the slices when the surface changes, and never
 /// writes into them.
 #[derive(Clone, Debug)]

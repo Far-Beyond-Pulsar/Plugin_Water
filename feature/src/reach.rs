@@ -16,12 +16,12 @@
 //!   its caustics reach only the receivers inside the box, below the surface;
 //! - a volume whose surface is a mesh reaches a sphere about its owner, of the
 //!   radius the component published in its row (`fog_params.z`, see
-//!   [`MESH_REACH_WORD`]); the mesh is placed by translation only and is not
+//!   [`MESH_REACH_WORD`]); the mesh is placed by where that is and is not
 //!   displaced. A row that published none (a host that writes rows itself)
 //!   reaches everywhere.
 //!
-//! Round water ([`crate::places`]) is judged by what its host says of it, not
-//! by its row.
+//! Round water ([`crate::places`]) that is no mesh is judged by what its host
+//! says of it, not by its row.
 //!
 //! The rows come back to the CPU by the non-blocking readback of
 //! [`crate::capture_schedule::WaterInView`], so they are two frames old: the
@@ -80,7 +80,7 @@ pub struct ReachRow {
     /// The surface's height, frame-relative.
     surface: f32,
     bounded: bool,
-    mesh: bool,
+    pub(crate) mesh: bool,
     mesh_reach: f32,
     caustics: bool,
     wave_amplitude: f32,
