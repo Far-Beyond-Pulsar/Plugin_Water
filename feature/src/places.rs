@@ -13,6 +13,7 @@
 //! turned, which nobody can tell of a sea.
 
 use glam::{DQuat, DVec2, DVec3};
+use helio_core::graph::ports::{Buffer, Contract, Layout};
 use wgpu::util::DeviceExt;
 
 use crate::ocean_fft::CASCADE_LENGTHS;
@@ -25,8 +26,14 @@ pub const WATER_PLACE_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use water_place", "../shaders/water_place.wgsl");
 
 /// The buffer of [`WaterPlaces`], for the passes that light what is under the
-/// water.
-pub(crate) const PLACES: &str = "water_places";
+/// water. Without one, every water is flat ([`PLACES_BYTES`]).
+pub(crate) const PLACES: Contract<Buffer> = Contract::buffer(
+    "water_places",
+    Layout {
+        id: "helio.water.places",
+        stride: PLACES_BYTES,
+    },
+);
 
 /// The round waters of the frame, published by the host. A volume whose row
 /// none of them names is flat.

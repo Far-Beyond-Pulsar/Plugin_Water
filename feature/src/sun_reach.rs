@@ -2,14 +2,12 @@
 //! draws them, else rays against its meshes (`helio_light_api::shadows_traced`).
 //! The surface shader's second bind group.
 
-use helio_core::graph::ResourceBuilder;
 use helio_core::shader::ShaderSnippet;
-use helio_core::{PassContext, ResourceKey};
-use helio_light_api::{
-    ShadowMatricesFrameData, SHADOW_ATLAS, SHADOW_ATLAS_SNIPPET, SHADOW_LOOKUP_SNIPPET,
-    SHADOW_MATRICES, SHADOW_VISIBILITY_SNIPPET, STATIC_SHADOW_ATLAS,
-};
+use helio_core::{PassContext, PortReads};
+use helio_light_api::{SHADOW_ATLAS_SNIPPET, SHADOW_LOOKUP_SNIPPET, SHADOW_VISIBILITY_SNIPPET};
 use helio_mesh_api::{OccluderAlpha, RayOccluders};
+
+use crate::ports::WaterSimPorts;
 
 /// The group [`SunReach::bind_group`] is bound at.
 pub(crate) const GROUP: u32 = 1;
@@ -123,32 +121,17 @@ impl SunReach {
         surface_shader(self.traces().then(binding))
     }
 
-    pub(crate) fn declare(&self, builder: &mut ResourceBuilder) {
-        match self {
-            Self::Maps(_) => {
-                for name in [SHADOW_MATRICES, SHADOW_ATLAS, STATIC_SHADOW_ATLAS] {
-                    builder.read_optional(name);
-                }
-            }
-            Self::Rays(_) => RayOccluders::declare(builder),
-        }
-    }
-
-    pub(crate) fn bind_group(&self, ctx: &PassContext) -> wgpu::BindGroup {
+    pub(crate) fn bind_group(&self, ctx: &PassContext, ports: &WaterSimPorts) -> wgpu::BindGroup {
         let maps = match self {
             Self::Maps(maps) => maps,
-            Self::Rays(occluders) => return occluders.bind_group(ctx),
+            Self::Rays(occluders) => return occluders.bind_group(ctx, &ports.occluders),
         };
-        let atlas = |name| {
-            let view = ctx
-                .registry
-                .get::<&wgpu::TextureView>(ResourceKey::new(name));
-            wgpu::BindingResource::TextureView(view.unwrap_or(&maps.no_atlas))
-        };
-        let matrices = ctx
-            .registry
-            .get::<ShadowMatricesFrameData<'_>>(helio_light_api::shadow_matrices())
-            .map_or(&maps.no_matrices, |frame| frame.shadow_matrices);
+        let atlas = ctx.try_view(ports.shadow_atlas);
+        let static_atlas = ctx.try_view(ports.static_shadow_atlas);
+        let matrices = ctx.try_buffer(ports.shadow_matrices);
+        let view = |view: &Option<wgpu::TextureView>| view.as_ref().unwrap_or(&maps.no_atlas).clone();
+        let (atlas, static_atlas) = (view(&atlas), view(&static_atlas));
+        let matrices = matrices.as_ref().unwrap_or(&maps.no_matrices);
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         maps.group.get(
             ctx.device,
@@ -157,8 +140,8 @@ impl SunReach {
                 layout: &maps.layout,
                 entries: &[
                     entry(0, matrices.as_entire_binding()),
-                    entry(1, atlas(SHADOW_ATLAS)),
-                    entry(2, atlas(STATIC_SHADOW_ATLAS)),
+                    entry(1, wgpu::BindingResource::TextureView(&atlas)),
+                    entry(2, wgpu::BindingResource::TextureView(&static_atlas)),
                     entry(3, wgpu::BindingResource::Sampler(&maps.sampler)),
                 ],
             },

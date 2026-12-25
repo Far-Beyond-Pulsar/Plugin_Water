@@ -29,7 +29,7 @@ use common::{
 use helio::{Camera, HelioAction, HelioCommandBridge, Renderer, RendererBuilder, RendererConfig};
 use helio_bake::BakeConfig;
 use helio_pass_perf_overlay::PerfOverlayMode;
-use helio_pass_water_sim::{OceanSpectrum, WaterSimPass};
+use helio_pass_water_sim::{OceanSpectrum, WATER_CONTROL};
 use pulsar_scenedb::{Entity, SceneDb};
 
 use std::io::{self, BufRead};
@@ -855,9 +855,9 @@ impl ApplicationHandler for App {
                 };
                 if let Ok(mut renderer) = state.renderer.lock() {
                     if let Some(pass) =
-                        renderer.find_pass_mut::<helio_pass_perf_overlay::PerfOverlayPass>()
+                        renderer.offered(helio_pass_perf_overlay::PERF_OVERLAY)
                     {
-                        pass.set_mode(state.perf_overlay_mode);
+                        pass.0.lock().unwrap().set_mode(state.perf_overlay_mode);
                     }
                 }
                 println!("[debug] perf overlay mode = {:?}", state.perf_overlay_mode);
@@ -876,9 +876,9 @@ impl ApplicationHandler for App {
                 state.debug_overlay_enabled = !state.debug_overlay_enabled;
                 if let Ok(mut renderer) = state.renderer.lock() {
                     if let Some(pass) =
-                        renderer.find_pass_mut::<helio_pass_debug_overlay::DebugOverlayPass>()
+                        renderer.offered(helio_pass_debug_overlay::DEBUG_OVERLAY)
                     {
-                        pass.set_enabled(state.debug_overlay_enabled);
+                        pass.0.lock().unwrap().enabled = state.debug_overlay_enabled;
                     }
                 }
                 println!("[debug] debug overlay = {:?}", state.debug_overlay_enabled);
@@ -1057,15 +1057,17 @@ impl AppState {
         let mut renderer = self.renderer.lock().unwrap();
         // The default is an open sea, metres high. The passes are made again
         // when the window changes size, and forget what they were set to.
-        if let Some(sim) = renderer.find_pass_mut::<WaterSimPass>() {
-            if sim.ocean_spectrum().wind_speed != POOL_BREEZE {
-                sim.set_ocean_spectrum(OceanSpectrum {
-                    wind_speed: POOL_BREEZE,
-                    fetch_km: 0.1,
-                    swell_scale: 0.0,
-                    ..OceanSpectrum::default()
-                });
-            }
+        if let Some(water) = renderer.offered(WATER_CONTROL) {
+            water.apply(|sim| {
+                if sim.ocean_spectrum().wind_speed != POOL_BREEZE {
+                    sim.set_ocean_spectrum(OceanSpectrum {
+                        wind_speed: POOL_BREEZE,
+                        fetch_km: 0.1,
+                        swell_scale: 0.0,
+                        ..OceanSpectrum::default()
+                    });
+                }
+            });
         }
         while let Ok(action) = self.action_rx.try_recv() {
             match action {

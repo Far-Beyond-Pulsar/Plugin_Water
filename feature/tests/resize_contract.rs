@@ -1,45 +1,78 @@
 use bytemuck::Zeroable;
-use helio_core::graph::{ResourceBuilder, ResourceFormat, ResourceSize};
+use helio_core::graph::ports::{Access, Io, Port, PortDecl, Ports, Texture};
 use helio_core::{
-    GpuCameraUniforms, PassContext, RenderGraph, RenderPass, ResourceKey, Result as HelioResult,
-    SceneInput,
+    DescriptorContext, GpuCameraUniforms, PassContext, PortReads, PrepareContext,
+    RenderFrameStorage, RenderGraph, RenderPass, Result as HelioResult, SceneInput,
 };
+use helio_frame_api::{color, gbuffer};
 use helio_pass_water_sim::WaterSettings;
 use helio_pass_water_sim::WaterSimPass;
 use std::sync::Arc;
 
-struct PreAaProducer;
+#[derive(Clone, Copy)]
+struct ProducerPorts(Port<Texture>);
+
+impl Ports for ProducerPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self(io.write("color", color::SCENE_COLOR, Access::ColorAttachment))
+    }
+}
+
+/// Makes the scene colour water draws over.
+struct PreAaProducer {
+    decls: Vec<PortDecl>,
+    io: ProducerPorts,
+    color: Option<wgpu::TextureView>,
+}
+
+impl PreAaProducer {
+    fn new() -> Self {
+        let (decls, io) = ProducerPorts::declared(Vec::new());
+        Self {
+            decls,
+            io,
+            color: None,
+        }
+    }
+}
 
 impl RenderPass for PreAaProducer {
     fn name(&self) -> &'static str {
         "PreAaProducer"
     }
 
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.write_color(
-            helio_frame_api::color::SCENE_COLOR,
-            ResourceFormat::Rgba8Unorm,
-            ResourceSize::MatchSurface,
-        );
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn render_pass_descriptor_with_storage<'a>(
+    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        self.color = Some(ctx.view(self.io.0));
+        Ok(())
+    }
+
+    fn render_pass_descriptor<'a>(
         &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        resources: &'a helio_core::ResourceRegistry<'a>,
-        storage: &'a mut helio_core::RenderFrameStorage,
+        _ctx: &DescriptorContext<'a>,
+        storage: &'a mut RenderFrameStorage,
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        color_only_descriptor(
-            "Pre-AA Producer",
-            resources
-                .read_texture_view(
-                    ResourceKey::new(helio_frame_api::color::SCENE_COLOR),
-                    self.name(),
-                )
-                .expect("pre_aa is routed"),
-            storage,
-        )
+        let color_attachments =
+            storage.retain_boxed_slice(Box::new([Some(wgpu::RenderPassColorAttachment {
+                view: self.color.as_ref()?,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })]));
+        Some(wgpu::RenderPassDescriptor {
+            label: Some("Pre-AA Producer"),
+            color_attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
     }
 
     fn execute(&mut self, _ctx: &mut PassContext) -> HelioResult<()> {
@@ -47,33 +80,63 @@ impl RenderPass for PreAaProducer {
     }
 }
 
-struct PreAaDepthConsumer;
+#[derive(Clone, Copy)]
+struct ConsumerPorts {
+    color: Port<Texture>,
+    depth: Port<Texture>,
+}
+
+impl Ports for ConsumerPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            color: io.modify("color", color::SCENE_COLOR, Access::ColorAttachment),
+            depth: io.modify("depth", gbuffer::DEPTH, Access::DepthAttachment),
+        }
+    }
+}
+
+/// Draws over what water left, against the frame's depth: both must be of the
+/// same size after a resize.
+struct PreAaDepthConsumer {
+    decls: Vec<PortDecl>,
+    io: ConsumerPorts,
+    views: Option<[wgpu::TextureView; 2]>,
+}
+
+impl PreAaDepthConsumer {
+    fn new() -> Self {
+        let (decls, io) = ConsumerPorts::declared(Vec::new());
+        Self {
+            decls,
+            io,
+            views: None,
+        }
+    }
+}
 
 impl RenderPass for PreAaDepthConsumer {
     fn name(&self) -> &'static str {
         "PreAaDepthConsumer"
     }
 
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(helio_frame_api::color::SCENE_COLOR);
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn render_pass_descriptor_with_storage<'a>(
+    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        self.views = Some([ctx.view(self.io.color), ctx.view(self.io.depth)]);
+        Ok(())
+    }
+
+    fn render_pass_descriptor<'a>(
         &'a self,
-        _target: &'a wgpu::TextureView,
-        depth: &'a wgpu::TextureView,
-        resources: &'a helio_core::ResourceRegistry<'a>,
-        storage: &'a mut helio_core::RenderFrameStorage,
+        _ctx: &DescriptorContext<'a>,
+        storage: &'a mut RenderFrameStorage,
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        let pre_aa = resources
-            .read_texture_view(
-                ResourceKey::new(helio_frame_api::color::SCENE_COLOR),
-                self.name(),
-            )
-            .expect("pre_aa is published");
+        let [color, depth] = self.views.as_ref()?;
         let color_attachments =
             storage.retain_boxed_slice(Box::new([Some(wgpu::RenderPassColorAttachment {
-                view: pre_aa,
+                view: color,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -104,7 +167,7 @@ impl RenderPass for PreAaDepthConsumer {
 }
 
 #[test]
-fn cached_water_output_is_reacquired_after_graph_resize() {
+fn the_water_graph_runs_across_a_resize() {
     pollster::block_on(async {
         let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
         let Some(adapter) = request_test_adapter(&instance).await else {
@@ -145,7 +208,8 @@ fn cached_water_output_is_reacquired_after_graph_resize() {
             },
         ] {
             let mut graph = RenderGraph::new(&device, &queue);
-            graph.add_pass(Box::new(PreAaProducer));
+            graph.set_scene_color_format(wgpu::TextureFormat::Rgba8Unorm);
+            graph.add_pass(Box::new(PreAaProducer::new()));
             graph.add_pass(Box::new(WaterSimPass::new_for(
                 &device,
                 &camera,
@@ -154,7 +218,7 @@ fn cached_water_output_is_reacquired_after_graph_resize() {
                 wgpu::TextureFormat::Rgba8Unorm,
                 &settings,
             )));
-            graph.add_pass(Box::new(PreAaDepthConsumer));
+            graph.add_pass(Box::new(PreAaDepthConsumer::new()));
             graph.lock(32, 24);
 
             let (target, depth) = frame_views(&device, 32, 24);
@@ -175,31 +239,6 @@ fn cached_water_output_is_reacquired_after_graph_resize() {
                 .expect("water resize validation work must complete");
         }
     });
-}
-
-fn color_only_descriptor<'a>(
-    label: &'static str,
-    view: &'a wgpu::TextureView,
-    storage: &'a mut helio_core::RenderFrameStorage,
-) -> Option<wgpu::RenderPassDescriptor<'a>> {
-    let color_attachments =
-        storage.retain_boxed_slice(Box::new([Some(wgpu::RenderPassColorAttachment {
-            view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: wgpu::StoreOp::Store,
-            },
-        })]));
-    Some(wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments,
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    })
 }
 
 fn frame_views(

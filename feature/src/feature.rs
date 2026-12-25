@@ -6,7 +6,7 @@ use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::lighting::{inputs_order, InputsOrder};
 use helio_frame_api::{media, FrameNode, Phase, Slot};
 
-use crate::reactivity::{WaterReactivityPass, WATER_SURFACE_DEPTH};
+use crate::reactivity::WaterReactivityPass;
 use crate::transmission::WaterTransmissionPass;
 use crate::WaterSimPass;
 
@@ -43,6 +43,7 @@ impl Feature for WaterFeature {
                     Ok(())
                 },
             )
+            .with_ports::<crate::transmission::WaterTransmissionPorts>()
             .in_slot(Slot::LightingInputs, 20),
         );
         registrar.node(
@@ -66,15 +67,10 @@ impl Feature for WaterFeature {
                     build.graph.add_pass(Box::new(pass));
                     // Drawn over the lit scene and not in its depth: fog ends at it,
                     // and the clouds in front of it go back over it.
-                    media::publish_surface(
-                        build.env,
-                        media::MediaSurface {
-                            depth: WATER_SURFACE_DEPTH,
-                            rows: ROWS,
-                        },
-                    )
+                    media::join_surface(build.env, ROWS)
                 },
             )
+            .with_ports::<crate::ports::WaterSimPorts>()
             .with_marker_after()
             .drawer(Phase::Overlay, 30),
         );
@@ -86,27 +82,20 @@ impl Feature for WaterFeature {
                 "Tells TSR where the water is, so it drops history there instead of                  reprojecting animated waves along the sea floor's velocity. Builds                  nothing unless the frame resolves temporally; runs only while the                  scene holds water.",
                 |build| {
                     // The sea is animated shading with no motion vectors, so a
-                    // temporal resolve needs to know where it is. After the
-                    // transparent drawers, which clear and first write the
-                    // mask where the lighting model leaves transparency to the
-                    // resolve; otherwise this pass is the mask's first writer.
+                    // temporal resolve needs to know where it is.
                     if build
                         .env
                         .setting::<helio_frame_api::color::TemporalResolve>()
                         .is_some()
                     {
-                        let first = build
-                            .env
-                            .setting::<helio_frame_api::color::ReactiveMask>()
-                            .is_none();
-                        build.graph.add_pass(Box::new(WaterReactivityPass::new(
-                            build.env.device,
-                            first,
-                        )));
+                        build
+                            .graph
+                            .add_pass(Box::new(WaterReactivityPass::new(build.env.device)));
                     }
                     Ok(())
                 },
             )
+            .with_ports::<crate::reactivity::WaterReactivityPorts>()
             .drawer(Phase::Transparent, 50),
         );
     }
