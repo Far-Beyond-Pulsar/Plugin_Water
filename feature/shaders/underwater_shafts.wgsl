@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_place
 //!use water_pick
 //!use water_shore_surface
 // Half-resolution underwater light shafts: Ultra-Water's `UnderwaterPass`
@@ -12,7 +13,6 @@
 // in-scattered sun (without the sun colour and strength), a is the distance
 // the composite uses to upsample without halos.
 
-struct OceanPhase { patches: array<vec4f, 4> }
 struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
@@ -22,12 +22,10 @@ struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f
 @group(0) @binding(5) var caustics_samp: sampler;
 @group(0) @binding(6) var ocean_displacement: texture_2d_array<f32>;
 @group(0) @binding(7) var water_samp: sampler;
-@group(0) @binding(8) var<uniform> ocean_phase: OceanPhase;
+@group(0) @binding(8) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(9) var caustics_deep_tex: texture_2d<f32>;
 @group(0) @binding(10) var water_interaction: texture_2d_array<f32>;
 
-/// Scattering coefficient of the water (1/m): UnderwaterPass `params.scattering`.
-const UNDER_SCATTERING: f32 = 0.03;
 /// How far the beams are traced (m): `params.shaftRange`; the host's.
 override SHAFT_RANGE: f32 = 40.0;
 /// Samples along each beam (0: no shafts); the host's.
@@ -87,9 +85,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         return vec4f(0.0, 0.0, 0.0, dist);
     }
 
-    let sun = normalize(vol.sun_direction.xyz);
-    let rest = vol.bounds_max.w;
-    let sig_t = max(vol.extinction.rgb, vec3f(1e-4)) + vec3f(UNDER_SCATTERING);
+    // The beams are followed on the water's map, which is as good as straight
+    // for as far as they are seen.
+    let start = water_at(cam);
+    let turn = water_turn(start.xz);
+    let along = dir * turn;
+    let sun = normalize(vol.sun_direction.xyz) * turn;
+    let sig_t = water_extinction(vol);
     // The sun's direction of travel inside the water; a sun at or below the
     // horizon throws no shafts.
     let rs = refract(-sun, vec3f(0.0, 1.0, 0.0), 1.0 / IOR_WATER);
@@ -100,24 +102,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         // Interleaved gradient noise, shifted by the golden ratio each frame.
         let jit = fract(52.9829189 * fract(dot(in.position.xy, vec2f(0.06711056, 0.00583715)))
             + cameras[0].jitter_frame.z * 0.618034);
-        let mu = dot(dir, -rs);
+        let mu = dot(along, -rs);
         let g = 0.7;
         let phase = (1.0 - g * g)
             / (4.0 * HELIO_PI * pow(1.0 + g * g - 2.0 * g * mu, 1.5)) + 0.04;
         // Prefilter along the ray: rays sweeping across the caustics average to
         // haze, rays along the light keep shafts.
         let to_entry = rs.xz / rs.y;
-        let dbase = dir.xz - to_entry * dir.y;
+        let dbase = along.xz - to_entry * along.y;
         // Texels per metre of the near caustic tile (12 m).
         let texels_per_m = f32(textureDimensions(caustics_tex).x) / 12.0;
         let lod = max(log2(max(length(dbase) * step_l * texels_per_m, 1.0)), 1.0);
         for (var i = 0; i < SHAFT_STEPS; i++) {
             let s = (f32(i) + jit) * step_l;
-            let p = cam + dir * s;
-            let pd = rest - p.y;
+            let p = start + along * s;
+            let pd = -p.y;
             if pd <= 0.0 { continue; }
             let entry = p.xz + to_entry * pd;
-            let uv = fract((entry + ocean_phase.patches[2].xy) / 12.0);
+            let uv = fract((entry + water.phase[2]) / 12.0);
             acc += wave_caustic(uv, pd, lod)
                 * exp(-sig_t * (s + pd / -rs.y))
                 * smoothstep(0.0, 0.6, pd);

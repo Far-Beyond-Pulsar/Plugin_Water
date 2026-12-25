@@ -11,6 +11,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.components()
         .class::<WaterVolumeComponent>(ClassSpec::default());
 
+    // ── Where water is ──────────────────────────────────────────────────────
+
+    p.add(pulsar_liquids::LiquidsRegistration {
+        origin: p.origin(),
+        name: "water.volumes",
+        liquids: water_component::waters::waters,
+    });
+
     // ── Records ─────────────────────────────────────────────────────────────
 
     // A water volume takes its sun from the level's directional light

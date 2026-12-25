@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_place
 //!use water_pick
 
 // The light water focuses onto what lies under it (caustics), at each pixel:
@@ -9,8 +10,8 @@
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<storage, read> volumes: array<WaterVolume>;
-// The frame's world origin XZ reduced to the caustics' 12 m tile.
-@group(0) @binding(2) var<uniform> water_caustics_phase: vec4<f32>;
+// Where the waters lie (`places.rs`), as the surface was drawn there.
+@group(0) @binding(2) var<uniform> ocean_phase: WaterPlaces;
 // `helio_frame_api::lighting::VIEW_REMAPS`: a remapped pixel's caustics are
 // where its content really is.
 @group(0) @binding(3) var<uniform> view_remaps: array<mat4x4<f32>, 1024>;
@@ -47,21 +48,20 @@ fn fs_main(@builtin(position) clip_pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(light, 0.0);
 }
 
-/// The periodic three-depth caustics field the water surface uses. The phase
-/// uniform is reduced from the f64 world origin to this 12 m tile,
-/// independently of the 270 m volume-relative simulation.
+/// The periodic three-depth caustics field the water surface uses.
 fn water_caustics_light(world_pos: vec3<f32>) -> vec3<f32> {
     let over = water_volume_over(world_pos);
     if over >= WATER_MAX_VOLUMES {
         return vec3<f32>(0.0);
     }
     let vol = volumes[over];
-    let depth = vol.bounds_max.w - world_pos.y;
+    let at = water_at(world_pos);
+    let depth = -at.y;
     if vol.caustics_params.x <= 0.5 {
         return vec3<f32>(0.0);
     }
-    let uv = fract((world_pos.xz + water_caustics_phase.xy) / 12.0);
-    let footprint = max(length(dpdx(world_pos.xz)), length(dpdy(world_pos.xz)));
+    let uv = fract((at.xz + water.phase[2]) / 12.0);
+    let footprint = max(length(dpdx(at.xz)), length(dpdy(at.xz)));
     let near_lod = caustic_lod(water_caustics, footprint);
     let deep_lod = caustic_lod(water_caustics_deep, footprint);
     var caustic: f32;

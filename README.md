@@ -71,6 +71,25 @@ not seen through another). Shared by all of them: the ocean spectrum, the foam
 material, the shore map, the caustics field and the planar reflection capture
 (see `feature/OPTICS.md`).
 
+## Water on planets
+
+Where a planet pulls (`pulsar_gravity`), a volume's surface is round its centre
+(`water_component::waters`). An ocean goes all the way round, at its object's height,
+or at the planet's own radius when its object is the planet
+(`surface_height_offset` moves it). A lake is as high as its object, its box stands on
+the ground there, and it is headed as its object is.
+
+The component says where the water is twice, from one place: to whatever floats or
+swims in it (`pulsar_liquids`), and to the feature (`helio_pass_water_sim::ROUND_WATERS`, a
+payload with the centre in `f64`). Waves, foam and caustics are made on a flat map, for
+round water as for flat; `water_place.wgsl` lays the map on the sphere. The map rolls
+with the eye and is moved on after 64 m or 1% of the radius, its waves
+with it, so nothing is stretched near the eye on any side of the planet. Flat water has a curve of zero, so
+one path draws both. The rings of the grid reach to the horizon seen from the eye's height.
+
+Round water reflects the sky and the screen: it has no plane to mirror the scene
+in. Nothing that moves through it makes ripples yet, and its waves do not break on its shores.
+
 ## Surfaces given as meshes (rivers)
 
 A volume's surface is a flat rest height (an ocean, or a lake inside its box)

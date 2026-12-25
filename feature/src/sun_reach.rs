@@ -129,7 +129,8 @@ impl SunReach {
         let atlas = ctx.try_view(ports.shadow_atlas);
         let static_atlas = ctx.try_view(ports.static_shadow_atlas);
         let matrices = ctx.try_buffer(ports.shadow_matrices);
-        let view = |view: &Option<wgpu::TextureView>| view.as_ref().unwrap_or(&maps.no_atlas).clone();
+        let view =
+            |view: &Option<wgpu::TextureView>| view.as_ref().unwrap_or(&maps.no_atlas).clone();
         let (atlas, static_atlas) = (view(&atlas), view(&static_atlas));
         let matrices = matrices.as_ref().unwrap_or(&maps.no_matrices);
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
@@ -157,6 +158,7 @@ fn surface_shader(rays: Option<helio_mats::MaterialBindingConfig>) -> (String, V
         helio_frame_api::gbuffer::SURFACE_SNIPPET,
         helio_frame_api::gbuffer::BSDF_SNIPPET,
         crate::WATER_VOLUME_SNIPPET,
+        crate::WATER_PLACE_SNIPPET,
         helio_pass_hiz::HIZ_SNIPPET,
         crate::pipeline::WATER_SHORE_SNIPPET,
         helio_frame_api::lighting::sky::SKY_SNIPPET,

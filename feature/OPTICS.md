@@ -34,7 +34,7 @@ the global patch phase and attenuates older foam while the fine material breaks
 it into filaments. This improves age presentation; a persistent advected foam
 state is still not part of Helio's surface contract.
 
-The rendered surface, underwater fog boundary/Snell window, underwater shafts,
+The rendered surface, underwater fog boundary, underwater shafts,
 and sparse surface queries now use one shared shore-surface WGSL helper. It
 combines the same three geometric FFT bands, shore-depth damping, authored shore
 wave displacement, and volume-local interaction height; the 2.1 m capillary
@@ -105,9 +105,12 @@ either way. Terrain-derived shoreline depth/travel-time is opt-in through
   sky/SSR rather than a stale reflected view.
 - The underwater medium still lacks Ultra-Water's mirrored Snell-window capture,
   medium-specific surface tags/meniscus, and view-dependent underwater
-  reflection treatment. Both surface rendering and the underwater fullscreen
-  medium evaluate a local FFT-slope Snell window with total-internal-reflection
-  behavior. The fullscreen pass still uses analytic sky above the interface.
+  reflection treatment. The surface draws its own underside: the sky through
+  Snell's window, dimmed by Fresnel, and total internal reflection outside it,
+  with an edge as soft as the unresolved waves are rough. It mirrors what is on
+  screen through the water between, and the deep water's colour (`water_glow`,
+  the medium's own) where that has nothing. The fullscreen medium
+  only adds the water between the eye and what is drawn.
 - Caustics use the existing global 12 m FFT slope band and fixed three-depth
   slices. Terrain-accurate receiver depth is not available without a height
   source; the terrain shoreline field remains separately authored and opt-in.

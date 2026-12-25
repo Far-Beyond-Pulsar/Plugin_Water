@@ -4,7 +4,8 @@ use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, Ports, Texture, Va
 use helio_frame_api::lighting::sky::{SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_VIEW};
 use helio_frame_api::{color, depth, gbuffer, media};
 
-use crate::{WaterControl, WATER_CONTROL, WATER_HITBOXES, WATER_VOLUMES};
+use crate::places::{PLACES, ROUND_WATERS};
+use crate::{RoundWater, WaterControl, WATER_CONTROL, WATER_HITBOXES, WATER_VOLUMES};
 
 #[derive(Clone, Copy)]
 pub(crate) struct WaterSimPorts {
@@ -21,6 +22,8 @@ pub(crate) struct WaterSimPorts {
     pub aerial: Opt<Texture>,
     pub aerial_transmittance: Opt<Texture>,
     pub volumes: Port<Buffer>,
+    /// Which of the volumes are round.
+    pub rounds: Opt<Value<Vec<RoundWater>>>,
     pub hitboxes: Port<Buffer>,
     pub lights: Port<Buffer>,
     pub surface_vertices: Port<Buffer>,
@@ -42,6 +45,8 @@ pub(crate) struct WaterSimPorts {
     pub caustics_deep: Port<Texture>,
     pub shore_fields: Port<Texture>,
     pub shore_params: Port<Buffer>,
+    /// Where the waters lie, for every shader that asks.
+    pub places: Port<Buffer>,
     pub simulation: Port<Value<wgpu::Texture>>,
 }
 
@@ -55,9 +60,9 @@ impl Ports for WaterSimPorts {
         let sky_frame = io.maybe("sky_frame", SKY_FRAME);
         let sky_view = io.maybe("sky_view", SKY_VIEW);
         let aerial = io.maybe("sky_aerial", SKY_AERIAL);
-        let aerial_transmittance =
-            io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE);
+        let aerial_transmittance = io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE);
         let volumes = io.scene(WATER_VOLUMES);
+        let rounds = io.payload(ROUND_WATERS);
         let hitboxes = io.scene(WATER_HITBOXES);
         let lights = io.scene(helio_light_api::SCENE_LIGHTS);
         let surface_vertices = io.scene(helio_water_api::SURFACE_VERTICES);
@@ -72,8 +77,7 @@ impl Ports for WaterSimPorts {
         let shadow_atlas = io.maybe("shadow_atlas", helio_light_api::SHADOW_ATLAS);
         let static_shadow_atlas =
             io.maybe("static_shadow_atlas", helio_light_api::STATIC_SHADOW_ATLAS);
-        let sun_shadow_maps =
-            io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS);
+        let sun_shadow_maps = io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS);
         let meshes = helio_mesh_api::OccluderScene::declare(io);
         Self {
             control: io.offer("control", WATER_CONTROL),
@@ -87,6 +91,7 @@ impl Ports for WaterSimPorts {
             aerial,
             aerial_transmittance,
             volumes,
+            rounds,
             hitboxes,
             lights,
             surface_vertices,
@@ -107,6 +112,7 @@ impl Ports for WaterSimPorts {
             caustics_deep: io.publish("caustics_deep", helio_water_api::CAUSTICS_DEEP),
             shore_fields: io.publish("shore_fields", helio_water_api::SHORE_FIELDS),
             shore_params: io.publish("shore_params", helio_water_api::SHORE_PARAMS),
+            places: io.publish("places", PLACES),
             simulation: io.publish("simulation", crate::WATER_SIMULATION),
         }
     }

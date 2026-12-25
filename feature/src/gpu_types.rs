@@ -46,7 +46,7 @@ pub const WATER_PICK_SNIPPET: helio_core::shader::ShaderSnippet =
 /// 10 shadow_params           → (rim, hitbox_shadow, ao, shallow white-water depth)
 /// 11 sun_direction           → (dx, dy, dz, found)  [toward the sun]
 /// 12 ssr_params              → (enable, max_steps, step_size, thickness)
-/// 13 sim_dynamics            → (spring, damping, wave_scale, _)
+/// 13 sim_dynamics            → (spring, damping, wave_scale, source row + 1)
 /// 14 wind_params             → (dir_x, dir_z, strength, own_wind)
 /// 15 world_phase             → (x, z, bounded, _)  [world origin mod WATER_WORLD_PERIOD; bounded 1: a lake or pool, clipped to its XZ box]
 #[repr(C)]
@@ -97,7 +97,8 @@ pub struct GpuWaterVolume {
 
     /// SSR parameters: (enable 0/1, max_steps, step_size, thickness)
     pub ssr_params: [f32; 4],
-    /// Simulation physics: (wave_spring, wave_damping, wave_scale, _).
+    /// Simulation physics: (wave_spring, wave_damping, wave_scale, the source
+    /// row + 1, which the row join writes: `crate::places`).
     /// wave_spring: restoring-force multiplier. wave_damping: per-step energy
     /// retention. wave_scale: spatial scale of the wind's wave trains. The
     /// simulation reads this volume's dynamics, wind and wave speed
@@ -118,6 +119,12 @@ pub struct GpuWaterVolume {
 }
 
 impl GpuWaterVolume {
+    /// The source row this one was placed from (`sim_dynamics.w` less 1).
+    /// `u32::MAX` for a row its host wrote itself.
+    pub(crate) fn source_row(&self) -> u32 {
+        (self.sim_dynamics[3] as u32).wrapping_sub(1)
+    }
+
     /// Ocean preset with heightfield sim defaults.
     pub fn default_ocean() -> Self {
         Self {

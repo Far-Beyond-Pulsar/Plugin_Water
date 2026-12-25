@@ -18,10 +18,8 @@ const fn owned(name: &'static str, format: wgpu::TextureFormat) -> TextureType {
 }
 
 /// The light the surface focuses, near slice (the water pass's own mip chain).
-pub const CAUSTICS: Contract<Texture> = Contract::texture(
-    "water_caustics",
-    owned("water_caustics", CAUSTICS_FORMAT),
-);
+pub const CAUSTICS: Contract<Texture> =
+    Contract::texture("water_caustics", owned("water_caustics", CAUSTICS_FORMAT));
 /// The deeper slices of [`CAUSTICS`].
 pub const CAUSTICS_DEEP: Contract<Texture> = Contract::texture(
     "water_caustics_deep",

@@ -40,7 +40,7 @@ impl SurfaceDraws {
             device,
             "Water Surface Draws",
             helio_core::include_wgsl!("../shaders/surface_draws.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET],
+            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PLACE_SNIPPET],
         );
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -60,6 +60,7 @@ impl SurfaceDraws {
                 entry(1, storage(true)),
                 entry(2, wgpu::BufferBindingType::Uniform),
                 entry(3, storage(false)),
+                entry(4, wgpu::BufferBindingType::Uniform),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -124,12 +125,14 @@ impl SurfaceDraws {
         &self.view
     }
 
-    /// Writes the draws of the rows in `volumes`.
+    /// Writes the draws of the rows in `volumes`, whose waters lie at `places`
+    /// (one buffer as long as these draws live).
     pub(crate) fn encode(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut helio_core::CommandRecorder<'_>,
         volumes: &wgpu::Buffer,
+        places: &wgpu::Buffer,
     ) {
         if self.bindings.as_ref().is_none_or(|(key, _)| key != volumes) {
             fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -146,6 +149,7 @@ impl SurfaceDraws {
                     entry(1, &self.radii),
                     entry(2, &self.view),
                     entry(3, &self.draws),
+                    entry(4, places),
                 ],
             });
             self.bindings = Some((volumes.clone(), group));
