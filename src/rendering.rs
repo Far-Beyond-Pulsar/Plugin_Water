@@ -6,6 +6,7 @@ use engine_backend::subsystems::render::helio_renderer::project_settings;
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
+use pulsar_world_registry::ScenePayloadRegistration;
 use pulsar_world_registry::SceneSubsystemRegistration;
 use water_component::live::LiveSurfaces;
 
@@ -56,6 +57,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: LiveSurfaces::NAME,
         install: |scene| scene.register_subsystem(LiveSurfaces),
+    });
+
+    // The volumes on a planet, whose water is round it.
+    p.add(ScenePayloadRegistration {
+        origin: p.origin(),
+        key: helio_pass_water_sim::ROUND_WATERS.key(),
+        publish: water_component::waters::publish_rounds,
+        settling: |_| false,
     });
 
     // Water simulates on the frame clock: any enabled volume keeps a realtime

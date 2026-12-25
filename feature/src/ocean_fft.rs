@@ -149,16 +149,6 @@ struct MipUniform {
     _pad: [u32; 2],
 }
 
-/// Per-patch reduction of the frame's f64 world origin. The camera-relative
-/// surface coordinates can then be reduced modulo each independent FFT patch
-/// without inheriting Helio's old shared 270 m tiling period.
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct OceanPhaseUniform {
-    /// x/z origin phase for the 600, 85, 12 and 2.1 m patches.
-    phase: [[f32; 4]; CASCADE_COUNT],
-}
-
 struct FftAtlases {
     _texture0: wgpu::Texture,
     _texture1: wgpu::Texture,
@@ -185,7 +175,6 @@ struct FoamHistory {
 pub struct OceanFft {
     spectrum: OceanSpectrum,
     spectrum_uniform: wgpu::Buffer,
-    phase_uniform: wgpu::Buffer,
     evolve_uniform: wgpu::Buffer,
     evolve_bg: wgpu::BindGroup,
     evolve_pipeline: helio_core::shader::DeferredRender,
@@ -234,13 +223,6 @@ impl OceanFft {
         let spectrum_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Ultra Water Spectrum Uniform"),
             contents: bytemuck::bytes_of(&spectrum_uniform(spectrum)),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let phase_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Ultra Water Per Cascade World Phase"),
-            contents: bytemuck::bytes_of(&OceanPhaseUniform {
-                phase: [[0.0; 4]; CASCADE_COUNT],
-            }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let evolve_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -595,7 +577,6 @@ impl OceanFft {
         Self {
             spectrum,
             spectrum_uniform,
-            phase_uniform,
             evolve_uniform,
             evolve_bg,
             evolve_pipeline,
@@ -654,10 +635,6 @@ impl OceanFft {
         &self.outputs.slopes_array
     }
 
-    pub fn phase_binding(&self) -> &wgpu::Buffer {
-        &self.phase_uniform
-    }
-
     /// Advance the loop-stable phase and upload the small frame controls before
     /// the graph records this pass's render work.
     ///
@@ -666,32 +643,10 @@ impl OceanFft {
     /// they are next updated (every cascade is evaluated at the absolute
     /// phase); the recovery of the foam history, which is the one state they
     /// carry, is given the phase of every frame that was skipped.
-    pub fn prepare(
-        &mut self,
-        queue: &wgpu::Queue,
-        time_delta: f32,
-        world_origin: glam::DVec3,
-        run: bool,
-    ) {
+    pub fn prepare(&mut self, queue: &wgpu::Queue, time_delta: f32, run: bool) {
         let step = time_delta.max(0.0) * self.spectrum.time_scale.max(0.0);
         self.time = (self.time + step) % LOOP_SECONDS;
         self.run_this_frame = run;
-        // Where the fields are sampled, not what they hold: kept current on
-        // every frame, so a rebase between two updates moves nothing.
-        let phase = std::array::from_fn(|cascade| {
-            let patch = f64::from(CASCADE_LENGTHS[cascade]);
-            [
-                world_origin.x.rem_euclid(patch) as f32,
-                world_origin.z.rem_euclid(patch) as f32,
-                0.0,
-                0.0,
-            ]
-        });
-        queue.write_buffer(
-            &self.phase_uniform,
-            0,
-            bytemuck::bytes_of(&OceanPhaseUniform { phase }),
-        );
         if !run {
             self.skipped_dt += step;
             return;

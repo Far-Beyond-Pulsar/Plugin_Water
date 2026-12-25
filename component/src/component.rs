@@ -76,13 +76,15 @@ pub struct WaterVolumeComponent {
     #[property(category = "Bounds")]
     pub size: [f32; 3],
     /// Water surface height, as a Y offset from the owning object's
-    /// position (0 = surface sits exactly at the object's own Y).
+    /// position (0 = surface sits exactly at the object's own Y). An ocean on
+    /// the planet's own object: from the planet's radius.
     #[property(category = "Bounds")]
     pub surface_height_offset: f32,
     /// A lake or pool: the surface, the underwater medium and the caustics
     /// stay inside the box (`size` around the owner). Off: an ocean, whose
     /// surface reaches the horizon at the owner's height (the box only bounds
-    /// the local interaction heightfield).
+    /// the local interaction heightfield), or goes all the way round the
+    /// planet the owner is on.
     #[property(category = "Bounds")]
     pub bounded: bool,
     /// A river's or lake's surface that follows the land: a `.watersurface`
@@ -120,9 +122,10 @@ pub struct WaterVolumeComponent {
     pub surface_behind: f32,
 
     // ── Waves ───────────────────────────────────────────────────────────
-    /// Peak wave displacement in metres, above and below the rest height.
-    /// Clamped by the shader to the headroom within `size`, so waves can
-    /// never leave the volume.
+    /// How high the waves stand. A bounded volume's rise and fall this many
+    /// metres, held to the headroom within `size` so that they never leave
+    /// it. An unbounded one is a share of the open sea's spectrum: 0.5 is that
+    /// sea whole, its largest waves several metres high, and 0.05 a calm one.
     #[property(min = 0.0, max = 20.0, step = 0.05, category = "Waves")]
     pub wave_amplitude: f32,
     #[property(min = 0.0, max = 10.0, step = 0.01, category = "Waves")]

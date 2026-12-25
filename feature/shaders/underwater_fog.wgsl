@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use water_volume
+//!use water_place
 //!use water_shore_surface
 //!use frame_sky
 //!use water_sky
@@ -37,10 +38,8 @@
 @group(0) @binding(6) var water_interaction: texture_2d_array<f32>;
 @group(0) @binding(7) var water_samp:    sampler;
 @group(0) @binding(9) var ocean_displacement: texture_2d_array<f32>;
-struct OceanPhase { patches: array<vec4f, 4> }
-@group(0) @binding(10) var<uniform> ocean_phase: OceanPhase;
+@group(0) @binding(10) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(11) var shafts_tex: texture_2d<f32>;
-const UNDER_SCATTERING: f32 = 0.03;  // UnderwaterPass params.scattering (1/m)
 @group(0) @binding(20) var<uniform> sky_frame: SkyFrame;
 @group(0) @binding(21) var sky_view_lut: texture_2d<f32>;
 fn water_sky_lut(uv: vec2f) -> vec3f {
@@ -78,27 +77,9 @@ fn water_surface_at(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> f32 {
     return water_surface_height_at(world_xz, vol, vol_idx, 0.0, true, 4u);
 }
 
-/// Reconstruct the global FFT interface for underwater sky rays. Central
-/// differences use a footprint close to the finest authored band, so the
-/// Snell window follows the actual displaced surface instead of a flat plane.
+/// The displaced interface's height, where a ray leaves the water.
 fn global_surface_height(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> f32 {
     return water_surface_at(world_xz, vol, vol_idx);
-}
-
-fn global_surface_normal(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> vec3f {
-    let e = 0.12;
-    let dx = global_surface_height(world_xz + vec2f(e, 0.0), vol, vol_idx)
-           - global_surface_height(world_xz - vec2f(e, 0.0), vol, vol_idx);
-    let dz = global_surface_height(world_xz + vec2f(0.0, e), vol, vol_idx)
-           - global_surface_height(world_xz - vec2f(0.0, e), vol, vol_idx);
-    return normalize(vec3f(-dx / (2.0 * e), 1.0, -dz / (2.0 * e)));
-}
-
-fn underwater_sky(ray: vec3f, light_dir: vec3f) -> vec3f {
-    let up = clamp(ray.y, 0.0, 1.0);
-    let sky = mix(vec3f(0.80, 0.90, 1.0), vec3f(0.10, 0.30, 0.80), up * up);
-    let sun = pow(max(dot(normalize(light_dir), ray), 0.0), 5000.0);
-    return sky + vec3f(sun) * vec3f(10.0, 8.0, 6.0);
 }
 
 // ── Noise (lens wobble) ──────────────────────────────────────────────────────
@@ -162,14 +143,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var submersion = 0.0;
     for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
         let v = volumes[i];
+        if !water_volume_live(v) || water_volume_is_mesh(v) { continue; }
+        water_take(v);
+        let eye = water_at(cam_pos);
         // A lake or pool submerges only a camera inside its box.
-        if !water_volume_contains(v, cam_pos) { continue; }
+        if !water_contains(eye) { continue; }
         // Against the DISPLACED surface, not the flat plane — otherwise the
         // test is wrong precisely when the camera is at the waterline. The
         // old volume floor is not a boundary for the continuous global ocean.
-        water_take_waves(v);
-        let surf = water_surface_at(cam_pos.xz, v, i);
-        let depth_under = surf - cam_pos.y;
+        let depth_under = water_surface_at(eye.xz, v, i) - eye.y;
         if depth_under <= -SUBMERGE_BLEND { continue; }
 
         submersion = smoothstep(-SUBMERGE_BLEND, SUBMERGE_BLEND, depth_under);
@@ -183,9 +165,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     let vol       = volumes[u32(vol_idx)];
-    water_take_waves(vol);
-    let surface_h = water_surface_at(cam_pos.xz, vol, u32(vol_idx));
-    let cam_depth = max(surface_h - cam_pos.y, 0.0);
+    water_take(vol);
+    water_up_here = water_up(cam_pos);
+    let eye = water_at(cam_pos);
+    let surface_h = water_surface_at(eye.xz, vol, u32(vol_idx));
+    let cam_depth = max(surface_h - eye.y, 0.0);
 
     // ── Lens wobble + chromatic aberration ───────────────────────────────────
     // Kept, but well below the previous magnitudes: the depth-based extinction
@@ -215,7 +199,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     var dist: f32;
     var ray_dir: vec3f;
-    var lit = scene;
     // The distance the shafts pass stored for this pixel (before `dist` is
     // clipped at the surface below); sky pixels store its far clamp.
     var shaft_dist = 1000.0;
@@ -236,58 +219,36 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     // A ray heading upward leaves the water at the surface; it should only
-    // accumulate medium up to that crossing.
-    if ray_dir.y > 1e-4 {
-        var t_surface = (surface_h - cam_pos.y) / ray_dir.y;
+    // accumulate medium up to that crossing. What it meets there (the sky
+    // through Snell's window, the seabed mirrored outside it) is in the scene:
+    // the surface pass drew its underside (`surface.wgsl` `fs_under`).
+    let climb = dot(ray_dir, water_up_here);
+    if climb > 1e-4 || water_is_round() {
+        var t_surface = water_exit(eye, ray_dir, surface_h);
         // Resolve the ray/interface intersection against the displaced FFT
         // field. Two fixed-point steps are stable for the bounded wave slope
         // and avoid the visible flat-waterline cut at grazing angles.
         for (var step = 0u; step < 2u; step++) {
             if t_surface > 0.0 {
-                let point = cam_pos + ray_dir * t_surface;
-                t_surface = (global_surface_height(point.xz, vol, u32(vol_idx)) - cam_pos.y) / ray_dir.y;
+                let point = water_at(cam_pos + ray_dir * t_surface);
+                t_surface = water_exit(eye, ray_dir, global_surface_height(point.xz, vol, u32(vol_idx)));
             }
         }
         if t_surface > 0.0 {
             dist = min(dist, t_surface);
-            // The opaque scene's sky ray is the only environment available to
-            // this pass. Refract it through the local water interface, then
-            // apply Schlick transmission inside Snell's window. Rays outside
-            // the critical cone stay in the submerged medium (TIR).
-            if helio_is_sky(depth) {
-                let hit_pos = cam_pos + ray_dir * t_surface;
-            let normal_up = global_surface_normal(hit_pos.xz, vol, u32(vol_idx));
-                let transmitted = refract(ray_dir, -normal_up, 1.0 / max(vol.sim_params.x, 1.0));
-                if dot(transmitted, transmitted) > 0.25 {
-                    let cos_theta = clamp(dot(-ray_dir, -normal_up), 0.0, 1.0);
-                    let f0_base = (max(vol.sim_params.x, 1.0) - 1.0)
-                                / (max(vol.sim_params.x, 1.0) + 1.0);
-                    let f0 = f0_base * f0_base;
-                    let fresnel = f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
-                    let window = underwater_sky(normalize(transmitted), normalize(vol.sun_direction.xyz));
-                    lit = mix(lit, window, 1.0 - fresnel);
-                }
-            }
         }
     }
 
     // ── Beer-Lambert toward the in-scattered medium colour ───────────────────
-    // Ultra-Water's UnderwaterPass, as written: extinction plus a 0.03 /m
-    // scattering coefficient, towards the surface underside's deep-water
-    // colour (the same `water_sky` helpers the surface uses), darker with the
-    // camera's depth and brighter looking up towards the light.
-    let extinction = max(vol.extinction.rgb, vec3f(1e-4));
-    let sigma_t    = extinction + vec3f(UNDER_SCATTERING);
-    let transmit   = exp(-sigma_t * dist);
+    // Ultra-Water's UnderwaterPass: extinction and scattering towards the deep
+    // water's colour, which the surface's underside mirrors (`water_sky`).
+    let transmit = exp(-water_extinction(vol) * dist);
 
     let sun_dir  = normalize(vol.sun_direction.xyz);
     let sun_rad  = water_sun_radiance(sun_dir);
-    let inscatter = vol.water_color.rgb
-        * (water_sky_ambient(sun_dir) + sun_rad * max(sun_dir.y, 0.0))
-        * exp(-extinction * cam_depth * 0.5)
-        * mix(0.55, 1.35, ray_dir.y * 0.5 + 0.5);
+    let inscatter = water_glow(vol, sun_dir, climb, cam_depth);
 
-    var color = lit * transmit + inscatter * (1.0 - transmit);
+    var color = scene * transmit + inscatter * (1.0 - transmit);
 
     // ── God rays ─────────────────────────────────────────────────────────────
     // col += sunColor * shafts * (scattering * shaftStrength): the JS default
@@ -295,7 +256,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // The shafts buffer holds the in-scattered sun for the distance the
     // shafts pass saw; sky pixels use the same far distance it clamps to.
     color += sun_rad * upsample_shafts(uv_g, shaft_dist)
-        * (UNDER_SCATTERING * 2.0 * vol.fog_params.y);
+        * (WATER_SCATTERING * 2.0 * vol.fog_params.y);
 
     // Ramp the whole effect in across the waterline.
     return vec4f(mix(scene_raw.rgb, color, submersion), 1.0);

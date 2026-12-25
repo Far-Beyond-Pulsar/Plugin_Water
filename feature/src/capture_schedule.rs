@@ -17,6 +17,7 @@ use std::sync::Arc;
 use glam::{DVec3, Vec3};
 use helio_core::gpu_cache::{PooledBuffer, ReadbackPool};
 
+use crate::places::RoundWater;
 use crate::reach::{self, Reach, ReachRow};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
@@ -25,6 +26,8 @@ const ROW_BYTES: u64 = std::mem::size_of::<GpuWaterVolume>() as u64;
 /// A placed volume's world bounds.
 #[derive(Clone, Copy, Debug)]
 struct PlacedVolume {
+    /// The source row it was placed from.
+    source: u32,
     min: DVec3,
     max: DVec3,
     /// A lake or pool (clipped to its box); an ocean reaches the horizon.
@@ -87,12 +90,13 @@ impl WaterInView {
         &mut self,
         views: &mut helio_core::ViewContext<'_>,
         rows: Option<helio_core::BufferHandle>,
+        rounds: &[crate::RoundWater],
     ) -> Option<f64> {
         self.receive();
         let height = self.volumes.as_deref().and_then(|volumes| {
             let planes = helio_core::depth::frustum_planes(views.camera_data.view_proj);
             let eye = views.world_origin.y + f64::from(views.camera_data.position_near[1]);
-            mirrored_surface(volumes, &planes, views.world_origin, eye)
+            mirrored_surface(volumes, rounds, &planes, views.world_origin, eye)
         });
         self.request(views, rows);
         height
@@ -143,10 +147,6 @@ impl WaterInView {
         self.reach_rows = rows;
     }
 
-    /// What of the water can show in the view of `planes` at `origin`
-    /// ([`reach::judge`]); everything until two readbacks of the volumes
-    /// agree (nothing known yet, or a volume is moving). `margin_of` is the
-    /// surface's displacement for a volume of the given wave amplitude.
     /// Whether every volume is known to read nothing of the spectrum
     /// ([`ReachRow::is_still`]).
     pub(super) fn still(&self) -> bool {
@@ -154,8 +154,14 @@ impl WaterInView {
             && rows.iter().all(ReachRow::is_still))
     }
 
+    /// What of the water can show in the view of `planes` at `origin`
+    /// ([`reach::judge`]); everything until two readbacks of the volumes
+    /// agree (nothing known yet, or a volume is moving). `margin_of` is the
+    /// surface's displacement for a volume of the given wave amplitude.
+    /// Without the round waters, `rounds`.
     pub(super) fn reach(
         &self,
+        rounds: &[RoundWater],
         planes: &[[f32; 4]; 6],
         origin: DVec3,
         eye: Vec3,
@@ -163,7 +169,9 @@ impl WaterInView {
     ) -> Reach {
         match &self.reach_rows {
             Some((row_origin, rows)) if self.reach_settled >= 1 => {
-                reach::judge(rows, *row_origin, planes, origin, eye, margin_of)
+                let flat = |row: &&ReachRow| !rounds.iter().any(|round| round.row == row.source);
+                let rows: Vec<ReachRow> = rows.iter().filter(flat).copied().collect();
+                reach::judge(&rows, *row_origin, planes, origin, eye, margin_of)
             }
             _ => Reach::ALL,
         }
@@ -203,14 +211,17 @@ impl WaterInView {
 
 /// The surface height of the first of `volumes` (in row order) that may be
 /// seen from above: its rest height is below `eye_height` (both world).
+/// Round water is no mirror: `rounds` says which it is.
 fn mirrored_surface(
     volumes: &[PlacedVolume],
+    rounds: &[RoundWater],
     planes: &[[f32; 4]; 6],
     origin: DVec3,
     eye_height: f64,
 ) -> Option<f64> {
     volumes
         .iter()
+        .filter(|volume| !rounds.iter().any(|round| round.row == volume.source))
         .find(|volume| volume.surface < eye_height && volume.seen(planes, origin))
         .map(|volume| volume.surface)
 }
@@ -237,6 +248,7 @@ fn placed(row: &GpuWaterVolume, origin: DVec3) -> Option<PlacedVolume> {
         return None;
     }
     Some(PlacedVolume {
+        source: row.source_row(),
         min: min + origin,
         max: max + origin,
         bounded: row.world_phase[2] >= 0.5,
@@ -260,6 +272,7 @@ mod tests {
             max: center + DVec3::splat(5.0),
             bounded: true,
             surface: center.y,
+            source: 0,
         }
     }
 
@@ -275,7 +288,7 @@ mod tests {
         row.world_phase[2] = 1.0;
         let lake = placed(&row, origin).expect("placed");
         assert_eq!(
-            mirrored_surface(&[lake], &planes, origin, 1000.0),
+            mirrored_surface(&[lake], &[], &planes, origin, 1000.0),
             Some(992.0)
         );
     }
@@ -286,7 +299,8 @@ mod tests {
         let ahead = pool(DVec3::new(0.0, -2.0, -50.0));
         let higher = pool(DVec3::new(0.0, 6.0, -50.0));
         let behind = pool(DVec3::new(0.0, -7.0, 50.0));
-        let find = |volumes: &[PlacedVolume]| mirrored_surface(volumes, &planes, DVec3::ZERO, 0.0);
+        let find =
+            |volumes: &[PlacedVolume]| mirrored_surface(volumes, &[], &planes, DVec3::ZERO, 0.0);
         assert_eq!(find(&[ahead, behind]), Some(-2.0));
         // A volume out of view does not take the capture from one in view.
         assert_eq!(find(&[behind, ahead]), Some(-2.0));
@@ -340,24 +354,31 @@ mod tests {
         let none = |_: f32| 0.0;
         // Nothing read back yet: everything runs.
         assert_eq!(
-            gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none),
+            gate.reach(&[], &planes, DVec3::ZERO, Vec3::ZERO, none),
             Reach::ALL
         );
         // One readback of a pool behind the camera: still unproven.
         gate.reach_rows = Some((DVec3::ZERO, rows.clone()));
         gate.reach_settled = 0;
         assert_eq!(
-            gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none),
+            gate.reach(&[], &planes, DVec3::ZERO, Vec3::ZERO, none),
             Reach::ALL
         );
         // Two agree: the pool is behind the view, nothing runs.
         gate.reach_settled = 1;
-        assert!(!gate.reach(&planes, DVec3::ZERO, Vec3::ZERO, none).surface);
+        assert!(
+            !gate
+                .reach(&[], &planes, DVec3::ZERO, Vec3::ZERO, none)
+                .surface
+        );
         // The camera turns to face it: the very next frame runs everything,
         // with the same rows (a still volume needs no new readback).
         let turned = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::Z, Vec3::Y);
         let proj = helio_core::depth::perspective(1.0, 1.0, 0.1);
         let facing = helio_core::depth::frustum_planes((proj * turned).to_cols_array());
-        assert!(gate.reach(&facing, DVec3::ZERO, Vec3::ZERO, none).surface);
+        assert!(
+            gate.reach(&[], &facing, DVec3::ZERO, Vec3::ZERO, none)
+                .surface
+        );
     }
 }

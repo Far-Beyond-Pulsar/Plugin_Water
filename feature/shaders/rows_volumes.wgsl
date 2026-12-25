@@ -4,6 +4,9 @@
 // `helio_pass_water_sim::GpuWaterVolume`: `sun_direction` and `world_phase`.
 const WATER_SUN_WORD: u32 = 44u;
 const WATER_PHASE_WORD: u32 = 60u;
+// `sim_dynamics.w`: the row this one came from + 1, by which the CPU says where
+// a round water lies (`places.rs`).
+const WATER_SOURCE_WORD: u32 = 55u;
 
 // Written after the join copied the source row: the box's `bounds_max.w` is
 // the surface height (the owner's Y plus the source size's `w`, scaled like the
@@ -26,6 +29,7 @@ fn placement_write(row: u32, output: u32) {
         rows_out[output + WATER_SUN_WORD + i] = bitcast<u32>(sun[i]);
     }
 
+    rows_out[output + WATER_SOURCE_WORD] = bitcast<u32>(f32(row + 1u));
     rows_out[output + WATER_PHASE_WORD] = bitcast<u32>(u.phase.x);
     rows_out[output + WATER_PHASE_WORD + 1u] = bitcast<u32>(u.phase.y);
     // A volume whose surface is a mesh (its source's `w` 1): the row it came

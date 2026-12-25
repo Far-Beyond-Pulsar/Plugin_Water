@@ -3,7 +3,7 @@
 //! composes it with, as the passes build them (the surface's: `sun_reach.rs`).
 
 use helio_pass_water_sim::pipeline::{WATER_SHORE_SNIPPET, WATER_SKY_SNIPPET};
-use helio_pass_water_sim::{WATER_PICK_SNIPPET, WATER_VOLUME_SNIPPET};
+use helio_pass_water_sim::{WATER_PICK_SNIPPET, WATER_PLACE_SNIPPET, WATER_VOLUME_SNIPPET};
 
 fn validate(name: &str, text: &str, snippets: &[helio_core::shader::ShaderSnippet]) {
     let source = helio_core::shader::resolve_with(text, snippets);
@@ -20,7 +20,11 @@ fn validate(name: &str, text: &str, snippets: &[helio_core::shader::ShaderSnippe
 #[test]
 fn the_water_shaders_validate_with_the_volume_row() {
     let atmosphere = helio_frame_api::lighting::sky::SKY_SNIPPET;
-    let volume_only = [WATER_VOLUME_SNIPPET, WATER_PICK_SNIPPET];
+    let volume_only = [
+        WATER_VOLUME_SNIPPET,
+        WATER_PLACE_SNIPPET,
+        WATER_PICK_SNIPPET,
+    ];
     for (name, text) in [
         ("caustics.wgsl", include_str!("../shaders/caustics.wgsl")),
         (
@@ -44,6 +48,7 @@ fn the_water_shaders_validate_with_the_volume_row() {
         include_str!("../shaders/underwater_fog.wgsl"),
         &[
             WATER_VOLUME_SNIPPET,
+            WATER_PLACE_SNIPPET,
             WATER_SHORE_SNIPPET,
             atmosphere,
             WATER_SKY_SNIPPET,
@@ -54,6 +59,7 @@ fn the_water_shaders_validate_with_the_volume_row() {
         include_str!("../shaders/underwater_shafts.wgsl"),
         &[
             WATER_VOLUME_SNIPPET,
+            WATER_PLACE_SNIPPET,
             WATER_PICK_SNIPPET,
             WATER_SHORE_SNIPPET,
         ],

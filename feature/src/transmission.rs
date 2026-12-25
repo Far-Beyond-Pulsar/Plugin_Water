@@ -6,19 +6,16 @@
 //! Reads the caustics textures [`crate::WaterSimPass`] publishes (last
 //! frame's: the simulation runs after lighting).
 
-use helio_core::graph::ports::{
-    Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture,
-};
+use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture};
 use helio_core::graph::{AttachmentSlot, ColorAttachmentIntent};
 use helio_core::{
-    DescriptorContext, PassContext, PortReads, PrepareContext, RenderFrameStorage, RenderPass,
+    DescriptorContext, PassContext, PortReads, RenderFrameStorage, RenderPass,
     Result as HelioResult,
 };
 use helio_frame_api::gbuffer;
 use helio_frame_api::lighting::{
     TRANSMISSION, TRANSMISSION_FORMAT, VIEW_REMAPS, VIEW_REMAPS_BYTES,
 };
-use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy)]
 pub(crate) struct WaterTransmissionPorts {
@@ -26,6 +23,7 @@ pub(crate) struct WaterTransmissionPorts {
     surface: Port<Texture>,
     caustics: Port<Texture>,
     caustics_deep: Port<Texture>,
+    places: Port<Buffer>,
     volumes: Port<Buffer>,
     remaps: Opt<Buffer>,
     out: Port<Texture>,
@@ -38,6 +36,7 @@ impl Ports for WaterTransmissionPorts {
             surface: io.read("surface", gbuffer::SURFACE),
             caustics: io.previous("caustics", helio_water_api::CAUSTICS),
             caustics_deep: io.previous("caustics_deep", helio_water_api::CAUSTICS_DEEP),
+            places: io.previous("places", crate::places::PLACES),
             volumes: io.scene(crate::WATER_VOLUMES),
             remaps: io.maybe("view_remaps", VIEW_REMAPS),
             out: io.write("transmission", TRANSMISSION, Access::ColorAttachment),
@@ -52,10 +51,9 @@ pub struct WaterTransmissionPass {
     pipeline: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
-    phase: wgpu::Buffer,
     sampler: wgpu::Sampler,
     fallback_remaps: wgpu::Buffer,
-    frame_group: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
+    frame_group: Option<([wgpu::Buffer; 4], wgpu::BindGroup)>,
     texture_group: Option<([wgpu::TextureView; 4], wgpu::BindGroup)>,
 }
 
@@ -100,7 +98,7 @@ impl WaterTransmissionPass {
             entries: &[
                 entry(0, buffer(true)),
                 entry(1, buffer(true)),
-                entry(2, uniform(16)),
+                entry(2, uniform(crate::places::PLACES_BYTES)),
                 entry(3, uniform(VIEW_REMAPS_BYTES)),
             ],
         });
@@ -125,7 +123,11 @@ impl WaterTransmissionPass {
             device,
             "Water transmission",
             helio_core::include_wgsl!("../shaders/transmission.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PICK_SNIPPET],
+            &[
+                crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
+                crate::WATER_PICK_SNIPPET,
+            ],
         );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Water transmission"),
@@ -160,11 +162,6 @@ impl WaterTransmissionPass {
                 cache: None,
             },
         );
-        let phase = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Water transmission phase"),
-            contents: &[0u8; 16],
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
         // Bound until a view remap is published; only remapped pixels index it.
         let fallback_remaps = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Water transmission: no view remaps"),
@@ -189,7 +186,6 @@ impl WaterTransmissionPass {
             pipeline,
             frame_layout,
             texture_layout,
-            phase,
             sampler,
             fallback_remaps,
             frame_group: None,
@@ -210,19 +206,6 @@ impl RenderPass for WaterTransmissionPass {
     /// A member while the scene has water, like the simulation.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         scene.holds_rows(crate::WATER_VOLUMES.name())
-    }
-
-    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        // Periodic over 12 m: reduced from the f64 origin, never through an
-        // f32 world position.
-        let phase = [
-            ctx.world_origin.x.rem_euclid(12.0) as f32,
-            ctx.world_origin.z.rem_euclid(12.0) as f32,
-            0.0,
-            0.0,
-        ];
-        ctx.write_buffer(&self.phase, 0, bytemuck::cast_slice(&phase));
-        Ok(())
     }
 
     fn render_pass_descriptor<'a>(
@@ -254,6 +237,7 @@ impl RenderPass for WaterTransmissionPass {
         };
         let near = ctx.view(self.io.caustics);
         let deep = ctx.view(self.io.caustics_deep);
+        let places = ctx.buffer(self.io.places);
         let surface_tag = ctx.view(self.io.surface);
         let depth = ctx.view(self.io.depth);
         // The frame's view table: an inline view's pixels hold caustics of
@@ -261,7 +245,7 @@ impl RenderPass for WaterTransmissionPass {
         let remaps = ctx
             .try_buffer(self.io.remaps)
             .unwrap_or_else(|| self.fallback_remaps.clone());
-        let frame_key = [ctx.camera.clone(), volumes, remaps];
+        let frame_key = [ctx.camera.clone(), volumes, places, remaps];
         if self
             .frame_group
             .as_ref()
@@ -281,11 +265,11 @@ impl RenderPass for WaterTransmissionPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.phase.as_entire_binding(),
+                        resource: frame_key[2].as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: frame_key[2].as_entire_binding(),
+                        resource: frame_key[3].as_entire_binding(),
                     },
                 ],
             });

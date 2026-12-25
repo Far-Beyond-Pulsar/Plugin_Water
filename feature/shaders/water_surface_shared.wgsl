@@ -31,13 +31,17 @@ fn value_noise(p: vec2f) -> f32 {
 }
 
 fn water_wave_amplitude(vol: WaterVolume) -> f32 {
-    let rest = vol.bounds_max.w;
-    let headroom = min(rest - vol.bounds_min.y, vol.bounds_max.y - rest);
+    let headroom = min(water.below, water.above);
     return clamp(vol.wave_params.x, 0.0, max(headroom, 0.0));
 }
 
+// Whether the water at hand has the shore map: it is one of flat ground.
+fn water_has_shore() -> bool {
+    return shore_params.state.x >= 0.5 && !water_is_round();
+}
+
 fn shore_field(world_xz: vec2f, layer: i32) -> vec4f {
-    if shore_params.state.x < 0.5 {
+    if !water_has_shore() {
         if layer == 1 { return vec4f(0.0); }
         return vec4f(-60.0, 1e6, 0.0, 0.0);
     }
@@ -78,16 +82,18 @@ fn shore_swell_scale() -> f32 {
 /// The share of the ocean spectrum's waves the volume at hand asks for. The
 /// spectrum is one for every volume; each scales it by its own wave amplitude:
 /// the reference 0.5 m or more is the spectrum in full, 0 a flat sea (a calm
-/// lake). Set by `water_take_waves` before a volume's waves are read.
+/// lake). Set by `water_take` before a volume's waves are read.
 const OCEAN_REFERENCE_AMPLITUDE: f32 = 0.5;
 var<private> water_calm: f32 = 1.0;
 
-fn water_take_waves(vol: WaterVolume) {
+/// Makes `vol` the volume at hand: its place (`water`) and its waves.
+fn water_take(vol: WaterVolume) {
+    water = water_place(vol);
     water_calm = clamp(vol.wave_params.x / OCEAN_REFERENCE_AMPLITUDE, 0.0, 1.0);
 }
 
 fn shore_ocean_damp(world_xz: vec2f) -> vec4f {
-    if shore_params.state.x < 0.5 { return vec4f(water_calm); }
+    if !water_has_shore() { return vec4f(water_calm); }
     let depth = max(-shore_field(world_xz, 0).x, 0.0);
     let swell = smoothstep(2.0, 26.0, depth);
     let chop = smoothstep(0.0, 2.0, depth) * mix(0.55, 1.0, smoothstep(0.0, 10.0, depth));
@@ -97,7 +103,7 @@ fn shore_ocean_damp(world_xz: vec2f) -> vec4f {
 /// Authored shallow-water trains on the shore map's travel-time and depth fields.
 fn shore_wave(world_xz: vec2f) -> ShoreWave {
     var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0);
-    if shore_params.state.x < 0.5 { return result; }
+    if !water_has_shore() { return result; }
     let field = shore_field(world_xz, 0);
     let travel = shore_field(world_xz, 1);
     let depth = -field.x;
@@ -175,7 +181,7 @@ fn water_geometric_displacement(world_xz: vec2f, cell_size: f32, force_lod0: boo
     let shore_damp = shore_ocean_damp(world_xz);
     for (var i = 0u; i < 3u; i++) {
         let patch_size = WATER_GEOMETRIC_PATCH_SIZES[i];
-        let uv = fract((world_xz + ocean_phase.patches[i].xy) / patch_size);
+        let uv = fract((world_xz + water.phase[i]) / patch_size);
         var lod = 0.0;
         if !force_lod0 {
             lod = max(log2(max(cell_size, 1e-4) * 256.0 / patch_size) + 1.0, 0.0);
@@ -188,6 +194,8 @@ fn water_geometric_displacement(world_xz: vec2f, cell_size: f32, force_lod0: boo
 
 /// Volume-local interaction height at the same undisplaced XZ used by the mesh.
 fn water_interaction_height(world_xz: vec2f, vol: WaterVolume, vol_index: u32) -> f32 {
+    // (What moves through water ripples the flat only, `interaction.wgsl`.)
+    if water_is_round() { return 0.0; }
     let extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
     let uv = (world_xz - vol.bounds_min.xz) / extent;
     if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 0.0; }
@@ -206,7 +214,7 @@ fn water_surface_height_offset(
         + water_interaction_height(world_xz, vol, vol_index);
 }
 
-/// World-XZ interface height. Four fixed-point steps invert the lateral
+/// The interface's height above the water at rest. Four fixed-point steps invert the lateral
 /// choppiness before evaluating vertical displacement and interaction.
 fn water_surface_height_at(
     world_xz: vec2f,
@@ -221,6 +229,5 @@ fn water_surface_height_at(
         let displacement = water_geometric_displacement(param_xz, cell_size, force_lod0);
         param_xz = world_xz - displacement.xz;
     }
-    return vol.bounds_max.w
-        + water_surface_height_offset(param_xz, vol, vol_index, cell_size, force_lod0);
+    return water_surface_height_offset(param_xz, vol, vol_index, cell_size, force_lod0);
 }
