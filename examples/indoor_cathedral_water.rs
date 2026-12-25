@@ -854,9 +854,7 @@ impl ApplicationHandler for App {
                     PerfOverlayMode::PassOutput => PerfOverlayMode::Disabled,
                 };
                 if let Ok(mut renderer) = state.renderer.lock() {
-                    if let Some(pass) =
-                        renderer.offered(helio_pass_perf_overlay::PERF_OVERLAY)
-                    {
+                    if let Some(pass) = renderer.offered(helio_pass_perf_overlay::PERF_OVERLAY) {
                         pass.0.lock().unwrap().set_mode(state.perf_overlay_mode);
                     }
                 }
@@ -875,9 +873,7 @@ impl ApplicationHandler for App {
             } => {
                 state.debug_overlay_enabled = !state.debug_overlay_enabled;
                 if let Ok(mut renderer) = state.renderer.lock() {
-                    if let Some(pass) =
-                        renderer.offered(helio_pass_debug_overlay::DEBUG_OVERLAY)
-                    {
+                    if let Some(pass) = renderer.offered(helio_pass_debug_overlay::DEBUG_OVERLAY) {
                         pass.0.lock().unwrap().enabled = state.debug_overlay_enabled;
                     }
                 }

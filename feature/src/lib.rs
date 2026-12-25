@@ -18,11 +18,11 @@ use std::f32::consts::PI;
 use wgpu::util::DeviceExt;
 
 mod capture_schedule;
-mod ports;
 pub mod components;
 pub mod gpu_types;
 pub mod ocean_fft;
 pub mod places;
+mod ports;
 mod reach;
 pub mod reactivity;
 mod reflection_capture;
@@ -395,8 +395,6 @@ pub struct WaterSimPass {
     pub(crate) surface_mesh_pipeline: helio_core::shader::DeferredRender,
     /// What cuts the sun on the surface.
     pub(crate) sun: sun_reach::SunReach,
-
-
 
     pub(crate) internal_width: u32,
     pub(crate) internal_height: u32,
@@ -865,11 +863,7 @@ impl RenderPass for WaterSimPass {
 
     /// Surface reflections march the min-depth pyramid, but only on frames
     /// where the screen-space water path runs (some volume row may be live).
-    fn declare_frame_demands(
-        &mut self,
-        ctx: &PrepareContext,
-        demands: &mut Demands<'_>,
-    ) {
+    fn declare_frame_demands(&mut self, ctx: &PrepareContext, demands: &mut Demands<'_>) {
         if ctx.rows(self.io.volumes).is_some() {
             demands.demand(self.io.hiz);
             if !self.sun.traces() {
@@ -1578,7 +1572,9 @@ impl RenderPass for WaterSimPass {
                 ]
                 .map(|port| ctx.rows(port));
                 let [surface_vertices, surface_indices, surface_vertex_handles, surface_index_handles] =
-                    pools.each_ref().map(|rows| rows.as_ref().map(|handle| &handle.buffer));
+                    pools
+                        .each_ref()
+                        .map(|rows| rows.as_ref().map(|handle| &handle.buffer));
                 let surface_index_count = match (
                     surface_vertices,
                     surface_indices,

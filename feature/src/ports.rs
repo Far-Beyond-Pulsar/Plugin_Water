@@ -60,8 +60,7 @@ impl Ports for WaterSimPorts {
         let sky_frame = io.maybe("sky_frame", SKY_FRAME);
         let sky_view = io.maybe("sky_view", SKY_VIEW);
         let aerial = io.maybe("sky_aerial", SKY_AERIAL);
-        let aerial_transmittance =
-            io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE);
+        let aerial_transmittance = io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE);
         let volumes = io.scene(WATER_VOLUMES);
         let rounds = io.payload(ROUND_WATERS);
         let hitboxes = io.scene(WATER_HITBOXES);
@@ -78,8 +77,7 @@ impl Ports for WaterSimPorts {
         let shadow_atlas = io.maybe("shadow_atlas", helio_light_api::SHADOW_ATLAS);
         let static_shadow_atlas =
             io.maybe("static_shadow_atlas", helio_light_api::STATIC_SHADOW_ATLAS);
-        let sun_shadow_maps =
-            io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS);
+        let sun_shadow_maps = io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS);
         let meshes = helio_mesh_api::OccluderScene::declare(io);
         Self {
             control: io.offer("control", WATER_CONTROL),

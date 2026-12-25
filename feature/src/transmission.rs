@@ -6,9 +6,7 @@
 //! Reads the caustics textures [`crate::WaterSimPass`] publishes (last
 //! frame's: the simulation runs after lighting).
 
-use helio_core::graph::ports::{
-    Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture,
-};
+use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture};
 use helio_core::graph::{AttachmentSlot, ColorAttachmentIntent};
 use helio_core::{
     DescriptorContext, PassContext, PortReads, RenderFrameStorage, RenderPass,

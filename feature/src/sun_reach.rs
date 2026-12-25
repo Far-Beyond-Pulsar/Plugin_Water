@@ -129,7 +129,8 @@ impl SunReach {
         let atlas = ctx.try_view(ports.shadow_atlas);
         let static_atlas = ctx.try_view(ports.static_shadow_atlas);
         let matrices = ctx.try_buffer(ports.shadow_matrices);
-        let view = |view: &Option<wgpu::TextureView>| view.as_ref().unwrap_or(&maps.no_atlas).clone();
+        let view =
+            |view: &Option<wgpu::TextureView>| view.as_ref().unwrap_or(&maps.no_atlas).clone();
         let (atlas, static_atlas) = (view(&atlas), view(&static_atlas));
         let matrices = matrices.as_ref().unwrap_or(&maps.no_matrices);
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };

@@ -871,7 +871,6 @@ impl WaterSimPass {
             })
             .collect::<Vec<_>>();
 
-
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Water Blit BGL"),
             entries: &[
@@ -1712,9 +1711,8 @@ impl WaterSimPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
-        let (decls, io) = <crate::ports::WaterSimPorts as helio_core::graph::ports::Ports>::declared(
-            Vec::new(),
-        );
+        let (decls, io) =
+            <crate::ports::WaterSimPorts as helio_core::graph::ports::Ports>::declared(Vec::new());
         Self {
             control: Default::default(),
             decls,
