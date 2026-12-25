@@ -92,9 +92,9 @@ fn pool_volume() -> helio_pass_water_sim::GpuWaterVolume {
         shadow_params: [1.0, 0.0, 1.0, 0.0],
         sun_direction: sun,
         ssr_params: [1.0, 64.0, 0.05, 0.02],
-        sim_dynamics: [1.2, 0.985, 1.0, 0.0],
+        source: [1.2, 0.985, 1.0, 0.0],
         wind_params: [0.0, 0.0, 0.0, 0.0],
-        world_phase: [0.0; 4],
+        shape: [0.0; 4],
     }
 }
 

@@ -6,18 +6,17 @@ pub use feature::WaterFeature;
 pub use scene_rows::WaterRowSources;
 
 pub mod pipeline;
-pub mod simulation;
 
 use bytemuck::Zeroable;
 use helio_core::graph::ports::PortDecl;
 use helio_core::{
-    CommandRecorder, Demands, PassContext, PassIo, PortReads, PrepareContext, RenderPass,
-    Result as HelioResult,
+    Demands, PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
 };
 use std::f32::consts::PI;
 use wgpu::util::DeviceExt;
 
 mod capture_schedule;
+pub mod changes;
 pub mod components;
 pub mod gpu_types;
 pub mod ocean_fft;
@@ -45,15 +44,6 @@ impl WaterControl {
     }
 }
 
-/// The simulation's height field, published for tests and tools: one array
-/// layer per volume row and cascade ([`WaterSimPass::sim_texture`]).
-pub const WATER_SIMULATION: helio_core::graph::ports::Contract<
-    helio_core::graph::ports::Value<wgpu::Texture>,
-> = helio_core::graph::ports::Contract::<helio_core::graph::ports::Value<wgpu::Texture>>::value(
-    "water_simulation",
-    "helio.water.simulation",
-);
-
 /// The handle the water pass offers.
 pub const WATER_CONTROL: helio_core::graph::ports::Contract<
     helio_core::graph::ports::Value<WaterControl>,
@@ -63,9 +53,9 @@ pub const WATER_CONTROL: helio_core::graph::ports::Contract<
 );
 pub mod shoreline;
 pub mod transmission;
-pub use components::WATER_HITBOXES;
+pub use changes::{ChangedWater, CHANGED_WATERS, WATER_CHANGE_SNIPPET};
+pub use components::WaterVolumeRow;
 pub use components::WATER_VOLUMES;
-pub use components::{WaterHitboxRow, WaterVolumeRow};
 pub use gpu_types::*;
 pub use ocean_fft::{OceanSpectrum, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
 pub use places::{Extent, Lake, RoundWater, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET};
@@ -88,33 +78,13 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 }
 ";
 
-const SIM_SIZE: u32 = 256;
 const FOAM_TEXTURE_SIZE: u32 = 512;
 const FOAM_MIP_LEVELS: u32 = 10;
 const MAX_WATER_SPRAY_IMPACTS: usize = 16;
 const MAX_WATER_SPRAY_IMPACT_AGE: f32 = 1.6;
 pub(crate) const MAX_WATER_SPRAY_EMITTERS: u32 = 150_000;
 const WATER_SPRAY_EMITTER_STRIDE: u64 = 16;
-pub(crate) const CASCADE_COUNT: usize = 3;
 pub const MAX_SIM_VOLUMES: u32 = 8;
-/// Fixed capacity for the `"water_hitboxes"` SceneDB buffer, mirroring
-/// `MAX_SIM_VOLUMES` above: this pass always reads exactly this many rows
-/// (zeroed/absent hitboxes are inert -- a zero strength displaces
-/// nothing), so no per-frame CPU count of live hitboxes is ever needed to
-/// drive this pass's dispatch/draw bounds.
-pub const MAX_WATER_HITBOXES: u32 = 32;
-pub(crate) const INTERACTION_PATCH_SIZE: f32 = 30.0;
-/// Legacy interaction/caustics phase period. Ultra-Water's FFT surface uses
-/// independent f64-reduced phases for each patch instead of this shared period.
-pub const WATER_WORLD_PERIOD: f64 = 270.0;
-/// One simulation step, in seconds of the renderer's frame clock: the
-/// simulation steps at a fixed 120 Hz, so a 60 Hz frame takes two steps and
-/// a frame whose clock did not advance (a paused game, a viewport whose
-/// Realtime is off) takes none.
-pub(crate) const SIM_STEP_SECONDS: f32 = 1.0 / 120.0;
-/// Steps one frame takes at most, so a long frame does not stall the next.
-pub(crate) const MAX_SIM_STEPS_PER_FRAME: u32 = 8;
-
 // ---- Mesh helpers ----------------------------------------------------------------
 
 /// Tessellated source-water grid for one area-ratio caustics splat. The grid
@@ -277,10 +247,10 @@ pub struct WaterSimPass {
     decls: Vec<PortDecl>,
     io: ports::WaterSimPorts,
     /// Ultra-Water's four-cascade spectral ocean. Its output is published for
-    /// the surface stage and remains independent of volume-local hitbox data.
+    /// the surface stage.
+    pub(crate) ocean_fft: ocean_fft::LazyOcean,
     /// Where the waters lie, for every shader that asks.
     pub(crate) places: places::WaterPlaces,
-    pub(crate) ocean_fft: ocean_fft::LazyOcean,
     /// Secondary mirrored opaque view, rendered before the surface shade and
     /// retained across frames so its HDR target and graph survive resize.
     pub(crate) reflection_capture: Option<reflection_capture::PlanarReflectionCapture>,
@@ -318,21 +288,12 @@ pub struct WaterSimPass {
     pub(crate) _shore_texture: wgpu::Texture,
     pub(crate) shore_view: wgpu::TextureView,
     pub(crate) shore_params: wgpu::Buffer,
-    pub(crate) interaction: simulation::Interaction,
-    pub(crate) sim_tex_a: wgpu::Texture,
-    pub(crate) sim_array_view_a: wgpu::TextureView,
-    pub(crate) sim_array_view_b: wgpu::TextureView,
-    pub(crate) sim_layer_views_a: Vec<wgpu::TextureView>,
+    /// What was done to the waters (`changes`).
+    pub(crate) changes: changes::ChangeMaps,
 
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) output_sampler: wgpu::Sampler,
     pub(crate) depth_sampler: wgpu::Sampler,
-
-    /// The world origin the hitbox rows are relative to this frame, and how
-    /// far it moved since the previous hitbox rows were captured (`xyz`), which the
-    /// shader subtracts from those rows.
-    pub(crate) hitbox_origin: [f64; 3],
-    pub(crate) hitbox_prev_shift: [f64; 3],
 
     /// Static grid top face (normalized [-1,1] mapped to world by vertex shader)
     pub(crate) top_vbuf: wgpu::Buffer,
@@ -406,7 +367,7 @@ pub struct WaterSimPass {
     pub(crate) blit_bg: Option<wgpu::BindGroup>,
     pub(crate) blit_bg_key: Option<wgpu::TextureView>,
 
-    /// Whether the simulation and tint targets are full size. The pass is a
+    /// Whether the tint targets are full size. The pass is a
     /// graph member only while some `"water_volumes"` row is live; until it
     /// joins they are 1-texel placeholders, and it frees them when it leaves.
     pub(crate) content_allocated: bool,
@@ -416,10 +377,6 @@ pub struct WaterSimPass {
     /// unchanged, so they are skipped and downstream passes keep reading the
     /// original `pre_aa`.
     pub(crate) screen_active: bool,
-    /// Whether last frame simulated. The simulation restarts from the zeroed
-    /// startup state when water appears.
-    pub(crate) sim_live: bool,
-
     pub(crate) caustics_bg_keys: [Option<(wgpu::Buffer, wgpu::TextureView)>; 3],
     pub(crate) caustics_bgs: [Option<wgpu::BindGroup>; 3],
 
@@ -454,20 +411,6 @@ pub struct WaterSimPass {
     pub(crate) caustics_size: u32,
     pub(crate) spray_impacts: std::collections::VecDeque<WaterSprayImpact>,
     pub(crate) spray_live_impact_count: u32,
-
-    /// Pass-wide dynamics, for rows that leave their own at zero (see
-    /// [`GpuWaterVolume::sim_dynamics`]).
-    pub(crate) wave_spring: f32,
-    pub(crate) wave_damping: f32,
-
-    pub(crate) wind_direction: [f32; 2],
-    pub(crate) wind_strength: f32,
-    pub(crate) wave_scale: f32,
-    pub(crate) wave_speed: f32,
-    /// Frame clock time not yet simulated (less than one step).
-    pub(crate) step_clock: f32,
-    /// Simulation steps this frame takes ([`SIM_STEP_SECONDS`] each).
-    pub(crate) steps_this_frame: u32,
 }
 
 /// Controls the water spray port. Breaker spray is active only when an
@@ -620,44 +563,6 @@ impl WaterSimPass {
         self.ocean_fft.spectrum()
     }
 
-    /// Pass-wide spring and damping, for volumes whose row leaves its own
-    /// dynamics at zero (hosts that write pass rows themselves). A volume
-    /// with its own (`sim_dynamics.x` > 0) simulates with those.
-    pub fn set_sim_dynamics(&mut self, spring: f32, damping: f32) {
-        self.wave_spring = spring.clamp(0.1, 2.0);
-        self.wave_damping = damping.clamp(0.0, 1.0);
-    }
-
-    /// Pass-wide wind; see [`Self::set_sim_dynamics`].
-    pub fn set_wind(&mut self, direction: [f32; 2], strength: f32) {
-        let len = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
-        self.wind_direction = if len > 1e-6 {
-            [direction[0] / len, direction[1] / len]
-        } else {
-            [0.0, 0.0]
-        };
-        self.wind_strength = strength.max(0.0);
-    }
-
-    /// Pass-wide wave scale; see [`Self::set_sim_dynamics`].
-    pub fn set_wave_scale(&mut self, scale: f32) {
-        self.wave_scale = scale.max(0.01);
-    }
-
-    /// Pass-wide wave speed; see [`Self::set_sim_dynamics`].
-    pub fn set_wave_speed(&mut self, speed: f32) {
-        self.wave_speed = speed.max(0.0);
-    }
-
-    /// The simulation's height field as of the last frame: one array layer
-    /// per volume row and cascade (layer `volume * 3 + cascade`), RGBA16F
-    /// (R = height, G = velocity, B/A = normal XZ), `COPY_SRC`. The first
-    /// layer of each slot is the 30 m interaction patch. The other two
-    /// layers are reserved to preserve the diagnostic texture stride.
-    pub fn sim_texture(&self) -> &wgpu::Texture {
-        &self.sim_tex_a
-    }
-
     /// Configure shoreline breaker spray and impact droplets. Invalid values
     /// are replaced with defaults. The requested emitter count is bounded to
     /// `0..=150_000`; the effective count may be lower for device limits.
@@ -727,41 +632,9 @@ impl WaterSimPass {
         Ok(())
     }
 
-    /// Clears every simulation layer back to the zeroed startup state.
-    fn reset_simulation(&mut self, encoder: &mut CommandRecorder<'_>) {
-        for view in &self.sim_layer_views_a {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("WaterSim Reset"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-        }
-        self.interaction.reset(encoder);
-        self.hitbox_prev_shift = [0.0; 3];
-    }
-
-    /// Gives the simulation and tint targets their full size (`true`) or
-    /// 1-texel placeholders (`false`), and drops what was bound to the old
-    /// ones. The simulation restarts from its startup state either way.
+    /// Gives the tint targets their full size (`true`) or 1-texel placeholders
+    /// (`false`), and drops what was bound to the old ones.
     fn set_content_allocated(&mut self, device: &wgpu::Device, allocated: bool) {
-        let sim = pipeline::SimTextures::new(device, if allocated { SIM_SIZE } else { 1 });
-        self.sim_tex_a = sim.tex_a;
-        self.sim_array_view_a = sim.array_a;
-        self.sim_array_view_b = sim.array_b;
-        self.sim_layer_views_a = sim.layers_a;
-        self.interaction.invalidate_bindings();
-        self.sim_live = false;
         self.content_allocated = allocated;
         self.resize_internal(device, self.internal_width, self.internal_height);
     }
@@ -840,6 +713,7 @@ impl RenderPass for WaterSimPass {
         // Re-created at full size when water returns.
         self.set_content_allocated(device, false);
         self.ocean_fft.release();
+        self.changes.release();
     }
 
     fn on_resize(&mut self, device: &wgpu::Device, size: helio_core::RenderSize) {
@@ -857,7 +731,7 @@ impl RenderPass for WaterSimPass {
         ports.publish_view(self.io.caustics_deep, &self.caustics_deep_view);
         ports.publish_view(self.io.shore_fields, &self.shore_view);
         ports.publish_buffer(self.io.shore_params, &self.shore_params);
-        ports.publish(self.io.simulation, self.sim_tex_a.clone());
+        ports.publish_view(self.io.changes, self.changes.view());
         ports.publish_buffer(self.io.places, self.places.buffer());
     }
 
@@ -893,14 +767,6 @@ impl RenderPass for WaterSimPass {
             self.set_content_allocated(ctx.device, true);
         }
         self.ocean_fft.ensure(ctx.device);
-        // Fixed steps on the host's frame clock: none while it is frozen.
-        self.step_clock += ctx.time_delta.max(0.0);
-        let steps = ((self.step_clock / SIM_STEP_SECONDS) + 1e-3)
-            .floor()
-            .max(0.0) as u32;
-        self.steps_this_frame = steps.min(MAX_SIM_STEPS_PER_FRAME);
-        self.step_clock =
-            (self.step_clock - steps as f32 * SIM_STEP_SECONDS).clamp(0.0, SIM_STEP_SECONDS);
         // The spectrum, the surface draw and the caustics are output only: a
         // frame whose view cannot see water, and that nothing else samples
         // (floating bodies' queries, the breaker and impact spray), skips them
@@ -916,7 +782,11 @@ impl RenderPass for WaterSimPass {
         let margin_of = |amplitude| reach::displacement_reach(&spectrum, amplitude);
         let rounds = ctx.try_value(self.io.rounds);
         let rounds = rounds.as_deref().map_or(&[][..], |rounds| &rounds[..]);
-        self.places.prepare(ctx.queue, rounds, from, margin_of);
+        let changed = ctx.try_value(self.io.changed);
+        let changed = changed.as_deref().map_or(&[][..], |changed| &changed[..]);
+        let changed = self.changes.prepare((ctx.device, ctx.queue), changed, from);
+        self.places
+            .prepare(ctx.queue, rounds, &changed, from, margin_of);
         self.reach = self
             .water_in_view
             .reach(rounds, &planes, ctx.world_origin, near, margin_of)
@@ -1077,30 +947,6 @@ impl RenderPass for WaterSimPass {
             center_eye[1],
         ];
         ctx.write_buffer(&self.shore_params, 0, bytemuck::cast_slice(&shore_params));
-        // Hitbox rows are relative to the frame's world origin; the previous
-        // rows are relative to the one they were captured at.
-        let origin = ctx.world_origin.to_array();
-        for axis in 0..3 {
-            self.hitbox_prev_shift[axis] += origin[axis] - self.hitbox_origin[axis];
-        }
-        self.hitbox_origin = origin;
-
-        self.interaction.prepare(
-            ctx,
-            &simulation::SimUniform {
-                spring: self.wave_spring,
-                damping: self.wave_damping,
-                hitbox_count: MAX_WATER_HITBOXES,
-                _pad: 0,
-                previous_shift: [
-                    self.hitbox_prev_shift[0] as f32,
-                    self.hitbox_prev_shift[1] as f32,
-                    self.hitbox_prev_shift[2] as f32,
-                    0.0,
-                ],
-            },
-        );
-
         Ok(())
     }
 
@@ -1122,9 +968,6 @@ impl RenderPass for WaterSimPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        // Spectral ocean is the primary wave source. The legacy simulation
-        // remains a localized hitbox interaction adapter; it no longer
-        // supplies wind-sea waves.
         {
             let mut encoder = ctx.graphics_cmds();
             if self.ocean_fft.runs_this_frame() {
@@ -1133,43 +976,22 @@ impl RenderPass for WaterSimPass {
                 ctx.end_gpu_scope(&mut encoder, "Water: FFT");
             }
         }
-        // The water row join places both tables on the GPU. Classify
-        // live interaction slots from those same rows without a CPU readback.
         let volume_rows = ctx.rows(self.io.volumes);
-        let hitbox_rows = ctx.rows(self.io.hitboxes);
         let water_volumes_buf = volume_rows.as_ref().map(|handle| &handle.buffer);
-        let water_hitboxes_buf = hitbox_rows.as_ref().map(|handle| &handle.buffer);
         // The pass runs only while some row is live (`is_member`); empty rows
-        // are inert everywhere (no surface, no caustics, no tint). A volume
-        // that appears starts from the startup state.
-        let sim_live = water_volumes_buf.is_some();
-        if sim_live && !self.sim_live {
-            self.reset_simulation(&mut ctx.graphics_cmds());
-        }
-        self.sim_live = sim_live;
+        // are inert everywhere (no surface, no caustics, no tint).
+        let live = water_volumes_buf.is_some();
         if let Some(volumes) = water_volumes_buf {
-            let device = ctx.device;
-            let mut encoder = ctx.graphics_cmds();
-            ctx.begin_gpu_scope(&mut encoder, "Water: interaction");
-            let copied_hitboxes = self.interaction.execute(
-                device,
-                &mut encoder,
-                simulation::InteractionInputs {
-                    textures: [&self.sim_array_view_a, &self.sim_array_view_b],
-                    volumes,
-                    hitboxes: water_hitboxes_buf,
-                },
-                self.steps_this_frame,
-            );
-            ctx.end_gpu_scope(&mut encoder, "Water: interaction");
-            if copied_hitboxes {
-                self.hitbox_prev_shift = [0.0; 3];
-            }
+            // Before all graphics: the light under the water asks for it too, and
+            // is worked out before this pass (`WaterTransmissionPass`).
+            let mut encoder = ctx.compute_cmds();
+            self.changes
+                .draw(ctx.device, &mut encoder, volumes, self.places.buffer());
         }
 
         // Global FFT caustics by area-ratio triangle splats, while a receiver
         // they fall on can show (`reach`).
-        if sim_live && self.reach.caustics {
+        if live && self.reach.caustics {
             if let Some(vols_buf) = water_volumes_buf {
                 let mut cmds = ctx.graphics_cmds();
                 ctx.begin_gpu_scope(&mut cmds, "Water: caustics");
@@ -1525,7 +1347,7 @@ impl RenderPass for WaterSimPass {
         }
 
         // Draw the water surface into the water output.
-        if sim_live {
+        if live {
             if let Some(vols_buf) = water_volumes_buf {
                 let gbuffer_normal_view = &ctx.view(self.io.normal);
                 let depth_view = &ctx.view(self.io.depth);
@@ -1660,7 +1482,7 @@ impl RenderPass for WaterSimPass {
                                 wgpu::BindGroupEntry {
                                     binding: 13,
                                     resource: wgpu::BindingResource::TextureView(
-                                        &self.sim_array_view_a,
+                                        self.changes.view(),
                                     ),
                                 },
                                 wgpu::BindGroupEntry {
@@ -1907,7 +1729,7 @@ impl RenderPass for WaterSimPass {
                                     wgpu::BindGroupEntry {
                                         binding: 11,
                                         resource: wgpu::BindingResource::TextureView(
-                                            &self.sim_array_view_a,
+                                            self.changes.view(),
                                         ),
                                     },
                                 ],
@@ -2009,7 +1831,7 @@ impl RenderPass for WaterSimPass {
                                     wgpu::BindGroupEntry {
                                         binding: 10,
                                         resource: wgpu::BindingResource::TextureView(
-                                            &self.sim_array_view_a,
+                                            self.changes.view(),
                                         ),
                                     },
                                     wgpu::BindGroupEntry {
@@ -2098,7 +1920,7 @@ impl RenderPass for WaterSimPass {
                                     wgpu::BindGroupEntry {
                                         binding: 6,
                                         resource: wgpu::BindingResource::TextureView(
-                                            &self.sim_array_view_a,
+                                            self.changes.view(),
                                         ),
                                     },
                                     wgpu::BindGroupEntry {

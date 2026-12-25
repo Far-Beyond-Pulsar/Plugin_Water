@@ -85,7 +85,7 @@ its tag-aware underwater compositing behavior.
 A volume row supplies the water's height and optical parameters. An ocean
 (the default) is not capped by its XZ AABB: the surface, the caustics field and
 the underwater surface query reach the horizon. A bounded volume (a lake or
-pool, `world_phase.z` = 1, `WaterVolumeComponent::bounded`) draws its surface,
+pool, `shape.z` = 1, `WaterVolumeComponent::bounded`) draws its surface,
 submerges the camera and lights caustics only inside its box
 (`water_volume_covers` / `water_volume_contains` in `water_volume.wgsl`). The
 row's local interaction heightfield remains confined to its authored XZ bounds

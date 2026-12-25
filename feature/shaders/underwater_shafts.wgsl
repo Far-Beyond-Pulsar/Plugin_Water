@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use water_volume
 //!use water_place
+//!use water_change
 //!use water_pick
 //!use water_shore_surface
 // Half-resolution underwater light shafts: Ultra-Water's `UnderwaterPass`
@@ -24,7 +25,7 @@ struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f
 @group(0) @binding(7) var water_samp: sampler;
 @group(0) @binding(8) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(9) var caustics_deep_tex: texture_2d<f32>;
-@group(0) @binding(10) var water_interaction: texture_2d_array<f32>;
+@group(0) @binding(10) var water_changes: texture_2d_array<f32>;
 
 /// How far the beams are traced (m): `params.shaftRange`; the host's.
 override SHAFT_RANGE: f32 = 40.0;
@@ -77,7 +78,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         dir = normalize(hit - cam);
     }
     let eye = water_volume_of_eye(cam);
-    if eye >= WATER_MAX_VOLUMES {
+    if eye >= WATER_MAX_VOLUMES || water_is_dry(water_at(cam)) {
         return vec4f(0.0, 0.0, 0.0, dist);
     }
     let vol = volumes[eye];

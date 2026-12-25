@@ -8,9 +8,8 @@ impl WaterVolumeComponent {
     /// The water volume row for an unrotated, unscaled owner at the origin.
     /// The renderer places it with the owner's transform and writes the
     /// scene's sun into `sun_direction` (zero here) and, unless the volume
-    /// opts out, the global wind into `wind_params`. `sim_dynamics` is
-    /// (spring, damping, wave scale, 0); `wind_params.w` is 1 when the
-    /// volume opts out of the global wind.
+    /// opts out, the global wind into `wind_params` (whose `w` is 1 when
+    /// it does), and which row it came from into `source`.
     pub fn local_gpu(&self) -> GpuWaterVolume {
         let [sx, sy, sz] = self.size;
         GpuWaterVolume {
@@ -62,7 +61,7 @@ impl WaterVolumeComponent {
             ],
             shadow_params: [
                 self.shadow_rim,
-                self.shadow_hitbox,
+                0.0,
                 self.shadow_ao,
                 self.shallow_foam_depth.max(0.0),
             ],
@@ -73,7 +72,7 @@ impl WaterVolumeComponent {
                 self.ssr_step_size,
                 self.ssr_thickness,
             ],
-            sim_dynamics: [self.wave_spring, self.wave_damping, self.wave_scale, 0.0],
+            source: [0.0; 4],
             wind_params: [
                 self.wind_direction_x,
                 self.wind_direction_z,
@@ -83,7 +82,7 @@ impl WaterVolumeComponent {
             // z: bounded (`water_volume_covers`); w: the surface is a mesh
             // (the join replaces the 1 with the volume's row + 1, where its
             // surface pools' handles are); the join writes xy.
-            world_phase: [
+            shape: [
                 0.0,
                 0.0,
                 if self.bounded { 1.0 } else { 0.0 },
@@ -127,18 +126,14 @@ mod tests {
     }
 
     #[test]
-    fn the_row_carries_the_volumes_own_dynamics() {
+    fn the_row_carries_the_volumes_own_wind() {
         let component = WaterVolumeComponent {
-            wave_spring: 1.5,
-            wave_damping: 0.9,
-            wave_scale: 2.5,
             wind_direction_x: 1.0,
             wind_direction_z: -1.0,
             wind_strength: 3.0,
             ..Default::default()
         };
         let row = component.local_gpu();
-        assert_eq!(row.sim_dynamics, [1.5, 0.9, 2.5, 0.0]);
         assert_eq!(row.wind_params, [1.0, -1.0, 3.0, 0.0]);
         assert_eq!(row.sun_direction, [0.0; 4], "the join writes the sun");
         let own = WaterVolumeComponent {
@@ -151,13 +146,13 @@ mod tests {
     #[test]
     fn a_loaded_surface_mesh_marks_the_row() {
         let mut water = WaterVolumeComponent::default();
-        assert_eq!(water.local_gpu().world_phase[3], 0.0, "flat by default");
+        assert_eq!(water.local_gpu().shape[3], 0.0, "flat by default");
         water.set_surface(
             WaterSurfaceKey(1),
             Arc::from([SurfaceVertex::default(); 3]),
             Arc::from([0, 1, 2]),
         );
-        assert_eq!(water.local_gpu().world_phase[3], 1.0);
+        assert_eq!(water.local_gpu().shape[3], 1.0);
     }
 
     #[test]

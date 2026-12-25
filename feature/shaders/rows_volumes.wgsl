@@ -1,19 +1,17 @@
 // Water volume rows' placement (`helio_scene_join::Placement`): what a water
 // volume needs beyond the join's owner-oriented world box.
 //
-// `helio_pass_water_sim::GpuWaterVolume`: `sun_direction` and `world_phase`.
+// `helio_pass_water_sim::GpuWaterVolume`: `sun_direction`, `source` and `shape`.
 const WATER_SUN_WORD: u32 = 44u;
-const WATER_PHASE_WORD: u32 = 60u;
-// `sim_dynamics.w`: the row this one came from + 1, by which the CPU says where
+const WATER_MESH_WORD: u32 = 63u;
+// `source.w`: the row this one came from + 1, by which the CPU says where
 // a round water lies (`places.rs`).
 const WATER_SOURCE_WORD: u32 = 55u;
 
 // Written after the join copied the source row: the box's `bounds_max.w` is
 // the surface height (the owner's Y plus the source size's `w`, scaled like the
 // box), the sun the lights' directional light (the direction toward it, `w` 1;
-// straight up with `w` 0 when the scene has none), and the frame's phase in the
-// water's world tiling (the row's own z/w, the bounded flag, stay as its source
-// wrote them).
+// straight up with `w` 0 when the scene has none).
 fn placement_write(row: u32, output: u32) {
     let t = transforms[owners[row].owner_index];
     let scale = object_scale(t);
@@ -30,11 +28,9 @@ fn placement_write(row: u32, output: u32) {
     }
 
     rows_out[output + WATER_SOURCE_WORD] = bitcast<u32>(f32(row + 1u));
-    rows_out[output + WATER_PHASE_WORD] = bitcast<u32>(u.phase.x);
-    rows_out[output + WATER_PHASE_WORD + 1u] = bitcast<u32>(u.phase.y);
     // A volume whose surface is a mesh (its source's `w` 1): the row it came
     // from + 1, where the surface pools' `::handles` tables have its ranges.
-    if bitcast<f32>(rows_out[output + WATER_PHASE_WORD + 3u]) > 0.5 {
-        rows_out[output + WATER_PHASE_WORD + 3u] = bitcast<u32>(f32(row + 1u));
+    if bitcast<f32>(rows_out[output + WATER_MESH_WORD]) > 0.5 {
+        rows_out[output + WATER_MESH_WORD] = bitcast<u32>(f32(row + 1u));
     }
 }

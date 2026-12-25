@@ -6,10 +6,11 @@
 use bytemuck::Zeroable;
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use helio_core::{CommandRecorder, GpuCameraUniforms, RenderCmds};
-use helio_water_api::SurfaceVertex;
+use helio_water_api::{ChangePoint, ChangedSquare, SurfaceVertex};
 use wgpu::util::DeviceExt;
 
 use super::SurfaceDraws;
+use crate::changes::{ChangeMaps, ChangedWater};
 use crate::places::{Extent, From, RoundWater, WaterPlaces};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
@@ -25,6 +26,7 @@ const PROBE: &str = r#"
 fn fs_probe(in: VertexOutput) -> @location(0) vec4f {
     let vol = volumes[in.vol_index];
     water_take(vol);
+    if water_change(in.surface_xz).hole > WATER_HOLE { discard; }
     let whole = water_is_round() && !water.bounded;
     if !whole && (any(in.surface_xz < water.lo) || any(in.surface_xz > water.hi)) {
         discard;
@@ -60,7 +62,7 @@ fn lake(x: [f32; 2], z: [f32; 2], rest: f32, color: f32) -> GpuWaterVolume {
     row.bounds_min = [x[0], rest - 2.0, z[0], 0.0];
     row.bounds_max = [x[1], rest + 2.0, z[1], rest];
     row.water_color[0] = color;
-    row.world_phase[2] = 1.0;
+    row.shape[2] = 1.0;
     row
 }
 
@@ -174,6 +176,18 @@ fn render(
     plane: f32,
     what: Draw,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
+    render_changed(gpu, rows, rounds, &[], plane, what)
+}
+
+/// The same with what was done to the waters.
+fn render_changed(
+    gpu: &Gpu,
+    rows: &[GpuWaterVolume],
+    rounds: &[RoundWater],
+    changed: &[ChangedWater],
+    plane: f32,
+    what: Draw,
+) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
     let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
     let source = format!("{surface}\n{PROBE}");
@@ -232,7 +246,9 @@ fn render(
         origin,
         eye: origin + EYE.as_dvec3(),
     };
-    places.prepare(&gpu.queue, rounds, from, |_| 0.0);
+    let mut maps = ChangeMaps::new(device);
+    let mapped = maps.prepare((device, &gpu.queue), changed, from);
+    places.prepare(&gpu.queue, rounds, &mapped, from, |_| 0.0);
     let places = places.buffer();
     let shore_params = storage(&[0u8; 32]);
     let view_of = |layers| {
@@ -248,10 +264,9 @@ fn render(
             ..Default::default()
         })
     };
-    // A flat sea: zeroed spectrum, interaction and shore fields.
+    // A flat sea: zeroed spectrum and shore fields.
     let displacement = view_of(4);
     let slopes = view_of(4);
-    let interaction = view_of(3 * MAX_SIM_VOLUMES);
     let shore = view_of(2);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
@@ -283,7 +298,7 @@ fn render(
     let pools: [Vec<u8>; 4] = match what {
         Draw::Mesh(vertices, indices) => {
             let mut handles = [[[0u32; 2]; MAX_SIM_VOLUMES as usize]; 2];
-            let row = rows[0].world_phase[3] as usize - 1;
+            let row = rows[0].shape[3] as usize - 1;
             handles[0][row][1] = vertices.len() as u32;
             handles[1][row][1] = indices.len() as u32;
             [
@@ -303,7 +318,7 @@ fn render(
             .collect(),
         _ => vec![
             view(2, &displacement),
-            view(13, &interaction),
+            view(13, maps.view()),
             view(15, &shore),
             buffer(16, &shore_params),
             buffer(19, &reflection),
@@ -344,12 +359,10 @@ fn render(
     let written = readback(device, u64::from(MAX_SIM_VOLUMES) * 20);
 
     let mut encoder = device.create_command_encoder(&Default::default());
-    draws.encode(
-        device,
-        &mut CommandRecorder::from_encoder(&mut encoder),
-        &volumes,
-        places,
-    );
+    let mut commands = CommandRecorder::from_encoder(&mut encoder);
+    maps.draw(device, &mut commands, &volumes, places);
+    draws.encode(device, &mut commands, &volumes, places);
+    drop(commands);
     encoder.copy_buffer_to_buffer(&draws.draws, 0, &written, 0, written.size());
     {
         let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -450,7 +463,7 @@ fn the_rings_of_a_box_draw_what_the_whole_grid_draws() {
     let (clipped, counts) = render(&gpu, &rows, &[], 0.0, Draw::Written);
     // The reference: the same boxes as oceans, so no vertex moves.
     let reference = rows.map(|mut row| {
-        row.world_phase[2] = 0.0;
+        row.shape[2] = 0.0;
         row
     });
     let (whole, _) = render(&gpu, &reference, &[], 0.0, Draw::WholeGrid);
@@ -464,11 +477,11 @@ fn the_rings_of_a_box_draw_what_the_whole_grid_draws() {
 fn a_surface_costs_the_rings_it_covers() {
     let Some(gpu) = gpu() else { return };
     let mut ocean = low();
-    ocean.world_phase[2] = 0.0;
+    ocean.shape[2] = 0.0;
     let far = lake([-10.0, 10.0], [-510.0, -490.0], 0.0, 0.0);
     let behind = lake([-10.0, 10.0], [190.0, 210.0], 0.0, 0.0);
     let mut river = low();
-    river.world_phase[3] = 1.0;
+    river.shape[3] = 1.0;
     let (_, counts) = render(&gpu, &[ocean, far, behind, river], &[], 0.0, Draw::Written);
     let (_, _, whole) = crate::make_top_grid(&gpu.device);
     assert_eq!(counts[0], whole, "an ocean takes every ring");
@@ -503,8 +516,8 @@ fn a_planets_sea_is_round_to_its_horizon() {
         caustics: false,
     };
     let mut row = lake([-300.0, 300.0], [-300.0, 300.0], 0.0, 0.5);
-    row.world_phase[2] = 0.0;
-    row.sim_dynamics[3] = 7.0;
+    row.shape[2] = 0.0;
+    row.source[3] = 7.0;
     let (image, _) = render(&gpu, &[row], &[sea], 0.0, Draw::Written);
     let unproject = Mat4::from_cols_array(&camera().view_proj).inverse();
     let eye = EYE.as_dvec3() - centre;
@@ -554,7 +567,7 @@ fn a_lake_on_a_planets_side_is_drawn_where_it_is() {
         caustics: false,
     };
     let mut row = lake([-9.0, 9.0], [-40.0, -20.0], 0.0, 0.5);
-    row.sim_dynamics[3] = 3.0;
+    row.source[3] = 3.0;
     let (image, counts) = render(&gpu, &[row], &[lake_there], 0.0, Draw::Written);
     let at = |x: f64, z: f64| {
         let up = glam::DQuat::from_rotation_x((z - 30.0) / RADIUS)
@@ -626,8 +639,8 @@ fn a_mesh_on_a_planets_side_stands_upright_there() {
         owner.y,
         0.5,
     );
-    row.sim_dynamics[3] = 3.0;
-    row.world_phase[3] = 3.0;
+    row.source[3] = 3.0;
+    row.shape[3] = 3.0;
     let show = |row: GpuWaterVolume, vertices: &[SurfaceVertex]| {
         let mesh = Draw::Mesh(vertices, &indices);
         render(&gpu, &[row], &[round], 0.0, mesh).0
@@ -670,4 +683,140 @@ fn a_mesh_on_a_planets_side_stands_upright_there() {
         "{height} is not {}",
         there.y
     );
+}
+
+/// Half a metre between places: a bank of water 1 m high, 10 by 10 m, with a
+/// hole 4 m wide in it, 4 m from its middle. `over` puts a place, and its
+/// height over the water at rest, in the square's own space.
+fn a_bank(over: impl Fn(f64, f64, f64) -> DVec3) -> ChangedSquare {
+    let side = 0..ChangedSquare::SIDE;
+    let along = |index: usize| (index as f64 - (ChangedSquare::SIDE - 1) as f64 / 2.0) * 0.5;
+    let places = side.clone().flat_map(|j| side.clone().map(move |i| (i, j)));
+    let points = places.map(|(i, j)| {
+        let (x, z) = (along(i), along(j));
+        let is_high = x.abs() < 5.0 && z.abs() < 5.0;
+        ChangePoint {
+            place: over(x, z, f64::from(u8::from(is_high)))
+                .as_vec3()
+                .to_array(),
+            rise: 0.0,
+            foam: 0.0,
+            hole: f32::from(u8::from((x - 4.0).abs() < 2.0 && z.abs() < 2.0)),
+            dry_under: ChangePoint::NOT_DRY,
+            unused: 0.0,
+        }
+    });
+    ChangedSquare {
+        points: points.collect(),
+    }
+}
+
+/// What `a_bank` looks like: places on it, their height, and whether water is
+/// there.
+const ON_THE_BANK: [([f64; 2], f64, bool); 8] = [
+    ([0.0, 0.0], 1.0, true),
+    ([-4.0, 3.5], 1.0, true),
+    ([0.0, -4.0], 1.0, true),
+    ([3.0, 0.0], 1.0, false),
+    ([4.0, 3.5], 1.0, true),
+    ([-6.5, 0.0], 0.0, true),
+    ([0.0, 7.0], 0.0, true),
+    ([-12.0, 0.0], 0.0, true),
+];
+
+/// Water something was done to stands where that says, wherever the eye is, and
+/// has holes where it says.
+#[test]
+fn a_sea_stands_as_high_as_it_was_told() {
+    let Some(gpu) = gpu() else { return };
+    let mut row = low();
+    row.shape[2] = 0.0;
+    row.source[3] = 7.0;
+    // 25 m ahead, and turned.
+    let (position, rotation) = (
+        DVec3::new(0.0, 0.0, -25.0),
+        glam::DQuat::from_rotation_y(0.4),
+    );
+    let mut change = ChangedWater {
+        row: 6,
+        position,
+        rotation,
+        squares: [a_bank(|x, z, height| DVec3::new(x, height, z))].into(),
+        behind: 0.0,
+    };
+    let show = |change: &ChangedWater| {
+        render_changed(&gpu, &[row], &[], &[change.clone()], 0.0, Draw::Written).0
+    };
+    let image = show(&change);
+    let see = |image: &[[f32; 4]], x: f64, z: f64, height: f64| {
+        image[pixel((position + rotation * DVec3::new(x, height, z)).as_vec3())]
+    };
+    for ([x, z], height, is_water) in ON_THE_BANK {
+        let [row, seen, ..] = see(&image, x, z, height);
+        assert_eq!(row > 0.0, is_water, "{x}, {z}");
+        if is_water {
+            assert!((f64::from(seen) - height).abs() < 0.02, "{x}, {z}: {seen}");
+        }
+    }
+    // To another water nothing was done.
+    change.row = 5;
+    let image = show(&change);
+    assert!(see(&image, 0.0, 0.0, 0.0)[1].abs() < 1e-3);
+    assert_eq!(see(&image, 4.0, 0.0, 0.0)[0], 1.0);
+    // What rises 2 m a second and is drawn half a second ago is 1 m lower.
+    change.row = 6;
+    change.behind = 0.5;
+    let mut points = change.squares[0].points.to_vec();
+    points.iter_mut().for_each(|point| point.rise = 2.0);
+    change.squares = [ChangedSquare {
+        points: points.into(),
+    }]
+    .into();
+    let image = show(&change);
+    assert!(see(&image, 0.0, 0.0, 0.0)[1].abs() < 0.02);
+}
+
+/// The same on a planet's side, where the square stands upright.
+#[test]
+fn a_planets_sea_stands_as_high_as_it_was_told() {
+    let Some(gpu) = gpu() else { return };
+    const RADIUS: f64 = 200.0;
+    let centre = DVec3::new(0.0, -RADIUS, 0.0);
+    let sea = RoundWater {
+        row: 6,
+        centre,
+        radius: RADIUS,
+        below: 5.0,
+        above: 5.0,
+        extent: Extent::Sea,
+        waves: 0.0,
+        caustics: false,
+    };
+    let mut row = lake([-300.0, 300.0], [-300.0, 300.0], 0.0, 0.5);
+    row.shape[2] = 0.0;
+    row.source[3] = 7.0;
+    let over = |x: f64, z: f64, height: f64| {
+        let out = DVec3::new(x, (RADIUS * RADIUS - x * x - z * z).sqrt(), z) / RADIUS;
+        out * (RADIUS + height) - DVec3::Y * RADIUS
+    };
+    let rotation = glam::DQuat::from_rotation_x(-25.0 / RADIUS) * glam::DQuat::from_rotation_y(0.4);
+    let position = centre + rotation * DVec3::Y * RADIUS;
+    let change = ChangedWater {
+        row: 6,
+        position,
+        rotation,
+        squares: [a_bank(over)].into(),
+        behind: 0.0,
+    };
+    let (image, _) = render_changed(&gpu, &[row], &[sea], &[change], 0.0, Draw::Written);
+    for ([x, z], height, is_water) in ON_THE_BANK {
+        let there = position + rotation * over(x, z, height);
+        let [row, seen, ..] = image[pixel(there.as_vec3())];
+        assert_eq!(row > 0.0, is_water, "{x}, {z}");
+        if is_water {
+            let off = (f64::from(seen) - there.y).abs();
+            // (As far as the water falls away across a pixel.)
+            assert!(off < 0.08, "{x}, {z}: {seen} is not {}", there.y);
+        }
+    }
 }

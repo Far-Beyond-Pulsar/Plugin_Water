@@ -170,7 +170,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 
 /// A row with the box `min..max` (rest height `rest`), bounded or not, and a
-/// mesh surface's mark (`world_phase.w`).
+/// mesh surface's mark (`shape.w`).
 fn row(
     min: [f32; 3],
     max: [f32; 3],

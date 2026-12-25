@@ -3,6 +3,7 @@
 //!use frame_bsdf
 //!use water_volume
 //!use water_place
+//!use water_change
 //!use water_shore_surface
 //!use helio_hiz
 //!use frame_sky
@@ -50,7 +51,7 @@
 @group(0) @binding(10) var gbuffer_normal: texture_2d<f32>;
 @group(0) @binding(11) var hiz_nearest:    texture_2d<f32>;
 @group(0) @binding(12) var ocean_slope_moments: texture_2d_array<f32>;
-@group(0) @binding(13) var water_interaction: texture_2d_array<f32>;
+@group(0) @binding(13) var water_changes: texture_2d_array<f32>;
 @group(0) @binding(14) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(17) var foam_material_tex: texture_2d<f32>;
 @group(0) @binding(18) var foam_material_samp: sampler;
@@ -97,6 +98,9 @@ const OCEAN_GRID_SKIRT: f32 = 6000.0;
 /// screen into the water.
 const REFRACTION_MAX_OFFSET: f32 = 2.0;
 
+/// The share of a hole (`WaterChange`) at which the surface ends.
+const WATER_HOLE: f32 = 0.5;
+
 struct VertexOutput {
     @builtin(position) position:  vec4f,
     @location(0)       world_pos: vec3f,
@@ -106,7 +110,7 @@ struct VertexOutput {
     @location(4) unresolved_variance: f32,
     // Of a mesh surface, from its vertices (`SurfaceVertex`): the depth
     // (metres), the flow (m/s) and how much the surface climbs along the axes
-    // of the water's map there, and the white water.
+    // of the water's map there. White water of any surface.
     @location(5) depth: f32,
     @location(6) flow: vec2f,
     @location(7) slope: vec2f,
@@ -134,9 +138,6 @@ const SURFACE_SLOPE_MOST: f32 = 4.0;
 /// extent — deepening a volume must not make its waves taller. Clamped to the
 /// headroom on either side of the rest height so the displaced surface can never
 /// leave the volume bounds.
-fn sim_layer(vol_index: u32, cascade: u32) -> u32 {
-    return vol_index * 3u + cascade;
-}
 
 /// Convert frame-relative coordinates into each FFT patch's world phase. CPU
 /// preparation reduces the f64 world origin independently by each patch length,
@@ -147,15 +148,11 @@ fn water_tiling_xz(world_xz: vec2f, cascade: u32) -> vec2f {
 
 /// Sum displacement from the three geometric cascades. The 2.1 m capillary
 /// cascade supplies slope variance only; Ultra-Water intentionally excludes it
-/// from geometry and its Jacobian foam. Then add localized interactions.
+/// from geometry and its Jacobian foam.
 fn water_cascade_displacement(world_xz: vec2f, cell_size: f32) -> vec3f {
     return water_geometric_displacement(world_xz, cell_size, false);
 }
 
-fn water_cascade_height_sum(world_xz: vec2f, vol_index: u32, cell_size: f32) -> f32 {
-    let vol = volumes[vol_index];
-    return water_surface_height_offset(world_xz, vol, vol_index, cell_size, false);
-}
 
 /// Cox–Munk unresolved variance: wind's total mean-square slope minus the
 /// variance already carried by the four FFT cascades' 1x1 mip.
@@ -174,7 +171,7 @@ fn water_unresolved_variance(vol: WaterVolume) -> f32 {
 /// in Ultra-Water's implicit texture() lookups. The displaced mesh cell size
 /// only controls geometric displacement; using it here overfilters fine waves
 /// across large triangles.
-fn water_total_normal_fragment(world_xz: vec2f, vol: WaterVolume, vol_index: u32) -> vec3f {
+fn water_total_normal_fragment(world_xz: vec2f) -> vec3f {
     var total_slope = vec2f(0.0);
     let shore_damp = shore_ocean_damp(world_xz);
     for (var i = 0u; i < 4u; i++) {
@@ -183,15 +180,7 @@ fn water_total_normal_fragment(world_xz: vec2f, vol: WaterVolume, vol_index: u32
         total_slope += textureSample(ocean_slope_moments, water_samp, uv, i).xy
             * shore_damp[i];
     }
-    let interaction_uv = water_world_xz_to_sim_uv(world_xz, vol);
-    if !water_is_round()
-        && all(interaction_uv >= vec2f(0.0)) && all(interaction_uv <= vec2f(1.0)) {
-        let interaction = textureSampleLevel(
-            water_interaction, water_samp, interaction_uv, sim_layer(vol_index, 0u), 0.0);
-        let ny = sqrt(max(1.0 - dot(interaction.ba, interaction.ba), 1e-6));
-        let extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
-        total_slope += (interaction.ba / ny) * (water_wave_amplitude(vol) / extent);
-    }
+    total_slope += water_change_slope(world_xz);
     total_slope += shore_wave(world_xz).slope;
     return water_turn(world_xz) * normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
 }
@@ -215,12 +204,6 @@ fn water_ripples(vol: WaterVolume, world_xz: vec2f, flow: vec2f) -> vec2f {
     }
     let rough = mix(1.0, WATER_RIVER_ROUGH, saturate(length(flow) / WATER_RIVER_ROUGH_SPEED));
     return slope * WATER_RIVER_RIPPLE * rough * saturate(vol.wave_params.x / WATER_RIVER_RIPPLE_FULL);
-}
-
-/// World XZ → grid UV in [0,1].
-fn water_world_xz_to_sim_uv(world_xz: vec2f, vol: WaterVolume) -> vec2f {
-    let extent = max(vol.bounds_max.xz - vol.bounds_min.xz, vec2f(1e-4));
-    return (world_xz - vol.bounds_min.xz) / extent;
 }
 
 // ── Medium ───────────────────────────────────────────────────────────────────
@@ -267,8 +250,8 @@ fn water_surface_occluded(position: vec4f) -> bool {
 /// The displaced surface's height above the water at rest, at any place of its
 /// map (not just the shaded vertex), for working out how deep a submerged point
 /// sits.
-fn water_surface_at(world_xz: vec2f, vol: WaterVolume, vol_index: u32) -> f32 {
-    return water_surface_height_at(world_xz, vol, vol_index, 1.0, false, 4u);
+fn water_surface_at(world_xz: vec2f) -> f32 {
+    return water_surface_height_at(world_xz, 1.0, false, 4u);
 }
 
 /// Caustic light landing on a submerged point.
@@ -276,13 +259,13 @@ fn water_surface_at(world_xz: vec2f, vol: WaterVolume, vol_index: u32) -> f32 {
 /// Sample the shared 12 m FFT caustics fields at the receiver's world position.
 /// Near and deep targets have isolated repeat/mip chains, so their depth slices
 /// filter independently. LOD follows the projected receiver footprint.
-fn water_caustics(scene_pos: vec3f, vol: WaterVolume, screen_uv: vec2f, vol_index: u32) -> vec3f {
+fn water_caustics(scene_pos: vec3f, vol: WaterVolume, screen_uv: vec2f) -> vec3f {
     if vol.caustics_params.x <= 0.5 {
         return vec3f(0.0);
     }
 
     let at = water_at(scene_pos);
-    let depth_below = water_surface_at(at.xz, vol, vol_index) - at.y;
+    let depth_below = water_surface_at(at.xz) - at.y;
     if depth_below <= 0.0 {
         return vec3f(0.0);
     }
@@ -1086,13 +1069,14 @@ fn vs_main(
     }
     let cell_size = max(position.z, 1.0 / 16.0) * cell_scale * density_scale;
     let displacement = water_cascade_displacement(xz, cell_size);
-    let h_sum = water_cascade_height_sum(xz, flat_index, cell_size);
+    let h_sum = water_surface_height_offset(xz, cell_size, false);
     let world = water_out(xz + displacement.xz, h_sum);
     out.position  = cameras[0].view_proj * vec4f(world, 1.0);
     out.world_pos = world;
     out.cell_size = cell_size;
     out.surface_xz = xz;
     out.unresolved_variance = water_unresolved_variance(vol);
+    out.foam = water_change(xz).foam;
     return out;
 }
 
@@ -1112,7 +1096,7 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         if !water_volume_is_mesh(vol) {
             continue;
         }
-        let row = u32(vol.world_phase.w + 0.5) - 1u;
+        let row = u32(vol.shape.w + 0.5) - 1u;
         if row >= arrayLength(&surface_index_handles) || row >= arrayLength(&surface_vertex_handles) {
             continue;
         }
@@ -1211,7 +1195,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let light_dir = normalize(vol.sun_direction.xyz);
 
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
-    var normal    = water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
+    var normal    = water_total_normal_fragment(in.surface_xz);
     var falling   = 0.0;
     // Where the foam's pattern and the sun's glints are read: on the sheet,
     // where the water falls. (From above it is a line, all in one cell.)
@@ -1260,7 +1244,6 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // Used to size the refraction offset; the offset then changes which pixel
     // we are looking through, so absorption is re-evaluated against that.
     let path_direct = water_path_length(screen_uv, in.world_pos, vol);
-    let vi = in.vol_index;
 
     // ── Refraction ───────────────────────────────────────────────────────────
     // Work out the lateral displacement in WORLD units first, then project it
@@ -1313,7 +1296,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // bright web far harder than the reference does.
     if !helio_is_sky(scene_depth) {
         let scene_pos = helio_world_from_depth(cameras[0].view_proj_inv, refract_uv, scene_depth);
-        refracted += water_caustics(scene_pos, vol, refract_uv, vi) * 0.5;
+        refracted += water_caustics(scene_pos, vol, refract_uv) * 0.5;
     }
 
     // ── Medium ───────────────────────────────────────────────────────────────
@@ -1470,7 +1453,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let light_dir = normalize(vol.sun_direction.xyz);
     let ior_water = max(vol.sim_params.x, 1.0);
 
-    let normal    = -water_total_normal_fragment(in.surface_xz, vol, in.vol_index);
+    let normal    = -water_total_normal_fragment(in.surface_xz);
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
 
     let cascade_damp = shore_ocean_damp(in.surface_xz);
@@ -1533,6 +1516,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     let face = water_face(in.world_pos);
     // A lake or pool draws inside its box only; a mesh is its own extent.
     if !mesh && !water_covers(in.surface_xz) { discard; }
+    // Nor where it was dug away. (Less than half: what falls in from here is
+    // drawn too, by who moves it, and begins at that edge.)
+    if !mesh && water_change(in.surface_xz).hole > WATER_HOLE { discard; }
     // Resolve opaque occlusion before evaluating waves, normals and optics.
     if water_surface_occluded(in.position) { discard; }
     let cam = cameras[0].position_near.xyz;
@@ -1552,8 +1538,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     let eye = water_at(cam);
     var cam_above = eye.y > 0.0 || !water_contains(eye);
     if abs(eye.y) < 24.0 {
-        cam_above = eye.y > water_surface_at(eye.xz, vol, in.vol_index);
+        cam_above = eye.y > water_surface_at(eye.xz);
     }
+    cam_above |= water_is_dry(eye);
     // Folded crests flip triangles: drop faces that cannot face the camera's
     // side (the top face is the front face).
     if cam_above {

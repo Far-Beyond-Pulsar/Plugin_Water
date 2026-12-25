@@ -8,22 +8,16 @@
 //! volumes into the leading rows of `"water_volumes"`, which the water
 //! simulation, surface and caustics read (Pulsar-Native#1035, Phase 4).
 //!
-//! The water simulation reads each volume's own dynamics from its row: wave
-//! spring, damping and scale, its wave speed and its wind. The wind is the
-//! level's global wind (the foliage plugin's `WindComponent`, placed over
-//! the row by the join)
-//! unless the volume opts out (`use_global_wind` off), and the simulation
-//! advances on the renderer's frame clock, so water freezes with a paused
-//! game or a viewport whose Realtime is off (Pulsar-Native#1065). The sun
-//! that lights the water is the lights' primary sun (the first of
-//! `helio_light_api::DIRECTIONAL_LIGHTS`), which
-//! the join writes into the row; volumes do not author their own.
+//! The wind on a volume is the level's global wind (the foliage plugin's
+//! `WindComponent`, placed over the row by the join) unless it opts out
+//! (`use_global_wind` off). Waves move on the renderer's frame clock, so water
+//! freezes with a paused game or a viewport whose Realtime is off
+//! (Pulsar-Native#1065). The sun that lights the water is the lights' primary
+//! sun (the first of `helio_light_api::DIRECTIONAL_LIGHTS`), which the join
+//! writes into the row; volumes do not author their own.
 //!
-//! Objects push the water through the simulation's hitboxes, which the
-//! join bounds from the rows physics derives for bodies on the `WaterSim`
-//! collision channel (Pulsar-Native#1080) under water's api
-//! (`helio_water_api::WATER_HITBOX_SOURCES_BUFFER`), not from this
-//! component.
+//! What pushes the water is the fluid world's to say, not a volume's: it tells
+//! what it did as a `helio_water_api::SurfaceChange` ([`crate::waters`]).
 
 #[cfg(feature = "gpu")]
 mod row;
@@ -146,18 +140,6 @@ pub struct WaterVolumeComponent {
     /// 0.0 = sine wave, 1.0 = sharp peaks.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Waves")]
     pub wave_steepness: f32,
-    /// Restoring-force spring constant toward the mean height. ~1.0 feels
-    /// fluid; ~2.0 feels jelly-like.
-    #[property(min = 0.5, max = 2.0, step = 0.01, category = "Waves")]
-    pub wave_spring: f32,
-    /// Per-step energy damping (0..1). Closer to 1.0 = waves linger; closer
-    /// to 0.9 = waves die quickly.
-    #[property(min = 0.0, max = 1.0, step = 0.001, category = "Waves")]
-    pub wave_damping: f32,
-    /// Spatial scale of gust impulses on the heightfield. 1.0 = default;
-    /// 0.25 = fine ripples; 2.0 = large swells.
-    #[property(min = 0.05, max = 10.0, step = 0.05, category = "Waves")]
-    pub wave_scale: f32,
 
     // ── Wind ────────────────────────────────────────────────────────────
     /// Blow in the level's global wind (World Settings). Off: this volume's
@@ -244,9 +226,6 @@ pub struct WaterVolumeComponent {
     /// Rim light intensity for pool walls.
     #[property(min = 0.0, max = 5.0, step = 0.05, category = "Shadow")]
     pub shadow_rim: f32,
-    /// 0.0 = no hitbox shadow, 1.0 = full shadow under a hitbox.
-    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Shadow")]
-    pub shadow_hitbox: f32,
     #[property(min = 0.0, max = 5.0, step = 0.05, category = "Shadow")]
     pub shadow_ao: f32,
 }
@@ -272,9 +251,6 @@ impl Default for WaterVolumeComponent {
             wave_direction_x: 1.0,
             wave_direction_z: 0.0,
             wave_steepness: 0.5,
-            wave_spring: 1.2,
-            wave_damping: 0.985,
-            wave_scale: 1.0,
             // Ultra-Water's 9 m/s sea is the volume's own wind (used by levels
             // with no global wind): whitecaps and sun glitter assume a real
             // wind, so a calm default reads as glass.
@@ -305,7 +281,6 @@ impl Default for WaterVolumeComponent {
             god_rays_intensity: 1.0,
             density: 0.03,
             shadow_rim: 1.0,
-            shadow_hitbox: 0.0,
             shadow_ao: 1.0,
         }
     }

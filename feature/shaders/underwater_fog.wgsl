@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use water_volume
 //!use water_place
+//!use water_change
 //!use water_shore_surface
 //!use frame_sky
 //!use water_sky
@@ -26,7 +27,7 @@
 //   3  scene_samp    sampler  linear clamp
 //   4  depth_texture texture_depth_2d
 //   5  depth_samp    sampler  nearest clamp
-//   6  water_interaction texture array  (legacy volume-local height)
+//   6  water_changes texture array  (what was done to the water)
 //   7  water_samp    sampler  linear
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
@@ -35,7 +36,7 @@
 @group(0) @binding(3) var scene_samp:    sampler;
 @group(0) @binding(4) var depth_texture: texture_depth_2d;
 @group(0) @binding(5) var depth_samp:    sampler;
-@group(0) @binding(6) var water_interaction: texture_2d_array<f32>;
+@group(0) @binding(6) var water_changes: texture_2d_array<f32>;
 @group(0) @binding(7) var water_samp:    sampler;
 @group(0) @binding(9) var ocean_displacement: texture_2d_array<f32>;
 @group(0) @binding(10) var<uniform> ocean_phase: WaterPlaces;
@@ -73,13 +74,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
 /// The water height is sampled at LOD 0 for fullscreen depth tests. This keeps
 /// the interface temporally stable as half/full-resolution pixel footprints
 /// change and includes the finest geometric FFT band available to the surface.
-fn water_surface_at(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> f32 {
-    return water_surface_height_at(world_xz, vol, vol_idx, 0.0, true, 4u);
-}
-
-/// The displaced interface's height, where a ray leaves the water.
-fn global_surface_height(world_xz: vec2f, vol: WaterVolume, vol_idx: u32) -> f32 {
-    return water_surface_at(world_xz, vol, vol_idx);
+fn water_surface_at(world_xz: vec2f) -> f32 {
+    return water_surface_height_at(world_xz, 0.0, true, 4u);
 }
 
 // ── Noise (lens wobble) ──────────────────────────────────────────────────────
@@ -147,11 +143,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         water_take(v);
         let eye = water_at(cam_pos);
         // A lake or pool submerges only a camera inside its box.
-        if !water_contains(eye) { continue; }
+        if !water_contains(eye) || water_is_dry(eye) { continue; }
         // Against the DISPLACED surface, not the flat plane — otherwise the
         // test is wrong precisely when the camera is at the waterline. The
         // old volume floor is not a boundary for the continuous global ocean.
-        let depth_under = water_surface_at(eye.xz, v, i) - eye.y;
+        let depth_under = water_surface_at(eye.xz) - eye.y;
         if depth_under <= -SUBMERGE_BLEND { continue; }
 
         submersion = smoothstep(-SUBMERGE_BLEND, SUBMERGE_BLEND, depth_under);
@@ -168,7 +164,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     water_take(vol);
     water_up_here = water_up(cam_pos);
     let eye = water_at(cam_pos);
-    let surface_h = water_surface_at(eye.xz, vol, u32(vol_idx));
+    let surface_h = water_surface_at(eye.xz);
     let cam_depth = max(surface_h - eye.y, 0.0);
 
     // ── Lens wobble + chromatic aberration ───────────────────────────────────
@@ -231,7 +227,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         for (var step = 0u; step < 2u; step++) {
             if t_surface > 0.0 {
                 let point = water_at(cam_pos + ray_dir * t_surface);
-                t_surface = water_exit(eye, ray_dir, global_surface_height(point.xz, vol, u32(vol_idx)));
+                t_surface = water_exit(eye, ray_dir, water_surface_at(point.xz));
             }
         }
         if t_surface > 0.0 {
