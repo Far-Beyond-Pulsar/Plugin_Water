@@ -399,6 +399,43 @@ mod tests {
         assert_eq!(moved, NONE);
     }
 
+    /// The eye's containment at each face of a bounded pool (10 m wide, 4 m
+    /// deep, surface at its middle), with a 2 m wave margin and the slack on top.
+    #[test]
+    fn the_medium_ends_at_the_margin_on_every_side_of_a_pool() {
+        let rows: Vec<ReachRow> = [pool_row(Vec3::ZERO, 5.0)]
+            .iter()
+            .filter_map(ReachRow::of)
+            .collect();
+        let under =
+            |eye: Vec3| judge(&rows, DVec3::ZERO, &planes(), DVec3::ZERO, eye, |_| 2.0).underwater;
+        // Above: surface 0, margin 2 + slack 1.
+        assert!(under(Vec3::new(0.0, 2.9, 0.0)));
+        assert!(!under(Vec3::new(0.0, 3.1, 0.0)));
+        // Below the floor at -2, and past the sides at 5: the slack only.
+        assert!(under(Vec3::new(0.0, -2.9, 0.0)));
+        assert!(!under(Vec3::new(0.0, -3.1, 0.0)));
+        for axis in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+            assert!(under(axis * 5.9), "inside the slack along {axis}");
+            assert!(!under(axis * 6.1), "outside along {axis}");
+        }
+    }
+
+    #[test]
+    fn a_mesh_surface_shows_once_its_reach_crosses_into_the_view() {
+        // 10 m behind the camera: the near plane is 10.1 m from the centre.
+        let at = |reach: f32| judged(&[river_row(Vec3::new(0.0, 0.0, 10.0), reach)], 0.0).surface;
+        assert!(!at(8.0), "8 m and the slack stop short");
+        assert!(at(10.0), "10 m and the slack cross");
+    }
+
+    #[test]
+    fn a_row_with_no_extent_reaches_nothing() {
+        let row = GpuWaterVolume::zeroed();
+        assert_eq!(ReachRow::of(&row), None);
+        assert_eq!(judged(&[row], 8.0), NONE);
+    }
+
     #[test]
     fn displacement_reach_grows_with_the_wind_and_the_choppiness() {
         let calm = OceanSpectrum {
