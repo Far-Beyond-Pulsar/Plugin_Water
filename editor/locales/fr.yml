@@ -1,0 +1,13 @@
+# water plugin translations - fr
+
+# Property categories (keyed by the English text)
+"Bounds": "Limites"
+"Caustics": "Caustiques"
+"Reflection": "Réflexion"
+"Shadow": "Ombre"
+"Underwater": "Sous l’eau"
+"Visual": "Visuel"
+"Waves": "Vagues"
+"Wind": "Vent"
+
+Water.Label.WaterVolume: "Volume d'eau"

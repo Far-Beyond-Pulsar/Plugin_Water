@@ -1,0 +1,13 @@
+# water plugin translations - zh-CN
+
+# Property categories (keyed by the English text)
+"Bounds": "边界"
+"Caustics": "焦散"
+"Reflection": "反射"
+"Shadow": "阴影"
+"Underwater": "水下"
+"Visual": "视觉"
+"Waves": "波浪"
+"Wind": "风"
+
+Water.Label.WaterVolume: "水体积"

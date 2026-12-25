@@ -1,3 +1,13 @@
 # water plugin, level editor UI - en
 
 Water.Label.WaterVolume: "Water Volume"
+
+# Property categories (keyed by the English text)
+"Bounds": "Bounds"
+"Caustics": "Caustics"
+"Reflection": "Reflection"
+"Shadow": "Shadow"
+"Underwater": "Underwater"
+"Visual": "Visual"
+"Waves": "Waves"
+"Wind": "Wind"
