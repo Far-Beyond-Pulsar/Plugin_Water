@@ -65,7 +65,6 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         key: helio_pass_water_sim::ROUND_WATERS.key(),
         publish: water_component::waters::publish_rounds,
         settling: |_| false,
-        temporal: false,
     });
 
     // Water simulates on the frame clock: any enabled volume keeps a realtime
