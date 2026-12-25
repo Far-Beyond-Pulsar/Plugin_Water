@@ -18,7 +18,7 @@ use glam::{DVec3, Vec3};
 use helio_core::gpu_cache::{PooledBuffer, ReadbackPool};
 
 use crate::reach::{self, Reach, ReachRow};
-use crate::{GpuWaterVolume, MAX_SIM_VOLUMES, WATER_VOLUMES};
+use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
 const ROW_BYTES: u64 = std::mem::size_of::<GpuWaterVolume>() as u64;
 
@@ -83,14 +83,18 @@ impl WaterInView {
     /// `None` until the first rows come back: the plane is not known, and the
     /// surface reflects the sky for those frames. Records the next readback
     /// of the rows into `views`.
-    pub(super) fn mirror_height(&mut self, views: &mut helio_core::ViewContext<'_>) -> Option<f64> {
+    pub(super) fn mirror_height(
+        &mut self,
+        views: &mut helio_core::ViewContext<'_>,
+        rows: Option<helio_core::BufferHandle>,
+    ) -> Option<f64> {
         self.receive();
         let height = self.volumes.as_deref().and_then(|volumes| {
             let planes = helio_core::depth::frustum_planes(views.camera_data.view_proj);
             let eye = views.world_origin.y + f64::from(views.camera_data.position_near[1]);
             mirrored_surface(volumes, &planes, views.world_origin, eye)
         });
-        self.request(views);
+        self.request(views, rows);
         height
     }
 
@@ -165,11 +169,15 @@ impl WaterInView {
         }
     }
 
-    fn request(&mut self, views: &mut helio_core::ViewContext<'_>) {
+    fn request(
+        &mut self,
+        views: &mut helio_core::ViewContext<'_>,
+        rows: Option<helio_core::BufferHandle>,
+    ) {
         if self.pending.is_some() {
             return;
         }
-        let Some(rows) = views.scene_buffers.get(WATER_VOLUMES.key()) else {
+        let Some(rows) = rows else {
             self.volumes = Some(Vec::new());
             // No rows yet: nothing is known when they appear (two frames on).
             self.reach_rows = None;

@@ -22,7 +22,7 @@ use common::{
 };
 use helio::{Camera, Renderer, RendererBuilder, RendererConfig};
 use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
-use helio_pass_water_sim::WaterSimPass;
+use helio_pass_water_sim::WATER_CONTROL;
 use pulsar_scenedb::{Entity, SceneDb};
 
 use winit::{
@@ -430,13 +430,15 @@ impl ApplicationHandler for App {
         {
             water.sun_direction = [to_sun.x, to_sun.y, to_sun.z, tod.sun_intensity];
         }
-        if let Some(sim) = renderer.find_pass_mut::<WaterSimPass>() {
-            // A lake: a light breeze, small chop, no breakers.
-            sim.set_wind([0.7, 0.7], 0.5);
-            sim.set_wave_scale(0.16);
-            sim.set_wave_speed(1.0);
-            sim.set_sim_dynamics(0.04, 0.990);
-            sim.set_shore_swell(0.04);
+        if let Some(water) = renderer.offered(WATER_CONTROL) {
+            water.apply(|sim| {
+                // A lake: a light breeze, small chop, no breakers.
+                sim.set_wind([0.7, 0.7], 0.5);
+                sim.set_wave_scale(0.16);
+                sim.set_wave_speed(1.0);
+                sim.set_sim_dynamics(0.04, 0.990);
+                sim.set_shore_swell(0.04);
+            });
         }
 
         // ── the land ──
@@ -473,17 +475,19 @@ impl ApplicationHandler for App {
                 vg.triangles as f64 / 1e6
             );
         }
-        if let Some(sim) = renderer.find_pass_mut::<WaterSimPass>() {
-            sim.set_shore_map(Some(
-                helio_pass_water_sim::WaterShoreMap::from_terrain(
-                    [0.0, 0.0],
-                    [1600.0, 1600.0],
-                    0.0,
-                    |x, z| Some(forest_scene::height(x as f32, z as f32).into()),
-                )
-                .expect("shoreline bake"),
-            ));
-            sim.set_ocean_rest_height(0.0).expect("rest height");
+        if let Some(water) = renderer.offered(WATER_CONTROL) {
+            water.apply(|sim| {
+                sim.set_shore_map(Some(
+                    helio_pass_water_sim::WaterShoreMap::from_terrain(
+                        [0.0, 0.0],
+                        [1600.0, 1600.0],
+                        0.0,
+                        |x, z| Some(forest_scene::height(x as f32, z as f32).into()),
+                    )
+                    .expect("shoreline bake"),
+                ));
+                sim.set_ocean_rest_height(0.0).expect("rest height");
+            });
         }
 
         renderer.set_feature_live(helio::AmbientLight {
@@ -629,7 +633,7 @@ impl AppState {
             lens.focus_distance_m = view.focus_m;
         }
         // A cut: nothing before it is history for the temporal resolve.
-        if let Some(tsr) = self.renderer.find_pass_mut::<helio_pass_tsr::TsrPass>() {
+        if let Some(tsr) = self.renderer.offered(helio_pass_tsr::CONTROL) {
             tsr.reset_history();
         }
         eprintln!(

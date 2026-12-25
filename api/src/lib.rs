@@ -10,8 +10,13 @@
 //! - A simulation publishes a surface that moves as a [`LiveSurface`]
 //!   ([`live`]).
 
+mod frame;
 pub mod live;
 pub mod surface;
+pub use frame::{
+    CAUSTICS, CAUSTICS_DEEP, CAUSTICS_FORMAT, SHORE_FIELDS, SHORE_PARAMS, SURFACE_INDICES,
+    SURFACE_INDEX_HANDLES, SURFACE_VERTEX_HANDLES, SURFACE_VERTICES,
+};
 pub use live::{LiveSurface, SurfaceLook};
 pub use surface::{
     SurfaceVertex, WaterSurfaceMesh, SURFACE_INDICES_BUFFER, SURFACE_INDICES_HANDLES,

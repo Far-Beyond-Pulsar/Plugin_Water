@@ -7,37 +7,47 @@
 //! pass tells the resolve where the water is so it drops that history, the
 //! same hint transparent meshes give for their coverage.
 //!
-//! Reads the surface depth `WaterSimPass` publishes as
-//! [`WATER_SURFACE_DEPTH`]; a pixel the surface draw wrote is water.
+//! Reads the surface depth `WaterSimPass` publishes (`media::SURFACE`); a
+//! pixel the surface draw wrote is water.
 //!
 //! A member only while the scene holds water, so a frame without water has
-//! no mask from it (the resolve then does no coverage work). Where the
-//! transparent drawers write the mask too (`color::ReactiveMask`) they clear
-//! it first and this pass adds to it; otherwise this pass allocates and
-//! clears it.
+//! no mask from it (the resolve then does no coverage work). The mask is
+//! cleared for its first writer by the graph.
 
-use helio_core::graph::{ResourceBuilder, ResourceSize};
-use helio_core::{PassContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_core::graph::ports::{Io, Port, PortDecl, Ports, Texture};
+use helio_core::graph::{AttachmentSlot, ColorAttachmentIntent};
+use helio_core::{
+    DescriptorContext, PassContext, PortReads, RenderFrameStorage, RenderPass,
+    Result as HelioResult,
+};
+use helio_frame_api::{color, media};
 
-/// Graph key of the water surface's own depth ([`crate::WaterSimPass`] writes
-/// it): non-zero (reverse-Z) where the surface drew this frame.
-pub const WATER_SURFACE_DEPTH: &str = "water_surface_depth";
+#[derive(Clone, Copy)]
+pub(crate) struct WaterReactivityPorts {
+    surface: Port<Texture>,
+    mask: Port<Texture>,
+}
 
-/// The frame's reactive mask, which the temporal resolve reads.
-const MASK: &str = helio_frame_api::color::REACTIVE_MASK;
+impl Ports for WaterReactivityPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            surface: io.read("surface_depth", media::SURFACE),
+            mask: io.draw("reactive_mask", color::REACTIVE_MASK),
+        }
+    }
+}
 
 /// Raises `transparency_reactivity` where the water surface is.
 pub struct WaterReactivityPass {
-    /// The frame's first writer of the mask: allocates and clears it.
-    first: bool,
+    decls: Vec<PortDecl>,
+    io: WaterReactivityPorts,
     pipeline: helio_core::shader::DeferredRender,
     layout: wgpu::BindGroupLayout,
     group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 impl WaterReactivityPass {
-    /// `first`: no earlier drawer of the frame writes the mask.
-    pub fn new(device: &wgpu::Device, first: bool) -> Self {
+    pub fn new(device: &wgpu::Device) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Water reactivity"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -99,8 +109,10 @@ impl WaterReactivityPass {
                 cache: None,
             },
         );
+        let (decls, io) = WaterReactivityPorts::declared(Vec::new());
         Self {
-            first,
+            decls,
+            io,
             pipeline,
             layout,
             group: None,
@@ -118,50 +130,23 @@ impl RenderPass for WaterReactivityPass {
         scene.holds_rows(crate::WATER_VOLUMES.name())
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        if self.first {
-            &[]
-        } else {
-            &[MASK]
-        }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn writes(&self) -> &'static [&'static str] {
-        &[MASK]
-    }
-
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        if self.first {
-            builder.write_color_raw(
-                MASK,
-                wgpu::TextureFormat::R8Unorm,
-                ResourceSize::MatchSurface,
-            );
-        }
-    }
-
-    fn render_pass_descriptor_with_storage<'a>(
+    fn render_pass_descriptor<'a>(
         &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        resources: &'a helio_core::ResourceRegistry<'a>,
-        storage: &'a mut helio_core::RenderFrameStorage,
+        ctx: &DescriptorContext<'a>,
+        storage: &'a mut RenderFrameStorage,
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        let mask = resources.texture_view(ResourceKey::new(MASK))?;
-        let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] = storage
-            .retain_boxed_slice(Box::new([Some(wgpu::RenderPassColorAttachment {
-                view: mask,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: if self.first {
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                    } else {
-                        wgpu::LoadOp::Load
-                    },
-                    store: wgpu::StoreOp::Store,
-                },
-            })]));
+        let attachment = ColorAttachmentIntent::new(
+            AttachmentSlot::Port(self.io.mask),
+            ctx.load_op(self.io.mask, wgpu::Color::TRANSPARENT),
+            wgpu::StoreOp::Store,
+        )
+        .resolve(ctx)?;
+        let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] =
+            storage.retain_boxed_slice(Box::new([Some(attachment)]));
         Some(wgpu::RenderPassDescriptor {
             label: Some("WaterReactivity"),
             color_attachments,
@@ -173,10 +158,7 @@ impl RenderPass for WaterReactivityPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let Some(depth) = ctx.registry.get(ResourceKey::new(WATER_SURFACE_DEPTH)) else {
-            return Ok(());
-        };
-        let depth: &wgpu::TextureView = depth;
+        let depth = &ctx.view(self.io.surface);
         if self.group.as_ref().is_none_or(|(key, _)| key != depth) {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Water reactivity"),

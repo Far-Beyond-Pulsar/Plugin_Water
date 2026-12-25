@@ -9,12 +9,16 @@ pub mod pipeline;
 pub mod simulation;
 
 use bytemuck::Zeroable;
-use helio_core::graph::{ResourceBuilder, ResourceFormat, ResourceSize};
-use helio_core::{CommandRecorder, PassContext, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::graph::ports::PortDecl;
+use helio_core::{
+    CommandRecorder, Demands, PassContext, PassIo, PortReads, PrepareContext, RenderPass,
+    Result as HelioResult,
+};
 use std::f32::consts::PI;
 use wgpu::util::DeviceExt;
 
 mod capture_schedule;
+mod ports;
 pub mod components;
 pub mod gpu_types;
 pub mod ocean_fft;
@@ -25,6 +29,37 @@ pub mod settings;
 mod sun_reach;
 mod surface_draws;
 pub use settings::{water_settings, WaterSettings};
+
+/// Changes a host makes to the built pass (`graph.offered(WATER_CONTROL)`): its
+/// wind, spectrum, shoreline and rest height. Applied before the next frame the
+/// pass prepares.
+#[derive(Clone, Default)]
+pub struct WaterControl(std::sync::Arc<std::sync::Mutex<Vec<WaterChange>>>);
+
+type WaterChange = Box<dyn FnOnce(&mut WaterSimPass) + Send>;
+
+impl WaterControl {
+    pub fn apply(&self, change: impl FnOnce(&mut WaterSimPass) + Send + 'static) {
+        self.0.lock().unwrap().push(Box::new(change));
+    }
+}
+
+/// The simulation's height field, published for tests and tools: one array
+/// layer per volume row and cascade ([`WaterSimPass::sim_texture`]).
+pub const WATER_SIMULATION: helio_core::graph::ports::Contract<
+    helio_core::graph::ports::Value<wgpu::Texture>,
+> = helio_core::graph::ports::Contract::<helio_core::graph::ports::Value<wgpu::Texture>>::value(
+    "water_simulation",
+    "helio.water.simulation",
+);
+
+/// The handle the water pass offers.
+pub const WATER_CONTROL: helio_core::graph::ports::Contract<
+    helio_core::graph::ports::Value<WaterControl>,
+> = helio_core::graph::ports::Contract::<helio_core::graph::ports::Value<WaterControl>>::value(
+    "water_control",
+    "helio.water.control",
+);
 pub mod shoreline;
 pub mod transmission;
 pub use components::WATER_HITBOXES;
@@ -236,6 +271,9 @@ fn vec4_vbl() -> wgpu::VertexBufferLayout<'static> {
 // ---- Pass struct ----------------------------------------------------------------
 
 pub struct WaterSimPass {
+    control: WaterControl,
+    decls: Vec<PortDecl>,
+    io: ports::WaterSimPorts,
     /// Ultra-Water's four-cascade spectral ocean. Its output is published for
     /// the surface stage and remains independent of volume-local hitbox data.
     pub(crate) ocean_fft: ocean_fft::LazyOcean,
@@ -354,11 +392,7 @@ pub struct WaterSimPass {
     /// What cuts the sun on the surface.
     pub(crate) sun: sun_reach::SunReach,
 
-    pub(crate) _pre_aa_fallback_tex: wgpu::Texture,
-    pub(crate) pre_aa_fallback_view: wgpu::TextureView,
 
-    pub(crate) _gbuffer_fallback_tex: wgpu::Texture,
-    pub(crate) gbuffer_fallback_view: wgpu::TextureView,
 
     pub(crate) internal_width: u32,
     pub(crate) internal_height: u32,
@@ -370,12 +404,11 @@ pub struct WaterSimPass {
     pub(crate) blit_bg: Option<wgpu::BindGroup>,
     pub(crate) blit_bg_key: Option<wgpu::TextureView>,
 
-    pub(crate) water_output_view: Option<wgpu::TextureView>,
     /// Whether the simulation and tint targets are full size. The pass is a
     /// graph member only while some `"water_volumes"` row is live; until it
     /// joins they are 1-texel placeholders, and it frees them when it leaves.
     pub(crate) content_allocated: bool,
-    /// This frame produced `water_output` and republished it as `pre_aa`.
+    /// This frame drew water into its own link of the scene colour.
     /// False when the scene has no volume buffer or the view can show no
     /// water (`reach`): the screen-space passes would only copy `pre_aa`
     /// unchanged, so they are skipped and downstream passes keep reading the
@@ -779,7 +812,6 @@ impl WaterSimPass {
         self.internal_width = width;
         self.internal_height = height;
 
-        self.water_output_view = None;
         self.render_bg.clear();
         self.blit_bg = None;
         self.blit_bg_key = None;
@@ -789,22 +821,8 @@ impl WaterSimPass {
 // ---- RenderPass impl ----------------------------------------------------------------
 
 impl RenderPass for WaterSimPass {
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            WATER_HITBOXES.name(),
-            WATER_VOLUMES.name(),
-            helio_light_api::SCENE_LIGHTS.name(),
-            // Volumes whose surface is a mesh (`helio_water_api::surface`).
-            helio_water_api::SURFACE_VERTICES_BUFFER,
-            helio_water_api::SURFACE_INDICES_BUFFER,
-            helio_water_api::SURFACE_VERTICES_HANDLES,
-            helio_water_api::SURFACE_INDICES_HANDLES,
-        ];
-        if !self.sun.traces() {
-            return LIST;
-        }
-        let meshes = helio_mesh_api::RayOccluders::SCENE_BUFFERS;
-        helio_frame_api::static_names(&[LIST, &meshes].concat())
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn name(&self) -> &'static str {
@@ -822,166 +840,22 @@ impl RenderPass for WaterSimPass {
         self.ocean_fft.release();
     }
 
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
-    }
-
     fn on_resize(&mut self, device: &wgpu::Device, size: helio_core::RenderSize) {
         let [width, height] = size.internal;
         self.resize_internal(device, width, height);
     }
 
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(helio_frame_api::color::SCENE_COLOR);
-        builder.write_color(
-            "water_output",
-            ResourceFormat::from(self.surface_format),
-            ResourceSize::MatchSurface,
-        );
-        builder.publish_alias("water_output", helio_frame_api::color::SCENE_COLOR);
-        // The pass owns these mipmapped outputs; the graph tracks producer/
-        // consumer ordering without allocating one-mip placeholder textures.
-        builder.write_buffer("water_caustics");
-        builder.write_buffer("water_caustics_deep");
-        builder.read_optional(helio_light_api::LIGHT_ZBINS);
-        builder.read_optional(helio_light_api::LIGHT_ZBIN_DATA);
-        builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
-        builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
-        builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
-        self.sun.declare(builder);
+    fn offer(&self, ports: &mut PassIo<'_>) {
+        ports.publish(self.io.control, self.control.clone());
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[
-            helio_frame_api::gbuffer::GROUP,
-            helio_frame_api::gbuffer::DEPTH,
-            helio_frame_api::color::SCENE_COLOR,
-            // Min-reduced depth pyramid, marched for water reflections. Built
-            // by HiZBuildPass from `depth` alone, so it is available here.
-            helio_frame_api::depth::HIZ_NEAREST,
-            // The sky the sea reflects and scatters.
-            helio_frame_api::lighting::sky::SKY_FRAME,
-            helio_frame_api::lighting::sky::SKY_VIEW,
-            // The air between the eye and the surface.
-            helio_frame_api::lighting::sky::SKY_AERIAL,
-            helio_frame_api::lighting::sky::SKY_AERIAL_TRANSMITTANCE,
-        ]
-    }
-    fn writes(&self) -> &'static [&'static str] {
-        &[
-            "water_sim_texture",
-            "water_sim_sampler",
-            "water_ocean_displacement",
-            "water_ocean_slopes",
-            "water_shore_fields",
-            "water_shore_params",
-            "water_caustics",
-            "water_caustics_deep",
-            "water_planar_reflection",
-            "water_planar_reflection_camera",
-            reactivity::WATER_SURFACE_DEPTH,
-            helio_frame_api::color::SCENE_COLOR,
-        ]
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        // SAFETY: every borrow below is extended out of `self`, which is
-        // pass-lifetime (owned by the RenderGraph across many frames), never
-        // frame-scoped -- `'a` is always shorter than these fields' real
-        // lifetime. `publish(&self, ..)` (not `&'a self`) cannot express that
-        // relationship, so the borrow checker sees an unrelated, shorter
-        // lifetime here instead; matches `ResourceRegistry::
-        // write_texture_binding`'s own transmute for the same reason.
-        let view: &'a wgpu::TextureView =
-            unsafe { std::mem::transmute(&self.sim_layer_views_a[0]) };
-        frame.write(
-            helio_core::ResourceKey::new("water_sim_texture"),
-            view,
-            "WaterSim",
-        );
-        let sampler: &'a wgpu::Sampler = unsafe { std::mem::transmute(&self.output_sampler) };
-        frame.write(
-            helio_core::ResourceKey::new("water_sim_sampler"),
-            sampler,
-            "WaterSim",
-        );
-        // The surface's own depth: where it drew this frame. TSR's reactivity
-        // pass (`WaterReactivityPass`) reads it to say where the water is.
-        let surface_depth: &'a wgpu::TextureView =
-            unsafe { std::mem::transmute(&self.water_depth_view) };
-        frame.write(
-            helio_core::ResourceKey::new(reactivity::WATER_SURFACE_DEPTH),
-            surface_depth,
-            "WaterSim",
-        );
-        if let Some(capture) = self.reflection_capture.as_ref() {
-            let reflection: &'a wgpu::TextureView =
-                unsafe { std::mem::transmute(capture.reflection_view()) };
-            frame.write(
-                reflection_capture::REFLECTION_RESOURCE,
-                reflection,
-                "WaterSim",
-            );
-            let camera: &'a wgpu::Buffer = unsafe { std::mem::transmute(capture.camera_buffer()) };
-            frame.write(
-                helio_core::ResourceKey::new("water_planar_reflection_camera"),
-                camera,
-                "WaterSim",
-            );
-        }
-        if self.ocean_fft.is_allocated() {
-            let displacement: &'a wgpu::TextureView =
-                unsafe { std::mem::transmute(self.ocean_fft.displacement_view()) };
-            frame.write(
-                helio_core::ResourceKey::new("water_ocean_displacement"),
-                displacement,
-                "WaterSim",
-            );
-            let slopes: &'a wgpu::TextureView =
-                unsafe { std::mem::transmute(self.ocean_fft.slopes_view()) };
-            frame.write(
-                helio_core::ResourceKey::new("water_ocean_slopes"),
-                slopes,
-                "WaterSim",
-            );
-        }
-        let caustics_near: &'a wgpu::TextureView =
-            unsafe { std::mem::transmute(&self.caustics_near_view) };
-        frame.write(
-            helio_core::ResourceKey::new("water_caustics"),
-            caustics_near,
-            "WaterSim",
-        );
-        let caustics_deep: &'a wgpu::TextureView =
-            unsafe { std::mem::transmute(&self.caustics_deep_view) };
-        frame.write(
-            helio_core::ResourceKey::new("water_caustics_deep"),
-            caustics_deep,
-            "WaterSim",
-        );
-        // Shared with voxel terrain's optional scene-material path: the terrain
-        // evaluates the same travel-time field for beach run-up and wet sand.
-        let shore_fields: &'a wgpu::TextureView = unsafe { std::mem::transmute(&self.shore_view) };
-        frame.write_texture_binding("water_shore_fields", shore_fields, "WaterSim");
-        let shore_params: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.shore_params) };
-        frame.write_buffer_binding("water_shore_params", shore_params, "WaterSim");
-        if let Some(view) = self
-            .water_output_view
-            .as_ref()
-            .filter(|_| self.screen_active)
-        {
-            let view: &'a wgpu::TextureView = unsafe { std::mem::transmute(view) };
-            frame.write(
-                helio_core::ResourceKey::new(helio_frame_api::color::SCENE_COLOR),
-                view,
-                "WaterSim",
-            );
-        }
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_view(self.io.surface_depth, &self.water_depth_view);
+        ports.publish_view(self.io.caustics, &self.caustics_near_view);
+        ports.publish_view(self.io.caustics_deep, &self.caustics_deep_view);
+        ports.publish_view(self.io.shore_fields, &self.shore_view);
+        ports.publish_buffer(self.io.shore_params, &self.shore_params);
+        ports.publish(self.io.simulation, self.sim_tex_a.clone());
     }
 
     /// Surface reflections march the min-depth pyramid, but only on frames
@@ -989,17 +863,21 @@ impl RenderPass for WaterSimPass {
     fn declare_frame_demands(
         &mut self,
         ctx: &PrepareContext,
-        demands: &mut helio_core::FrameDemands,
+        demands: &mut Demands<'_>,
     ) {
-        if ctx.scene_buffers.get(WATER_VOLUMES.key()).is_some() {
-            demands.demand(helio_frame_api::depth::HIZ_NEAREST);
+        if ctx.rows(self.io.volumes).is_some() {
+            demands.demand(self.io.hiz);
             if !self.sun.traces() {
-                demands.demand(helio_light_api::SUN_SHADOW_MAPS);
+                demands.demand(self.io.sun_shadow_maps);
             }
         }
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        let changes = std::mem::take(&mut *self.control.0.lock().unwrap());
+        for change in changes {
+            change(self);
+        }
         let scaled =
             |size: u32| ((size.max(1) as f32 * self.reflection_scale).ceil() as u32).max(1);
         let reflection_size = (scaled(ctx.width), scaled(ctx.height));
@@ -1231,7 +1109,8 @@ impl RenderPass for WaterSimPass {
 
     fn render_views(&mut self, views: &mut helio_core::ViewContext<'_>) -> HelioResult<()> {
         if let Some(capture) = self.reflection_capture.as_mut() {
-            let surface = self.water_in_view.mirror_height(views);
+            let rows = views.rows(self.io.volumes);
+            let surface = self.water_in_view.mirror_height(views, rows);
             let height = surface.map(|surface| self.ocean_rest_height.unwrap_or(surface));
             capture.render(views, height)?;
         }
@@ -1252,14 +1131,10 @@ impl RenderPass for WaterSimPass {
         }
         // The water row join places both tables on the GPU. Classify
         // live interaction slots from those same rows without a CPU readback.
-        let water_volumes_buf = ctx
-            .scene_buffers
-            .get(WATER_VOLUMES.key())
-            .map(|handle| &handle.buffer);
-        let water_hitboxes_buf = ctx
-            .scene_buffers
-            .get(WATER_HITBOXES.key())
-            .map(|handle| &handle.buffer);
+        let volume_rows = ctx.rows(self.io.volumes);
+        let hitbox_rows = ctx.rows(self.io.hitboxes);
+        let water_volumes_buf = volume_rows.as_ref().map(|handle| &handle.buffer);
+        let water_hitboxes_buf = hitbox_rows.as_ref().map(|handle| &handle.buffer);
         // The pass runs only while some row is live (`is_member`); empty rows
         // are inert everywhere (no surface, no caustics, no tint). A volume
         // that appears starts from the startup state.
@@ -1524,23 +1399,15 @@ impl RenderPass for WaterSimPass {
                 });
                 self.surface_depth_dirty = false;
             }
+            ctx.forward(self.io.color, self.io.scene);
             return Ok(());
         }
 
-        // Blit pre_aa into the water output as the scene baseline.
-        if self.water_output_view.is_none() {
-            self.water_output_view = ctx.resource_pool.get_view("water_output").cloned();
-        }
-        let water_output_view = self
-            .water_output_view
-            .as_ref()
-            .expect("water_output view from graph");
-        let scene_view: &wgpu::TextureView = ctx
-            .registry
-            .get(helio_core::ResourceKey::new(
-                helio_frame_api::color::SCENE_COLOR,
-            ))
-            .unwrap_or(&self.pre_aa_fallback_view);
+        // Blit the lit scene into the water output as its baseline.
+        let water_output_view = ctx.view(self.io.color);
+        let water_output_view = &water_output_view;
+        let scene_view = ctx.view(self.io.scene);
+        let scene_view = &scene_view;
         if self.blit_bg_key.as_ref() != Some(scene_view) {
             self.blit_bg = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Water Blit BG"),
@@ -1652,72 +1519,33 @@ impl RenderPass for WaterSimPass {
         // Draw the water surface into the water output.
         if sim_live {
             if let Some(vols_buf) = water_volumes_buf {
-                let gbuffer_normal_view = ctx
-                    .registry
-                    .get::<helio_core::ViewGroup<'_, 4>>(helio_core::ResourceKey::new(
-                        helio_frame_api::gbuffer::GROUP,
-                    ))
-                    .map(|gb| gb.views[1])
-                    .unwrap_or(&self.gbuffer_fallback_view);
-                let depth_view = ctx.depth;
+                let gbuffer_normal_view = &ctx.view(self.io.normal);
+                let depth_view = &ctx.view(self.io.depth);
+                let hiz_nearest_view = ctx.view(self.io.hiz);
 
-                let hiz_nearest_view = match ctx
-                    .resource_pool
-                    .get_view(helio_frame_api::depth::HIZ_NEAREST)
-                {
-                    Some(v) => v.clone(),
-                    None => {
-                        return Err(helio_core::Error::InvalidPassConfig(
-                            "WaterSim reflections require hiz_nearest; HiZBuildPass must run \
-                             before WaterSim in the graph"
-                                .to_string(),
-                        ));
-                    }
-                };
-
-                let atmosphere_buf = ctx
-                    .registry
-                    .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(
-                        helio_frame_api::lighting::sky::SKY_FRAME,
-                    ))
-                    .unwrap_or(&self.fallback_atmosphere);
-
-                let sky_view_tex = ctx
-                    .registry
-                    .get::<&wgpu::TextureView>(helio_core::ResourceKey::new(
-                        helio_frame_api::lighting::sky::SKY_VIEW,
-                    ))
-                    .unwrap_or(&self.fallback_sky_view);
-                let aerial_tex = ctx
-                    .registry
-                    .get::<&wgpu::TextureView>(helio_core::ResourceKey::new(
-                        helio_frame_api::lighting::sky::SKY_AERIAL,
-                    ))
-                    .unwrap_or(&self.fallback_aerial);
-                let aerial_transmittance_tex = ctx
-                    .registry
-                    .get::<&wgpu::TextureView>(helio_core::ResourceKey::new(
-                        helio_frame_api::lighting::sky::SKY_AERIAL_TRANSMITTANCE,
-                    ))
+                let atmosphere_buf = ctx.try_buffer(self.io.sky_frame);
+                let atmosphere_buf = atmosphere_buf.as_ref().unwrap_or(&self.fallback_atmosphere);
+                let sky_view_tex = ctx.try_view(self.io.sky_view);
+                let sky_view_tex = sky_view_tex.as_ref().unwrap_or(&self.fallback_sky_view);
+                let aerial_tex = ctx.try_view(self.io.aerial);
+                let aerial_tex = aerial_tex.as_ref().unwrap_or(&self.fallback_aerial);
+                let aerial_transmittance_tex = ctx.try_view(self.io.aerial_transmittance);
+                let aerial_transmittance_tex = aerial_transmittance_tex
+                    .as_ref()
                     .unwrap_or(&self.fallback_aerial);
 
-                let lights_buf = ctx
-                    .scene_buffers
-                    .get(helio_light_api::SCENE_LIGHTS.key())
-                    .map(|handle| &handle.buffer)
-                    .unwrap_or(&self.fallback_lights);
-                let zbin_buf = ctx
-                    .registry
-                    .buffer_binding(helio_light_api::LIGHT_ZBIN_DATA)
-                    .unwrap_or(&self.fallback_zbin_data);
-                let (sun_maps, sun_pages, sun_frame) = match (
-                    ctx.registry
-                        .texture_binding(helio_light_api::SUN_OCCLUSION_MAPS),
-                    ctx.registry
-                        .buffer_binding(helio_light_api::SUN_OCCLUSION_PAGES),
-                    ctx.registry
-                        .buffer_binding(helio_light_api::SUN_OCCLUSION_FRAME),
-                ) {
+                let light_rows = ctx.rows(self.io.lights);
+                let lights_buf = light_rows
+                    .as_ref()
+                    .map_or(&self.fallback_lights, |handle| &handle.buffer);
+                let zbin_buf = ctx.try_buffer(self.io.zbin_data);
+                let zbin_buf = zbin_buf.as_ref().unwrap_or(&self.fallback_zbin_data);
+                let sun = (
+                    ctx.try_view(self.io.sun_maps),
+                    ctx.try_buffer(self.io.sun_pages),
+                    ctx.try_buffer(self.io.sun_frame),
+                );
+                let (sun_maps, sun_pages, sun_frame) = match &sun {
                     (Some(m), Some(p), Some(f)) => (m, p, f),
                     _ => (
                         &self.fallback_sun_maps,
@@ -1728,16 +1556,15 @@ impl RenderPass for WaterSimPass {
 
                 // The surface meshes' pools and their handle tables (the
                 // empty fallback where no volume has loaded one: nothing draws).
-                let surface_pool = |name: &'static str| {
-                    ctx.scene_buffers
-                        .get(helio_core::BufferKey::of(name))
-                        .map(|handle| &handle.buffer)
-                };
-                let surface_vertices = surface_pool(helio_water_api::SURFACE_VERTICES_BUFFER);
-                let surface_indices = surface_pool(helio_water_api::SURFACE_INDICES_BUFFER);
-                let surface_vertex_handles =
-                    surface_pool(helio_water_api::SURFACE_VERTICES_HANDLES);
-                let surface_index_handles = surface_pool(helio_water_api::SURFACE_INDICES_HANDLES);
+                let pools = [
+                    self.io.surface_vertices,
+                    self.io.surface_indices,
+                    self.io.surface_vertex_handles,
+                    self.io.surface_index_handles,
+                ]
+                .map(|port| ctx.rows(port));
+                let [surface_vertices, surface_indices, surface_vertex_handles, surface_index_handles] =
+                    pools.each_ref().map(|rows| rows.as_ref().map(|handle| &handle.buffer));
                 let surface_index_count = match (
                     surface_vertices,
                     surface_indices,
@@ -1750,7 +1577,7 @@ impl RenderPass for WaterSimPass {
                     _ => 0,
                 };
 
-                let sun_bg = self.sun.bind_group(ctx);
+                let sun_bg = self.sun.bind_group(ctx, &self.io);
                 // Rebuilt whenever anything it binds changes.
                 let render_bg = self
                     .render_bg
@@ -2213,18 +2040,12 @@ impl RenderPass for WaterSimPass {
                     shafts_pass.draw(0..3, 0..1);
                     drop(shafts_pass);
 
-                    let tint_atmosphere = ctx
-                        .registry
-                        .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(
-                            helio_frame_api::lighting::sky::SKY_FRAME,
-                        ))
+                    let tint_atmosphere = ctx.try_buffer(self.io.sky_frame);
+                    let tint_atmosphere = tint_atmosphere
+                        .as_ref()
                         .unwrap_or(&self.fallback_atmosphere);
-                    let tint_sky_view = ctx
-                        .registry
-                        .get::<&wgpu::TextureView>(helio_core::ResourceKey::new(
-                            helio_frame_api::lighting::sky::SKY_VIEW,
-                        ))
-                        .unwrap_or(&self.fallback_sky_view);
+                    let tint_sky_view = ctx.try_view(self.io.sky_view);
+                    let tint_sky_view = tint_sky_view.as_ref().unwrap_or(&self.fallback_sky_view);
 
                     // Rebuilt whenever anything it binds changes.
                     let tint_bg = self

@@ -9,9 +9,6 @@ use glam::{Mat4, Vec3, Vec4};
 use helio_core::GpuCameraUniforms;
 use std::sync::Arc;
 
-pub(super) const REFLECTION_RESOURCE: helio_core::ResourceKey<&'static wgpu::TextureView> =
-    helio_core::ResourceKey::new("water_planar_reflection");
-
 pub(super) struct PlanarReflectionCapture {
     device: Arc<wgpu::Device>,
     camera_buffer: wgpu::Buffer,
@@ -327,7 +324,7 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
                 target,
                 depth: &self.depth_view,
                 depth_texture: &self.depth,
-                seeds: &[(helio_frame_api::color::SCENE_COLOR, target)],
+                seeds: &[(helio_frame_api::color::SCENE_COLOR, &self.hdr, target)],
             };
             let rendered = views.render_view(&request)?;
             if rendered {

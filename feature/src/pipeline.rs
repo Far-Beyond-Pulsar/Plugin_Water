@@ -863,41 +863,6 @@ impl WaterSimPass {
             })
             .collect::<Vec<_>>();
 
-        let pre_aa_fallback_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Water PreAA Fallback"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let pre_aa_fallback_view =
-            pre_aa_fallback_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let gbuffer_fallback_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Water GBuffer Fallback"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let gbuffer_fallback_view =
-            gbuffer_fallback_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Water Blit BGL"),
@@ -1733,7 +1698,13 @@ impl WaterSimPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
+        let (decls, io) = <crate::ports::WaterSimPorts as helio_core::graph::ports::Ports>::declared(
+            Vec::new(),
+        );
         Self {
+            control: Default::default(),
+            decls,
+            io,
             ocean_fft: crate::ocean_fft::LazyOcean::default(),
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,
@@ -1803,10 +1774,6 @@ impl WaterSimPass {
             surface_pipeline,
             surface_mesh_pipeline,
             sun,
-            _pre_aa_fallback_tex: pre_aa_fallback_tex,
-            pre_aa_fallback_view,
-            _gbuffer_fallback_tex: gbuffer_fallback_tex,
-            gbuffer_fallback_view,
             internal_width,
             internal_height,
             surface_format,
@@ -1824,7 +1791,6 @@ impl WaterSimPass {
             blit_pipeline,
             blit_bg: None,
             blit_bg_key: None,
-            water_output_view: None,
             content_allocated: false,
             screen_active: false,
             sim_live: false,

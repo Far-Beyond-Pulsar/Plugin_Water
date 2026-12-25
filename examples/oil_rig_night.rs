@@ -18,7 +18,7 @@ use common::{
     SurfaceCapture, WaterVolumeDescriptor,
 };
 use helio::{Camera, Renderer, RendererBuilder, RendererConfig};
-use helio_pass_water_sim::WaterSimPass;
+use helio_pass_water_sim::WATER_CONTROL;
 use pulsar_scenedb::{Entity, SceneDb};
 
 /// Small authored objects placed at the waterline for reflection and refraction
@@ -265,11 +265,13 @@ impl ApplicationHandler for App {
         // wind_strength=1.5 drives ~0.4m significant wave height.
         // wave_spring=0.04 => sqrt(0.04) * 112.5 m/s = ~22 m/s -- realistic ocean swell.
         // wave_damping=0.990 => moderate decay: waves persist ~2 s before damping out.
-        if let Some(sim) = renderer.find_pass_mut::<WaterSimPass>() {
-            sim.set_wind([0.97, 0.14], 1.5);
-            sim.set_wave_scale(0.45);
-            sim.set_wave_speed(1.0);
-            sim.set_sim_dynamics(0.04, 0.990);
+        if let Some(water) = renderer.offered(WATER_CONTROL) {
+            water.apply(|sim| {
+                sim.set_wind([0.97, 0.14], 1.5);
+                sim.set_wave_scale(0.45);
+                sim.set_wave_speed(1.0);
+                sim.set_sim_dynamics(0.04, 0.990);
+            });
         }
 
         let mat_platform = spawn_material(

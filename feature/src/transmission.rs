@@ -4,17 +4,51 @@
 //! without knowing water exists.
 //!
 //! Reads the caustics textures [`crate::WaterSimPass`] publishes (last
-//! frame's, as the lighting always did: the simulation runs after lighting).
+//! frame's: the simulation runs after lighting).
 
-use helio_core::graph::{ResourceBuilder, ResourceSize};
-use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_core::graph::ports::{
+    Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture,
+};
+use helio_core::graph::{AttachmentSlot, ColorAttachmentIntent};
+use helio_core::{
+    DescriptorContext, PassContext, PortReads, PrepareContext, RenderFrameStorage, RenderPass,
+    Result as HelioResult,
+};
+use helio_frame_api::gbuffer;
 use helio_frame_api::lighting::{
     TRANSMISSION, TRANSMISSION_FORMAT, VIEW_REMAPS, VIEW_REMAPS_BYTES,
 };
 use wgpu::util::DeviceExt;
 
+#[derive(Clone, Copy)]
+pub(crate) struct WaterTransmissionPorts {
+    depth: Port<Texture>,
+    surface: Port<Texture>,
+    caustics: Port<Texture>,
+    caustics_deep: Port<Texture>,
+    volumes: Port<Buffer>,
+    remaps: Opt<Buffer>,
+    out: Port<Texture>,
+}
+
+impl Ports for WaterTransmissionPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            depth: io.read("depth", gbuffer::DEPTH),
+            surface: io.read("surface", gbuffer::SURFACE),
+            caustics: io.previous("caustics", helio_water_api::CAUSTICS),
+            caustics_deep: io.previous("caustics_deep", helio_water_api::CAUSTICS_DEEP),
+            volumes: io.scene(crate::WATER_VOLUMES),
+            remaps: io.maybe("view_remaps", VIEW_REMAPS),
+            out: io.write("transmission", TRANSMISSION, Access::ColorAttachment),
+        }
+    }
+}
+
 /// Writes `transmission` while the scene has water.
 pub struct WaterTransmissionPass {
+    decls: Vec<PortDecl>,
+    io: WaterTransmissionPorts,
     pipeline: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -148,7 +182,10 @@ impl WaterTransmissionPass {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let (decls, io) = WaterTransmissionPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             pipeline,
             frame_layout,
             texture_layout,
@@ -166,31 +203,13 @@ impl RenderPass for WaterTransmissionPass {
         "WaterTransmission"
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[crate::WATER_VOLUMES.name()];
-        LIST
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     /// A member while the scene has water, like the simulation.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         scene.holds_rows(crate::WATER_VOLUMES.name())
-    }
-
-    fn reads(&self) -> &'static [&'static str] {
-        &[
-            helio_frame_api::gbuffer::DEPTH,
-            helio_frame_api::gbuffer::SURFACE,
-            "water_caustics",
-            "water_caustics_deep",
-        ]
-    }
-
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.write_color_raw(
-            TRANSMISSION,
-            TRANSMISSION_FORMAT,
-            ResourceSize::MatchSurface,
-        );
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -206,24 +225,19 @@ impl RenderPass for WaterTransmissionPass {
         Ok(())
     }
 
-    fn render_pass_descriptor_with_storage<'a>(
+    fn render_pass_descriptor<'a>(
         &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        resources: &'a helio_core::ResourceRegistry<'a>,
-        storage: &'a mut helio_core::RenderFrameStorage,
+        ctx: &DescriptorContext<'a>,
+        storage: &'a mut RenderFrameStorage,
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        let target = resources.texture_view(ResourceKey::new(TRANSMISSION))?;
-        let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] = storage
-            .retain_boxed_slice(Box::new([Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })]));
+        let attachment = ColorAttachmentIntent::new(
+            AttachmentSlot::Port(self.io.out),
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            wgpu::StoreOp::Store,
+        )
+        .resolve(ctx)?;
+        let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] =
+            storage.retain_boxed_slice(Box::new([Some(attachment)]));
         Some(wgpu::RenderPassDescriptor {
             label: Some("WaterTransmission"),
             color_attachments,
@@ -235,27 +249,18 @@ impl RenderPass for WaterTransmissionPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let Some(volumes) = ctx
-            .scene_buffers
-            .get(crate::WATER_VOLUMES.key())
-            .map(|handle| handle.buffer.clone())
-        else {
+        let Some(volumes) = ctx.rows(self.io.volumes).map(|handle| handle.buffer) else {
             return Ok(());
         };
-        let (Some(near), Some(deep), Some(surface_tag)) = (
-            ctx.registry.get(ResourceKey::new("water_caustics")),
-            ctx.registry.get(ResourceKey::new("water_caustics_deep")),
-            ctx.registry
-                .get(ResourceKey::new(helio_frame_api::gbuffer::SURFACE)),
-        ) else {
-            return Ok(());
-        };
+        let near = ctx.view(self.io.caustics);
+        let deep = ctx.view(self.io.caustics_deep);
+        let surface_tag = ctx.view(self.io.surface);
+        let depth = ctx.view(self.io.depth);
         // The frame's view table: an inline view's pixels hold caustics of
         // their content's water.
         let remaps = ctx
-            .registry
-            .get::<&wgpu::Buffer>(ResourceKey::new(VIEW_REMAPS))
-            .map_or_else(|| self.fallback_remaps.clone(), |buffer| buffer.clone());
+            .try_buffer(self.io.remaps)
+            .unwrap_or_else(|| self.fallback_remaps.clone());
         let frame_key = [ctx.camera.clone(), volumes, remaps];
         if self
             .frame_group
@@ -286,7 +291,7 @@ impl RenderPass for WaterTransmissionPass {
             });
             self.frame_group = Some((frame_key, group));
         }
-        let texture_key = [ctx.depth, surface_tag, near, deep].map(Clone::clone);
+        let texture_key = [depth, surface_tag, near, deep];
         if self
             .texture_group
             .as_ref()
