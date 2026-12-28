@@ -15,12 +15,18 @@ struct Point {
 }
 
 struct Square {
-    // Its axes in the world, and where it is in the frame's space. Their w: the
-    // water's source row + 1, its first point, how many seconds ago it is drawn.
-    x:     vec4f,
-    up:    vec4f,
-    z:     vec4f,
-    start: vec4f,
+    // Its axes in the world, and where it is in the frame's space.
+    x:      vec3f,
+    // The water's source row + 1.
+    row:    f32,
+    up:     vec3f,
+    // Its first point.
+    first:  u32,
+    z:      vec3f,
+    // How many seconds ago it is drawn.
+    behind: f32,
+    start:  vec3f,
+    unused: f32,
 }
 
 @group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
@@ -41,18 +47,18 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     let rows = water_volume_rows(arrayLength(&volumes));
     var row = rows;
     for (var i = 0u; i < rows; i++) {
-        if volumes[i].source.w == square.x.w && water_volume_live(volumes[i]) { row = i; }
+        if volumes[i].source.w == square.row && water_volume_live(volumes[i]) { row = i; }
     }
     water = water_place(volumes[min(row, rows - 1u)]);
-    let point = points[bitcast<u32>(square.up.w) + index];
-    let world = square.start.xyz + mat3x3f(square.x.xyz, square.up.xyz, square.z.xyz) * point.place;
+    let point = points[square.first + index];
+    let world = square.start + mat3x3f(square.x, square.up, square.z) * point.place;
     let at = water_at(world);
     let across = (at.xz - water.changed_about) * layer.x;
     var out: Out;
     out.position = vec4f(across.x, -across.y, 0.0, 1.0);
     // Its water is not among those that are drawn.
     if row == rows { out.position = vec4f(0.0, 0.0, 2.0, 1.0); }
-    out.change = vec4f(at.y - point.rise * square.z.w, point.foam, point.hole, point.dry_under);
+    out.change = vec4f(at.y - point.rise * square.behind, point.foam, point.hole, point.dry_under);
     return out;
 }
 
