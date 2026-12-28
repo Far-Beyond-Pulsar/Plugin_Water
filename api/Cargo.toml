@@ -5,8 +5,13 @@ edition = "2021"
 description = "The water feature's public contract: the terrain elevation seam its shoreline bakes from, and the water surface mesh file and its pools."
 license = "MIT OR Apache-2.0"
 
+[features]
+default = ["gpu"]
+# The frame contracts. Whoever only makes a surface (a dedicated server) leaves them out, and the renderer with them.
+gpu = ["dep:helio-core", "dep:wgpu"]
+
 [dependencies]
-helio-core = { workspace = true }
-wgpu = { workspace = true }
+helio-core = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, features = ["derive"] }
 pulsar_scenedb = { workspace = true }
