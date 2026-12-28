@@ -6,15 +6,15 @@
 //! - Its row ([`WaterVolumeSourceRow`]): the water volume row SceneDB
 //!   derives from the authored value; the plugin's row join places it at
 //!   the owner, writes the lights' directional light as its sun and the
-//!   level's wind over it, and bounds the bodies physics marks as pushing
-//!   water (`helio_pass_water_sim::scene_rows`).
+//!   level's wind over it (`helio_pass_water_sim::scene_rows`).
 //! - Where its water is, for what floats or swims in it ([`waters`]).
 //! - The surfaces other plugins simulate, each drawn as such a body
-//!   ([`live`]).
+//!   ([`live`]), and what they did to a body's own water
+//!   ([`waters::publish_changes`]).
 //! - What the engine runs for them, each through a generic registration
 //!   (the engine names no water type): the plugin's Helio feature
 //!   ([`render_features`]: `helio_pass_water_sim::WaterFeature`, the
-//!   simulation, the surface, and the caustics published as the frame's
+//!   surface and the caustics published as the frame's
 //!   transmission), its scene rows ([`register_columns`], [`derivation`])
 //!   and its animated content ([`watch_water`], [`water_live`]: water
 //!   simulates on the frame clock, so a realtime viewport keeps drawing

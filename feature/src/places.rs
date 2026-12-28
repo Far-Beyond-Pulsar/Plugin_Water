@@ -16,6 +16,7 @@ use glam::{DQuat, DVec2, DVec3};
 use helio_core::graph::ports::{Buffer, Contract, Layout};
 use wgpu::util::DeviceExt;
 
+use crate::changes::{Mapped, MOST_WATERS};
 use crate::ocean_fft::CASCADE_LENGTHS;
 use crate::reach::Reach;
 use crate::MAX_SIM_VOLUMES;
@@ -94,10 +95,11 @@ struct GpuRound {
 struct GpuPlaces {
     patches: [[f32; 4]; CASCADE_LENGTHS.len()],
     rounds: [GpuRound; MAX_SIM_VOLUMES as usize],
+    changes: [[f32; 4]; MOST_WATERS],
 }
 
 /// Bytes of the buffer the snippet's `ocean_phase` is bound to. Zeroed, every
-/// volume is flat.
+/// volume is flat, and nothing was done to any.
 pub const PLACES_BYTES: u64 = std::mem::size_of::<GpuPlaces>() as u64;
 
 /// A sea's map.
@@ -185,22 +187,25 @@ impl WaterPlaces {
         &self.buffer
     }
 
-    /// Writes the frame's places. `margin_of` is how far the waves move the
+    /// Writes the frame's places, and where the maps lie of the waters something
+    /// was done to (`changed`). `margin_of` is how far the waves move the
     /// surface of a volume with the given amplitude.
     pub fn prepare(
         &mut self,
         queue: &wgpu::Queue,
         rounds: &[RoundWater],
+        changed: &[Mapped],
         from: From,
         margin_of: impl Fn(f32) -> f64,
     ) {
-        let places = self.places(rounds, from, margin_of);
+        let places = self.places(rounds, changed, from, margin_of);
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&places));
     }
 
     fn places(
         &mut self,
         rounds: &[RoundWater],
+        changed: &[Mapped],
         from: From,
         margin_of: impl Fn(f32) -> f64,
     ) -> GpuPlaces {
@@ -216,7 +221,40 @@ impl WaterPlaces {
         for (gpu, round) in places.rounds.iter_mut().zip(rounds) {
             *gpu = self.round(round, from, margin_of(round.waves));
         }
+        for (gpu, mapped) in places.changes.iter_mut().zip(changed) {
+            let round = rounds.iter().position(|round| round.row == mapped.row);
+            let gpu_round = round.and_then(|index| places.rounds.get(index));
+            let middle = match gpu_round {
+                Some(round) => self.changes_about(round, mapped.row, from),
+                // Flat water's map is the frame's own.
+                None => {
+                    let flat = |place: DVec3| DVec2::new(place.x, place.z);
+                    crate::changes::about(flat(from.eye - from.origin), flat(from.origin))
+                }
+            };
+            *gpu = [
+                mapped.row as f32 + 1.0,
+                mapped.layer as f32,
+                middle.x as f32,
+                middle.y as f32,
+            ];
+        }
         places
+    }
+
+    /// Where the maps of what was done to a round water lie on its own map.
+    fn changes_about(&self, round: &GpuRound, row: u32, from: From) -> DVec2 {
+        let axis = |axis: [f32; 4]| DVec3::new(axis[0].into(), axis[1].into(), axis[2].into());
+        let [x, up, z] = [round.x, round.up, round.z].map(axis);
+        let radius = 1.0 / f64::from(round.up[3]);
+        let middle = axis(round.start) - up * radius;
+        let out = from.eye - from.origin - middle;
+        // (`water_at` in `water_place.wgsl`.)
+        let across = DVec2::new(out.dot(x), out.dot(z));
+        let far = across.length();
+        let eye = across / far.max(f64::MIN_POSITIVE) * radius * far.atan2(out.dot(up));
+        let begins = self.seas.iter().find(|sea| sea.row == row);
+        crate::changes::about(eye, begins.map_or(DVec2::ZERO, |sea| sea.waves))
     }
 
     fn round(&mut self, round: &RoundWater, from: From, waves: f64) -> GpuRound {

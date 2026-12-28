@@ -23,6 +23,7 @@ pub(crate) struct WaterTransmissionPorts {
     surface: Port<Texture>,
     caustics: Port<Texture>,
     caustics_deep: Port<Texture>,
+    changes: Port<Texture>,
     places: Port<Buffer>,
     volumes: Port<Buffer>,
     remaps: Opt<Buffer>,
@@ -36,6 +37,7 @@ impl Ports for WaterTransmissionPorts {
             surface: io.read("surface", gbuffer::SURFACE),
             caustics: io.previous("caustics", helio_water_api::CAUSTICS),
             caustics_deep: io.previous("caustics_deep", helio_water_api::CAUSTICS_DEEP),
+            changes: io.previous("changes", crate::changes::CHANGES),
             places: io.previous("places", crate::places::PLACES),
             volumes: io.scene(crate::WATER_VOLUMES),
             remaps: io.maybe("view_remaps", VIEW_REMAPS),
@@ -54,7 +56,7 @@ pub struct WaterTransmissionPass {
     sampler: wgpu::Sampler,
     fallback_remaps: wgpu::Buffer,
     frame_group: Option<([wgpu::Buffer; 4], wgpu::BindGroup)>,
-    texture_group: Option<([wgpu::TextureView; 4], wgpu::BindGroup)>,
+    texture_group: Option<([wgpu::TextureView; 5], wgpu::BindGroup)>,
 }
 
 fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
@@ -117,6 +119,14 @@ impl WaterTransmissionPass {
                     4,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                entry(
+                    5,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
             ],
         });
         let shader = helio_core::shader::module_with(
@@ -126,6 +136,7 @@ impl WaterTransmissionPass {
             &[
                 crate::WATER_VOLUME_SNIPPET,
                 crate::WATER_PLACE_SNIPPET,
+                crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
             ],
         );
@@ -275,7 +286,8 @@ impl RenderPass for WaterTransmissionPass {
             });
             self.frame_group = Some((frame_key, group));
         }
-        let texture_key = [depth, surface_tag, near, deep];
+        let changes = ctx.view(self.io.changes);
+        let texture_key = [depth, surface_tag, near, deep, changes];
         if self
             .texture_group
             .as_ref()
@@ -293,6 +305,7 @@ impl RenderPass for WaterTransmissionPass {
                         binding: 4,
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
+                    view(5, &texture_key[4]),
                 ],
             });
             self.texture_group = Some((texture_key, group));

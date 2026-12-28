@@ -1,14 +1,10 @@
-//! Water volume and hitbox GPU types.
-//!
-//! This module defines the GPU-side representations for:
-//! - [`GpuWaterVolume`]: per-volume rendering parameters (waves, caustics, etc.)
-//! - [`GpuWaterHitbox`]: per-frame AABB hitbox that displaces the water heightfield
+//! A water volume's row as the shaders read it.
 
 use bytemuck::{Pod, Zeroable};
 
 /// [`GpuWaterVolume`] in WGSL (`//!use water_volume`): `struct WaterVolume`,
 /// field for field. Every water shader that reads the volumes' rows (the
-/// surface, caustics, simulation update and hitboxes, spray, underwater fog
+/// surface, caustics, maps of its changes, spray, underwater fog
 /// and shafts, transmission) takes the row from here and declares only its
 /// own binding of it; so do the snippets that read a row
 /// ([`crate::pipeline::WATER_SHORE_SNIPPET`]) through
@@ -43,12 +39,12 @@ pub const WATER_PICK_SNIPPET: helio_core::shader::ShaderSnippet =
 /// 7  caustics_params         → (enabled, intensity, scale, speed)
 /// 8  fog_params              → (density, god_rays, mesh surface reach in metres, seconds ago it is drawn)
 /// 9  sim_params              → (ior, caustic_intensity, fresnel_min, density)
-/// 10 shadow_params           → (rim, hitbox_shadow, ao, shallow white-water depth)
+/// 10 shadow_params           → (rim, unused, ao, shallow white-water depth)
 /// 11 sun_direction           → (dx, dy, dz, found)  [toward the sun]
 /// 12 ssr_params              → (enable, max_steps, step_size, thickness)
-/// 13 sim_dynamics            → (spring, damping, wave_scale, source row + 1)
+/// 13 source                  → (unused, unused, unused, source row + 1)
 /// 14 wind_params             → (dir_x, dir_z, strength, own_wind)
-/// 15 world_phase             → (x, z, bounded, _)  [world origin mod WATER_WORLD_PERIOD; bounded 1: a lake or pool, clipped to its XZ box]
+/// 15 shape                   → (unused, unused, bounded, source row + 1 of a mesh surface)  [bounded 1: a lake or pool, clipped to its XZ box]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct GpuWaterVolume {
@@ -85,7 +81,7 @@ pub struct GpuWaterVolume {
     /// Heightfield simulation surface params: (ior, caustic_intensity, fresnel_min, density)
     pub sim_params: [f32; 4],
 
-    /// Shadow parameters: (rim_light, hitbox_shadow, ambient_occlusion, shallow
+    /// Shadow parameters: (rim_light, unused, ambient_occlusion, shallow
     /// white-water depth in metres on a mesh surface; 0 = none)
     pub shadow_params: [f32; 4],
 
@@ -97,32 +93,22 @@ pub struct GpuWaterVolume {
 
     /// SSR parameters: (enable 0/1, max_steps, step_size, thickness)
     pub ssr_params: [f32; 4],
-    /// Simulation physics: (wave_spring, wave_damping, wave_scale, the source
-    /// row + 1, which the row join writes: `crate::places`).
-    /// wave_spring: restoring-force multiplier. wave_damping: per-step energy
-    /// retention. wave_scale: spatial scale of the wind's wave trains. The
-    /// simulation reads this volume's dynamics, wind and wave speed
-    /// (`wave_params.z`) from its row when `wave_spring` is positive, and
-    /// the pass-wide values (`WaterSimPass::set_sim_dynamics`, `set_wind`,
-    /// `set_wave_scale`, `set_wave_speed`) for a row that leaves them zero.
-    pub sim_dynamics: [f32; 4],
+    /// `w`: the source row + 1, which the row join writes (`crate::places`).
+    pub source: [f32; 4],
     /// Wind parameters: (dir_x, dir_z, strength, own_wind). `own_wind` is 1
     /// when the volume opts out of the level's global wind, which the
     /// environment join otherwise writes over the first three.
     pub wind_params: [f32; 4],
-    /// Where the row's frame sits in the waves' world tiling: the frame's
-    /// world origin modulo [`crate::WATER_WORLD_PERIOD`] (`x`, `z`), zero
-    /// for a world-space frame. The environment join writes it for
-    /// camera-relative frames; hosts that write rows themselves leave it
-    /// zero.
-    pub world_phase: [f32; 4],
+    /// `z`: 1 bounded, a lake or pool that ends at its box. `w`: the source row
+    /// + 1 of a volume whose surface is a mesh.
+    pub shape: [f32; 4],
 }
 
 impl GpuWaterVolume {
-    /// The source row this one was placed from (`sim_dynamics.w` less 1).
+    /// The source row this one was placed from (`source.w` less 1).
     /// `u32::MAX` for a row its host wrote itself.
     pub(crate) fn source_row(&self) -> u32 {
-        (self.sim_dynamics[3] as u32).wrapping_sub(1)
+        (self.source[3] as u32).wrapping_sub(1)
     }
 
     /// Ocean preset with heightfield sim defaults.
@@ -139,16 +125,15 @@ impl GpuWaterVolume {
             fog_params: [0.03, 1.0, 0.0, 0.0],
             // ior=1.333, caustic_intensity=1.5, fresnel_min=0.02 (water's F0), density=0.03
             sim_params: [1.333, 1.5, 0.02, 0.03],
-            // rim=1.0, hitbox_shadow=0.0, ao=1.0
+            // rim=1.0, ao=1.0
             shadow_params: [1.0, 0.0, 1.0, 0.0],
             // normalized sun direction
             sun_direction: [0.408_248_3, 0.816_496_6, 0.408_248_3, 0.0],
             // SSR: enabled, 32 steps, 0.05 world-space step size, 0.02 thickness
             ssr_params: [1.0, 32.0, 0.05, 0.02],
-            // wave_spring=1.2, wave_damping=0.985 — fluid, not jelly
-            sim_dynamics: [1.2, 0.985, 1.0, 0.0],
+            source: [0.0; 4],
             wind_params: [0.0; 4],
-            world_phase: [0.0; 4],
+            shape: [0.0; 4],
         }
     }
 
@@ -169,10 +154,9 @@ impl GpuWaterVolume {
             sun_direction: [0.408_248_3, 0.816_496_6, 0.408_248_3, 0.0],
             // SSR: enabled, 32 steps, 0.05 world-space step size, 0.02 thickness
             ssr_params: [1.0, 32.0, 0.05, 0.02],
-            // wave_spring=1.0, wave_damping=0.980 — still water settles fast
-            sim_dynamics: [1.0, 0.980, 1.0, 0.0],
+            source: [0.0; 4],
             wind_params: [0.0; 4],
-            world_phase: [0.0; 4],
+            shape: [0.0; 4],
         }
     }
 }
@@ -186,50 +170,4 @@ const _: () = assert!(
 const _: () = assert!(
     std::mem::align_of::<GpuWaterVolume>() <= 16,
     "GpuWaterVolume alignment must be 16 bytes or less for GPU compatibility"
-);
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Water Hitbox
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-/// GPU-side AABB hitbox that displaces the water heightfield simulation.
-///
-/// Each hitbox records where an object *was* (old bounds) and where it *is* (new bounds),
-/// world space. The simulation shader displaces water upward where the hitbox moved away and
-/// downward where it moved to, producing realistic wave entry effects, in every water
-/// volume the box overlaps. The pass remembers the rows it applied last: while a row
-/// holds the same object (`params.z`), its old bounds are the ones it had then, so an
-/// object at rest displaces nothing.
-///
-/// # Memory Layout
-/// - Total size: 80 bytes (5 × vec4<f32>)
-/// - Alignment: 16 bytes
-///
-/// # Algorithm
-/// The displacement uses a smooth Gaussian-like falloff within the AABB:
-/// - Rise = volume_in_box(old_center, old_half_extent, position)
-/// - Fall = volume_in_box(new_center, new_half_extent, position)
-/// - delta_height += strength * (rise - fall)
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-pub struct GpuWaterHitbox {
-    /// Previous frame AABB minimum (xyz) + padding
-    pub old_min: [f32; 4],
-    /// Previous frame AABB maximum (xyz) + padding
-    pub old_max: [f32; 4],
-    /// Current frame AABB minimum (xyz) + padding
-    pub new_min: [f32; 4],
-    /// Current frame AABB maximum (xyz) + padding
-    pub new_max: [f32; 4],
-    /// (edge_softness, strength, identity, padding)
-    /// - edge_softness: how far, in metres, the falloff extends past the AABB edges
-    /// - strength: displacement multiplier (default 1.0; 0 = inert row)
-    /// - identity: which object the row holds (the environment join writes its
-    ///   source row + 1); a change starts from this row's own old bounds
-    pub params: [f32; 4],
-}
-
-const _: () = assert!(
-    std::mem::size_of::<GpuWaterHitbox>() == 80,
-    "GpuWaterHitbox must be exactly 80 bytes"
 );

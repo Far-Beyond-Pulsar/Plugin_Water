@@ -89,7 +89,7 @@ pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu:
 }
 
 /// The plugin's row join: places the volumes, writes their sun and wind
-/// and bounds the water hitboxes (`helio_pass_water_sim::scene_rows`).
+/// (`helio_pass_water_sim::scene_rows`).
 pub fn derivation(
     device: &wgpu::Device,
     keys: helio_scene_join::RowJoinKeys,
@@ -101,15 +101,12 @@ pub fn derivation(
         helio_pass_water_sim::WaterRowSources {
             water_volumes: key(WATER_VOLUME_SOURCES_BUFFER),
             wind: key(helio_foliage_api::WIND_SOURCES_BUFFER),
-            water_hitboxes: key(helio_water_api::WATER_HITBOX_SOURCES_BUFFER),
         },
     ))
 }
 
-/// Water simulates on the frame clock: its waves travel in a wind, and
-/// ripples from bodies moving through it (#1080) spread and settle over many
-/// frames after the edit that made them. Any enabled volume keeps a
-/// realtime viewport drawing.
+/// Water moves on the frame clock: its waves travel in a wind. Any enabled
+/// volume keeps a realtime viewport drawing.
 pub fn water_live(world: &pulsar_scenedb::World) -> bool {
     world
         .query::<&WaterVolumeComponent>()

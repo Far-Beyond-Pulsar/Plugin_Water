@@ -17,13 +17,13 @@ struct WaterVolume {
     fog_params:            vec4f,  // x = density, y = god rays intensity, of a mesh surface: z = its reach
                                    // (m), w = how long ago it is drawn (s)
     sim_params:            vec4f,  // x = ior, y = caustic intensity, z = fresnel min, w = density
-    shadow_params:         vec4f,  // x = rim, y = hitbox shadow, z = ambient occlusion,
+    shadow_params:         vec4f,  // x = rim, z = ambient occlusion,
                                    // w = shallow white-water depth (m, mesh surfaces; 0 = none)
     sun_direction:         vec4f,  // xyz = toward the sun, w = 1 when the scene has one
     ssr_params:            vec4f,  // x = enable, y = max steps, z = step size, w = thickness
-    sim_dynamics:          vec4f,  // x = spring, y = damping, z = wave scale, w = the source row + 1
+    source:                vec4f,  // w = the source row + 1
     wind_params:           vec4f,  // xy = direction (XZ), z = strength, w = own wind
-    world_phase:           vec4f,  // xy = the frame's world origin XZ mod WATER_WORLD_PERIOD, z = 1 bounded,
+    shape:                 vec4f,  // z = 1 bounded,
                                    // w = the source row + 1 of a volume whose surface is a mesh (0: flat)
 }
 
@@ -41,7 +41,7 @@ fn water_volume_rows(length: u32) -> u32 {
 // river or lake following the land, drawn from its own triangles, never the
 // flat surface at the rest height.
 fn water_volume_is_mesh(vol: WaterVolume) -> bool {
-    return vol.world_phase.w > 0.5;
+    return vol.shape.w > 0.5;
 }
 
 // Whether `vol` is a placed volume: the rows past the placed ones are zero

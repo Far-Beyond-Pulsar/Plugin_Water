@@ -1,8 +1,10 @@
 //!use helio_prelude
 //!use water_volume
 //!use water_place
+//!use water_change
 //!use water_pick
 //!use water_shore_surface
+//!use water_eye
 // Half-resolution underwater light shafts: Ultra-Water's `UnderwaterPass`
 // SHAFTS pass. Per pixel the view ray is marched through the water column and
 // each step adds the sunlight that reached it: the wave caustic pattern at the
@@ -13,8 +15,6 @@
 // in-scattered sun (without the sun colour and strength), a is the distance
 // the composite uses to upsample without halos.
 
-struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f }
-
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(2) var depth_texture: texture_depth_2d;
@@ -24,22 +24,13 @@ struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f
 @group(0) @binding(7) var water_samp: sampler;
 @group(0) @binding(8) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(9) var caustics_deep_tex: texture_2d<f32>;
-@group(0) @binding(10) var water_interaction: texture_2d_array<f32>;
+@group(0) @binding(10) var water_changes: texture_2d_array<f32>;
 
 /// How far the beams are traced (m): `params.shaftRange`; the host's.
 override SHAFT_RANGE: f32 = 40.0;
 /// Samples along each beam (0: no shafts); the host's.
 override SHAFT_STEPS: i32 = 24;
 const IOR_WATER: f32 = 1.33;
-
-@vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
-    let p = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
-    var out: VertexOutput;
-    out.position = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-    out.uv = p;
-    return out;
-}
 
 /// `waveCaustic(entryXZ, depth, lod)`: the direct-sun multiplier at `depth`
 /// below the surface, mean ~1, from the three-depth FFT caustic fields. Past
@@ -60,7 +51,7 @@ fn wave_caustic(uv: vec2f, depth: f32, lod: f32) -> f32 {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+fn fs_main(in: FromUnderWater) -> @location(0) vec4f {
     let dims = vec2i(textureDimensions(depth_texture));
     let pixel = clamp(vec2i(in.position.xy * 2.0), vec2i(0), dims - vec2i(1));
     let depth = textureLoad(depth_texture, pixel, 0);
@@ -76,11 +67,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         dist = min(distance(hit, cam), 1000.0);
         dir = normalize(hit - cam);
     }
-    let eye = water_volume_of_eye(cam);
-    if eye >= WATER_MAX_VOLUMES {
-        return vec4f(0.0, 0.0, 0.0, dist);
-    }
-    let vol = volumes[eye];
+    let vol = volumes[in.volume];
+    water_take(vol);
     if vol.fog_params.y <= 1e-4 || vol.caustics_params.x <= 0.5 {
         return vec4f(0.0, 0.0, 0.0, dist);
     }

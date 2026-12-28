@@ -1,8 +1,5 @@
 use crate::sun_reach::SunReach;
-use crate::{
-    make_caustics_grid, make_top_grid, vec4_vbl, WaterSimPass, BLIT_WGSL, CASCADE_COUNT,
-    MAX_SIM_VOLUMES,
-};
+use crate::{make_caustics_grid, make_top_grid, vec4_vbl, WaterSimPass, BLIT_WGSL};
 use bytemuck::Zeroable;
 use wgpu::util::DeviceExt;
 
@@ -10,6 +7,11 @@ pub const WATER_SHORE_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::w
     "//!use water_shore_surface",
     "../shaders/water_surface_shared.wgsl"
 );
+
+/// Which water the eye is in, and the vertex stage of what is seen from there
+/// (`//!use water_eye`).
+pub const WATER_EYE_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use water_eye", "../shaders/water_eye.wgsl");
 
 /// The sky as the water sees it (`water_sky.wgsl`): one colour for the surface
 /// underside and the underwater medium.
@@ -127,68 +129,11 @@ fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGrou
     }
 }
 
-/// The simulation's height fields: two ping-pong arrays of one layer per
-/// volume row and cascade, `size` square.
-pub(crate) struct SimTextures {
-    pub(crate) tex_a: wgpu::Texture,
-    pub(crate) array_a: wgpu::TextureView,
-    pub(crate) array_b: wgpu::TextureView,
-    pub(crate) layers_a: Vec<wgpu::TextureView>,
-}
-
-impl SimTextures {
-    pub(crate) fn new(device: &wgpu::Device, size: u32) -> Self {
-        let total_layers = CASCADE_COUNT as u32 * MAX_SIM_VOLUMES;
-        let make_array_tex = |label| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: total_layers,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::STORAGE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-        };
-        let tex_a = make_array_tex("WaterSim Tex A");
-        let tex_b = make_array_tex("WaterSim Tex B");
-        let layers = |tex: &wgpu::Texture, side: &str| -> Vec<wgpu::TextureView> {
-            (0..total_layers)
-                .map(|layer| {
-                    tex.create_view(&wgpu::TextureViewDescriptor {
-                        label: Some(&format!("WaterSim Layer {side} {layer}")),
-                        dimension: Some(wgpu::TextureViewDimension::D2),
-                        base_array_layer: layer,
-                        array_layer_count: Some(1),
-                        ..Default::default()
-                    })
-                })
-                .collect()
-        };
-        let array = |tex: &wgpu::Texture, label| {
-            tex.create_view(&wgpu::TextureViewDescriptor {
-                label: Some(label),
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                array_layer_count: Some(total_layers),
-                ..Default::default()
-            })
-        };
-        Self {
-            layers_a: layers(&tex_a, "A"),
-            array_a: array(&tex_a, "WaterSim Array View A"),
-            array_b: array(&tex_b, "WaterSim Array View B"),
-            tex_a,
-        }
+/// For a pass whose vertex stage reads what its fragments do (`water_eye`).
+fn seen_by_both(entry: wgpu::BindGroupLayoutEntry) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ..entry
     }
 }
 
@@ -478,12 +423,6 @@ impl WaterSimPass {
             ("SHAFT_RANGE", f64::from(settings.shaft_distance)),
         ];
         // Placeholders until water exists (see `allocate_content`).
-        let SimTextures {
-            tex_a: sim_tex_a,
-            array_a: sim_array_view_a,
-            array_b: sim_array_view_b,
-            layers_a: sim_layer_views_a,
-        } = SimTextures::new(device, 1);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("WaterSim Internal Sampler"),
@@ -1051,7 +990,8 @@ impl WaterSimPass {
                         wgpu::TextureSampleType::Float { filterable: true },
                         wgpu::TextureViewDimension::D2,
                     ),
-                ],
+                ]
+                .map(seen_by_both),
             });
         let underwater_tint_shader = helio_core::shader::module_with(
             device,
@@ -1060,7 +1000,10 @@ impl WaterSimPass {
             &[
                 crate::WATER_VOLUME_SNIPPET,
                 crate::WATER_PLACE_SNIPPET,
+                crate::WATER_CHANGE_SNIPPET,
+                crate::WATER_PICK_SNIPPET,
                 WATER_SHORE_SNIPPET,
+                WATER_EYE_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
                 WATER_SKY_SNIPPET,
             ],
@@ -1070,37 +1013,43 @@ impl WaterSimPass {
             bind_group_layouts: &[Some(&underwater_tint_bgl)],
             immediate_size: 0,
         });
-        let underwater_tint_pipeline = helio_core::shader::create_render_pipeline_deferred(
-            &device,
-            wgpu::RenderPipelineDescriptor {
-                label: Some("Water Underwater Tint Pipeline"),
-                layout: Some(&underwater_tint_pl),
-                vertex: wgpu::VertexState {
-                    module: &underwater_tint_shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
+        let [underwater_tint_pipeline, underwater_back_pipeline] = [
+            ("Water Underwater Tint Pipeline", "fs_main"),
+            ("Water Underwater Back Pipeline", "fs_back"),
+        ]
+        .map(|(label, entry_point)| {
+            helio_core::shader::create_render_pipeline_deferred(
+                device,
+                wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&underwater_tint_pl),
+                    vertex: wgpu::VertexState {
+                        module: &underwater_tint_shader,
+                        entry_point: Some("vs_under_water"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &underwater_tint_shader,
+                        entry_point: Some(entry_point),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: surface_format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &underwater_tint_shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: surface_format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            },
-        );
+            )
+        });
 
         let shafts_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Water Half-Resolution Shafts BGL"),
@@ -1141,7 +1090,8 @@ impl WaterSimPass {
                     wgpu::TextureViewDimension::D2Array,
                 ),
                 uniform_buffer_entry(16, 32),
-            ],
+            ]
+            .map(seen_by_both),
         });
         let shafts_shader = helio_core::shader::module_with(
             device,
@@ -1150,8 +1100,10 @@ impl WaterSimPass {
             &[
                 crate::WATER_VOLUME_SNIPPET,
                 crate::WATER_PLACE_SNIPPET,
+                crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
                 WATER_SHORE_SNIPPET,
+                WATER_EYE_SNIPPET,
             ],
         );
         let shafts_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1166,7 +1118,7 @@ impl WaterSimPass {
                 layout: Some(&shafts_pl),
                 vertex: wgpu::VertexState {
                     module: &shafts_shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some("vs_under_water"),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
@@ -1207,8 +1159,6 @@ impl WaterSimPass {
         let (source, snippets) = sun.surface_shader(device);
         let surface_shader =
             helio_core::shader::module_with(device, "Water Surface Shader", &source, &snippets);
-
-        let vbl = vec4_vbl();
 
         let caustics = CausticsProjection::new(device);
 
@@ -1359,7 +1309,7 @@ impl WaterSimPass {
             surface_format,
             "Water Surface Pipeline",
             "vs_main",
-            &[Some(vbl.clone())],
+            &crate::surface_draws::vertex_buffers(),
         );
         // The surfaces given as meshes: the same fragment stage and depth,
         // the vertices pulled from the surface pools (no vertex buffer).
@@ -1501,6 +1451,7 @@ impl WaterSimPass {
             &[
                 crate::WATER_VOLUME_SNIPPET,
                 crate::WATER_PLACE_SNIPPET,
+                crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
             ],
         );
@@ -1734,16 +1685,10 @@ impl WaterSimPass {
             _shore_texture: shore_texture,
             shore_view,
             shore_params,
-            interaction: crate::simulation::Interaction::new(device),
-            sim_tex_a,
-            sim_array_view_a,
-            sim_array_view_b,
-            sim_layer_views_a,
+            changes: crate::changes::ChangeMaps::new(device),
             sampler,
             output_sampler,
             depth_sampler,
-            hitbox_origin: [0.0; 3],
-            hitbox_prev_shift: [0.0; 3],
             top_vbuf,
             top_ibuf,
             surface_draws,
@@ -1806,18 +1751,18 @@ impl WaterSimPass {
             blit_bg_key: None,
             content_allocated: false,
             screen_active: false,
-            sim_live: false,
             caustics_bg_keys: [None, None, None],
             caustics_bgs: [None, None, None],
             render_bg: Default::default(),
             underwater_tint_bg: Default::default(),
+            underwater_back_bg: Default::default(),
             _tint_scratch_tex: tint_scratch_tex,
             tint_scratch_view,
             _water_depth_tex: water_depth_tex,
             water_depth_view,
-            tint_blit_bg: None,
             underwater_tint_bgl,
             underwater_tint_pipeline,
+            underwater_back_pipeline,
             _shafts_scratch_tex: shafts_scratch_tex,
             shafts_view: shafts_scratch_view,
             shafts_bgl,
@@ -1837,14 +1782,6 @@ impl WaterSimPass {
             caustics_size,
             spray_impacts: std::collections::VecDeque::new(),
             spray_live_impact_count: 0,
-            wave_spring: 1.2,
-            wave_damping: 0.985,
-            wind_direction: [0.0, 0.0],
-            wind_strength: 0.0,
-            wave_scale: 1.0,
-            wave_speed: 1.0,
-            step_clock: 0.0,
-            steps_this_frame: 0,
         }
     }
 }

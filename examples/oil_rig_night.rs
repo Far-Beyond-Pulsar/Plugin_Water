@@ -259,21 +259,6 @@ impl ApplicationHandler for App {
         };
         spawn_water_volume(&mut scene_db.world, ocean);
 
-        // NNE wind, Beaufort 4.
-        // wave_scale=0.45 => primary swell wavelength ~28m in the 240m domain.
-        // wave_speed=1.0 => phase velocity ~15 m/s for the primary swell.
-        // wind_strength=1.5 drives ~0.4m significant wave height.
-        // wave_spring=0.04 => sqrt(0.04) * 112.5 m/s = ~22 m/s -- realistic ocean swell.
-        // wave_damping=0.990 => moderate decay: waves persist ~2 s before damping out.
-        if let Some(water) = renderer.offered(WATER_CONTROL) {
-            water.apply(|sim| {
-                sim.set_wind([0.97, 0.14], 1.5);
-                sim.set_wave_scale(0.45);
-                sim.set_wave_speed(1.0);
-                sim.set_sim_dynamics(0.04, 0.990);
-            });
-        }
-
         let mat_platform = spawn_material(
             &mut scene_db.world,
             make_material([0.2, 0.2, 0.2, 1.0], 0.35, 1.0, [0.1, 0.1, 0.1], 0.3),

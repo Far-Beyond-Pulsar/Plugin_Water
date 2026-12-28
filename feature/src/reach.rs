@@ -95,8 +95,8 @@ impl ReachRow {
             min: [row.bounds_min[0], row.bounds_min[1], row.bounds_min[2]],
             max: [row.bounds_max[0], row.bounds_max[1], row.bounds_max[2]],
             surface: row.bounds_max[3],
-            bounded: row.world_phase[2] >= 0.5,
-            mesh: row.world_phase[3] > 0.5,
+            bounded: row.shape[2] >= 0.5,
+            mesh: row.shape[3] > 0.5,
             mesh_reach: row.fog_params[MESH_REACH_WORD],
             caustics: row.caustics_params[0] > 0.5,
             wave_amplitude: row.wave_params[0],
@@ -250,14 +250,14 @@ mod tests {
         let mut row = GpuWaterVolume::zeroed();
         row.bounds_min = [center.x - half, center.y - 2.0, center.z - half, 0.0];
         row.bounds_max = [center.x + half, center.y + 2.0, center.z + half, center.y];
-        row.world_phase[2] = 1.0;
+        row.shape[2] = 1.0;
         row.caustics_params[0] = 1.0;
         row
     }
 
     fn river_row(center: Vec3, reach: f32) -> GpuWaterVolume {
         let mut row = pool_row(center, 1.0);
-        row.world_phase[3] = 3.0;
+        row.shape[3] = 3.0;
         row.fog_params[MESH_REACH_WORD] = reach;
         row
     }
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn an_ocean_reaches_everywhere_and_a_river_by_its_published_reach() {
         let mut ocean = pool_row(Vec3::new(0.0, 0.0, 400.0), 5.0);
-        ocean.world_phase[2] = 0.0;
+        ocean.shape[2] = 0.0;
         assert_eq!(judged(&[ocean], 0.0), Reach::ALL);
 
         let behind = river_row(Vec3::new(0.0, 0.0, 100.0), 30.0);
@@ -360,7 +360,7 @@ mod tests {
     fn the_medium_is_only_around_an_eye_under_a_volume() {
         // An ocean below the eye's margin: seen, but the eye is out of it.
         let mut below = pool_row(Vec3::new(0.0, -50.0, 0.0), 5.0);
-        below.world_phase[2] = 0.0;
+        below.shape[2] = 0.0;
         assert_eq!(judged(&[below], 0.0), SEEN);
         // A pool around the eye.
         let around = pool_row(Vec3::ZERO, 5.0);

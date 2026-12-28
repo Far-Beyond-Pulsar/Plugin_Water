@@ -432,11 +432,7 @@ impl ApplicationHandler for App {
         }
         if let Some(water) = renderer.offered(WATER_CONTROL) {
             water.apply(|sim| {
-                // A lake: a light breeze, small chop, no breakers.
-                sim.set_wind([0.7, 0.7], 0.5);
-                sim.set_wave_scale(0.16);
-                sim.set_wave_speed(1.0);
-                sim.set_sim_dynamics(0.04, 0.990);
+                // A lake: no breakers.
                 sim.set_shore_swell(0.04);
             });
         }

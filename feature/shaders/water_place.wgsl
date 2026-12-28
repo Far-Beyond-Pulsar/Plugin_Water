@@ -34,6 +34,10 @@ struct WaterPlaces {
     // The phase of flat water: x and z of the world's origin in each patch.
     patches: array<vec4f, 4>,
     rounds:  array<WaterRound, 8>,
+    // The waters something was done to (`changes.rs`): x = the volume's source
+    // row + 1 (0: no more), y = its first layer in the maps of that, zw = the
+    // middle of those maps, on the water's.
+    changes: array<vec4f, 4>,
 }
 
 struct WaterPlace {
@@ -50,13 +54,17 @@ struct WaterPlace {
     // How far the surface is drawn, along it (round water without edges).
     reach:   f32,
     bounded: bool,
+    // The first of its maps of what was done to it (`water_change`), or -1; and
+    // their middle.
+    changed: i32,
+    changed_about: vec2f,
 }
 
 var<private> water: WaterPlace;
 
 // The round water of `vol`, or `WATER_MAX_VOLUMES` where it is flat.
 fn water_round(vol: WaterVolume) -> u32 {
-    let row = vol.sim_dynamics.w;
+    let row = vol.source.w;
     for (var i = 0u; i < WATER_MAX_VOLUMES; i++) {
         let of_row = ocean_phase.rounds[i].x.w;
         if of_row == 0.0 { break; }
@@ -67,6 +75,15 @@ fn water_round(vol: WaterVolume) -> u32 {
 
 fn water_place(vol: WaterVolume) -> WaterPlace {
     var place: WaterPlace;
+    place.changed = -1;
+    for (var i = 0u; i < 4u; i++) {
+        let of_row = ocean_phase.changes[i].x;
+        if of_row == 0.0 { break; }
+        if of_row == vol.source.w {
+            place.changed = i32(ocean_phase.changes[i].y);
+            place.changed_about = ocean_phase.changes[i].zw;
+        }
+    }
     let i = water_round(vol);
     if i < WATER_MAX_VOLUMES {
         let r = ocean_phase.rounds[i];
@@ -92,7 +109,7 @@ fn water_place(vol: WaterVolume) -> WaterPlace {
     place.hi = vol.bounds_max.xz;
     place.below = rest - vol.bounds_min.y;
     place.above = vol.bounds_max.y - rest;
-    place.bounded = vol.world_phase.z >= 0.5;
+    place.bounded = vol.shape.z >= 0.5;
     return place;
 }
 

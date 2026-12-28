@@ -43,8 +43,8 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         group: &helio_pass_water_sim::settings::WATER,
     });
 
-    // The volumes' source rows and the row join that places them, writes
-    // their sun and wind and bounds the water hitboxes.
+    // The volumes' source rows and the row join that places them and
+    // writes their sun and wind.
     p.add(SceneRowsRegistration {
         origin: p.origin(),
         name: "water.volumes",
@@ -64,6 +64,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         key: helio_pass_water_sim::ROUND_WATERS.key(),
         publish: water_component::waters::publish_rounds,
+        settling: |_| false,
+    });
+
+    // What other plugins did to their water.
+    p.add(ScenePayloadRegistration {
+        origin: p.origin(),
+        key: helio_pass_water_sim::CHANGED_WATERS.key(),
+        publish: water_component::waters::publish_changes,
         settling: |_| false,
     });
 

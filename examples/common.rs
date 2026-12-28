@@ -183,16 +183,9 @@ pub fn spawn_sky(world: &mut World, tint: [f32; 3]) -> Entity {
 /// into the raw `[f32; 4]` slots `helio_pass_water_sim::host_rows::WaterVolumeComponent`
 /// stores GPU-side. Field-to-slot mapping mirrors the `WaterVolume` struct
 /// documented in that pass's WGSL shaders (`surface.wgsl`, `caustics.wgsl`,
-/// `underwater_fog.wgsl`, `interaction.wgsl`) -- this is the removed
+/// `underwater_fog.wgsl`) -- this is the removed
 /// `helio::WaterVolumeDescriptor`/`.to_gpu()` pair reconstructed from the
 /// shader-documented layout, since neither survived the SceneDB migration.
-///
-/// The descriptor leaves the row's `sim_dynamics`/`wind_params` zero, so
-/// the heightfield simulation drives these volumes with the pass-wide
-/// dynamics set at runtime through
-/// `helio_pass_water_sim::WaterSimPass::set_wind`/`set_sim_dynamics`/
-/// `set_wave_scale`/`set_wave_speed` (a row with its own spring simulates
-/// with its own instead).
 #[derive(Clone, Copy, Debug)]
 pub struct WaterVolumeDescriptor {
     pub bounds_min: [f32; 3],
@@ -238,8 +231,6 @@ pub struct WaterVolumeDescriptor {
     /// `surface.wgsl`'s `shadow_params.x` ("rim"); not yet read by any
     /// shader in this pass, carried through for forward compatibility.
     pub shadow_rim: f32,
-    /// `shadow_params.y`; not yet read by any shader in this pass.
-    pub shadow_hitbox: f32,
     /// `shadow_params.z`; not yet read by any shader in this pass.
     pub shadow_ao: f32,
 }
@@ -278,7 +269,6 @@ impl Default for WaterVolumeDescriptor {
             density: 0.0,
             sun_direction: [0.0, -1.0, 0.0],
             shadow_rim: 0.0,
-            shadow_hitbox: 0.0,
             shadow_ao: 0.0,
         }
     }
@@ -337,7 +327,7 @@ impl WaterVolumeDescriptor {
                 self.fresnel_min,
                 self.density,
             ],
-            shadow_params: [self.shadow_rim, self.shadow_hitbox, self.shadow_ao, 0.0],
+            shadow_params: [self.shadow_rim, 0.0, self.shadow_ao, 0.0],
             sun_direction: [
                 self.sun_direction[0],
                 self.sun_direction[1],
@@ -350,9 +340,9 @@ impl WaterVolumeDescriptor {
                 self.ssr_step_size,
                 self.ssr_thickness,
             ],
-            sim_dynamics: [0.0; 4],
+            source: [0.0; 4],
             wind_params: [0.0; 4],
-            world_phase: [0.0, 0.0, if self.bounded { 1.0 } else { 0.0 }, 0.0],
+            shape: [0.0, 0.0, if self.bounded { 1.0 } else { 0.0 }, 0.0],
         }
     }
 }
@@ -362,49 +352,6 @@ pub fn spawn_water_volume(world: &mut World, descriptor: WaterVolumeDescriptor) 
     let entity = world.spawn();
     world.insert(entity, descriptor.to_component());
     entity
-}
-
-/// CPU-friendly description of one AABB water-displacement hitbox; packs into
-/// `helio_pass_water_sim::host_rows::WaterHitboxComponent` per `interaction.wgsl`'s
-/// `GpuWaterHitbox` layout. Coordinates are world space; the simulation
-/// maps the box into each water volume it overlaps.
-#[derive(Clone, Copy, Debug)]
-pub struct WaterHitboxDescriptor {
-    pub old_min: [f32; 3],
-    pub old_max: [f32; 3],
-    pub new_min: [f32; 3],
-    pub new_max: [f32; 3],
-    pub edge_softness: f32,
-    pub strength: f32,
-}
-
-impl WaterHitboxDescriptor {
-    pub fn to_component(&self) -> helio_pass_water_sim::host_rows::WaterHitboxComponent {
-        helio_pass_water_sim::host_rows::WaterHitboxComponent {
-            old_min: [self.old_min[0], self.old_min[1], self.old_min[2], 0.0],
-            old_max: [self.old_max[0], self.old_max[1], self.old_max[2], 0.0],
-            new_min: [self.new_min[0], self.new_min[1], self.new_min[2], 0.0],
-            new_max: [self.new_max[0], self.new_max[1], self.new_max[2], 0.0],
-            params: [self.edge_softness, self.strength, 0.0, 0.0],
-        }
-    }
-}
-
-/// Spawn a water hitbox row from its CPU-side descriptor.
-pub fn spawn_water_hitbox(world: &mut World, descriptor: WaterHitboxDescriptor) -> Entity {
-    let entity = world.spawn();
-    world.insert(entity, descriptor.to_component());
-    entity
-}
-
-/// Replace a previously spawned water hitbox's bounds (e.g. each frame, as
-/// the object displacing the water moves).
-pub fn update_water_hitbox(world: &mut World, entity: Entity, descriptor: WaterHitboxDescriptor) {
-    if let Some(mut existing) =
-        world.get_mut::<helio_pass_water_sim::host_rows::WaterHitboxComponent>(entity)
-    {
-        *existing = descriptor.to_component();
-    }
 }
 
 /// Spawn the atmosphere shared by the indoor-cathedral demo family: a dim,

@@ -1,5 +1,6 @@
 //! Where a volume's water is, for whatever floats or swims in it
-//! ([`pulsar_liquids`]) and for what draws it ([`publish_rounds`]).
+//! ([`pulsar_liquids`]) and for what draws it ([`publish_rounds`],
+//! [`publish_changes`]).
 //!
 //! On a planet a volume lies as the ground there does: its surface is round
 //! the planet's centre. An ocean goes all the way round it, at the height its
@@ -150,6 +151,36 @@ pub fn publish_rounds(
         return None;
     }
     Some(std::sync::Arc::new(rounds))
+}
+
+/// What was done to the volumes' water ([`helio_water_api::SurfaceChange`]), for
+/// the pass that draws them. A mesh shows it by itself.
+#[cfg(feature = "gpu")]
+pub fn publish_changes(
+    world: &World,
+    _problems: &mut Vec<String>,
+) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    use helio_water_api::SurfaceChange;
+    let mut changes = world.query::<&SurfaceChange>().peekable();
+    changes.peek()?;
+    let rows: std::collections::HashMap<Entity, u32> = placed(world)
+        .filter(|placed| !placed.mesh)
+        .map(|placed| (placed.object, placed.instance.index()))
+        .collect();
+    let changed: Vec<_> = changes
+        .filter_map(|(object, change)| {
+            let at = world_matrix_of(world, object)?;
+            let (_, rotation, position) = at.to_scale_rotation_translation();
+            Some(helio_pass_water_sim::ChangedWater {
+                row: *rows.get(&change.of)?,
+                position,
+                rotation,
+                squares: change.squares.clone(),
+                behind: change.behind,
+            })
+        })
+        .collect();
+    (!changed.is_empty()).then(|| std::sync::Arc::new(changed) as _)
 }
 
 #[cfg(feature = "gpu")]

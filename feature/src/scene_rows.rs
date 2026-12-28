@@ -5,11 +5,7 @@
 //!   sun the lights' primary sun (the first of `helio_light_api::
 //!   DIRECTIONAL_LIGHTS`, which this join names; `w` 0 without one), the
 //!   level's global wind (the foliage api's wind rows) unless the volume opts
-//!   out (`wind_params.w`), and the frame's phase in the water's world tiling.
-//! - Water hitboxes, packed into [`MAX_WATER_HITBOXES`] rows: bodies that push
-//!   simulated water, bounded by the world AABB of the bounding spheres of
-//!   the meshes their owner holds; `params` is the source row's edge softness
-//!   and strength with the body's identity (its source row + 1) in `z`.
+//!   out (`wind_params.w`).
 use helio_scene_join::{placement::*, BufferKey, Placement, RowJoin, RowJoinKeys, RowTable};
 
 use helio_foliage_api::{GLOBAL_WIND_MARK_WORD, WIND_SOURCE_ROW_BYTES};
@@ -24,9 +20,8 @@ pub const MAX_WATER_VOLUMES: u32 = crate::MAX_SIM_VOLUMES;
 /// (`row_join.wgsl`'s `WATER_WIND_PER_SPEED`): a 2 m/s breeze makes gentle
 /// ripples (1), 10 m/s a choppy surface (5).
 pub const WATER_WIND_STRENGTH_PER_SPEED: f32 = 0.5;
-pub use helio_water_api::{WATER_HITBOX_GATE_WORD, WATER_HITBOX_SOURCE_ROW_BYTES};
 
-/// A volume: its surface height, sun and world phase (`rows_volumes.wgsl`), with
+/// A volume: its surface height and sun (`rows_volumes.wgsl`), with
 /// the sun the lights' directional light.
 const VOLUMES_PLACEMENT: Placement = Placement::new(
     crate::WATER_VOLUMES.name(),
@@ -37,16 +32,7 @@ const VOLUMES_PLACEMENT: Placement = Placement::new(
 /// The global wind over the volumes (`rows_wind.wgsl`).
 const WIND_PLACEMENT: Placement =
     Placement::new("water_wind", include_str!("../shaders/rows_wind.wgsl"));
-/// A hitbox bounded by the meshes its owner holds (`rows_hitboxes.wgsl`).
-const HITBOXES_PLACEMENT: Placement = Placement::new(
-    crate::WATER_HITBOXES.name(),
-    include_str!("../shaders/rows_hitboxes.wgsl"),
-)
-.from_owner()
-.owner_bounded();
-
 pub const WATER_VOLUMES_KEY: BufferKey = crate::WATER_VOLUMES.key();
-pub const WATER_HITBOXES_KEY: BufferKey = crate::WATER_HITBOXES.key();
 
 /// Where water's source rows live.
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +40,6 @@ pub struct WaterRowSources {
     pub water_volumes: BufferKey,
     /// The level's wind rows (the foliage api's `WIND_SOURCE_ROW_BYTES`).
     pub wind: BufferKey,
-    pub water_hitboxes: BufferKey,
 }
 
 /// Water's row join. Its sun is the lights' directional light, whatever
@@ -68,41 +53,27 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: WaterRowSou
         device,
         "WaterRows",
         keys,
-        vec![
+        vec![RowTable::new(
+            "Water Rows Volumes",
+            WATER_VOLUMES_KEY,
+            sources.water_volumes,
+            WATER_VOLUME_SOURCE_ROW_BYTES,
+            (size_of::<crate::WaterVolumeRow>() / 4) as u32,
+            OWNER_AABB | GATE_HIDDEN,
+        )
+        .placed_by(VOLUMES_PLACEMENT)
+        .packed(MAX_WATER_VOLUMES)
+        .over(
             RowTable::new(
-                "Water Rows Volumes",
+                "Water Rows Global Wind",
                 WATER_VOLUMES_KEY,
-                sources.water_volumes,
-                WATER_VOLUME_SOURCE_ROW_BYTES,
+                sources.wind,
+                WIND_SOURCE_ROW_BYTES,
                 (size_of::<crate::WaterVolumeRow>() / 4) as u32,
-                OWNER_AABB | GATE_HIDDEN,
-            )
-            .placed_by(VOLUMES_PLACEMENT)
-            .packed(MAX_WATER_VOLUMES)
-            .phase_period(crate::WATER_WORLD_PERIOD)
-            .over(
-                RowTable::new(
-                    "Water Rows Global Wind",
-                    WATER_VOLUMES_KEY,
-                    sources.wind,
-                    WIND_SOURCE_ROW_BYTES,
-                    (size_of::<crate::WaterVolumeRow>() / 4) as u32,
-                    0,
-                )
-                .placed_by(WIND_PLACEMENT)
-                .gated_on(GLOBAL_WIND_MARK_WORD),
-            ),
-            RowTable::new(
-                "Water Rows Hitboxes",
-                WATER_HITBOXES_KEY,
-                sources.water_hitboxes,
-                WATER_HITBOX_SOURCE_ROW_BYTES,
-                (size_of::<crate::WaterHitboxRow>() / 4) as u32,
                 0,
             )
-            .placed_by(HITBOXES_PLACEMENT)
-            .packed(crate::MAX_WATER_HITBOXES)
-            .gated_on(WATER_HITBOX_GATE_WORD),
-        ],
+            .placed_by(WIND_PLACEMENT)
+            .gated_on(GLOBAL_WIND_MARK_WORD),
+        )],
     )
 }

@@ -10,6 +10,7 @@
 //! planar capture (`capture_schedule`).
 
 use bytemuck::{Pod, Zeroable};
+use helio_mesh_api::draw_slots::{identity_buffer, DRAW_SLOT_LAYOUT};
 use wgpu::util::DeviceExt;
 
 use crate::MAX_SIM_VOLUMES;
@@ -24,12 +25,20 @@ pub(crate) struct SurfaceView {
     eye: [f32; 4],
 }
 
+/// What `vs_main` reads: the grid, and the draw's row. Not its
+/// `instance_index`, which is 0 for each of these draws on DX12
+/// (`helio_mesh_api::draw_slots`): every water was drawn as the first row's.
+pub(crate) fn vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
+    [Some(crate::vec4_vbl()), Some(DRAW_SLOT_LAYOUT)]
+}
+
 pub(crate) struct SurfaceDraws {
     pipeline: helio_core::shader::DeferredCompute,
     layout: wgpu::BindGroupLayout,
     radii: wgpu::Buffer,
     view: wgpu::Buffer,
     draws: wgpu::Buffer,
+    rows: wgpu::Buffer,
     bindings: Option<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
@@ -98,12 +107,14 @@ impl SurfaceDraws {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let rows = identity_buffer(device, "Water Surface Rows", MAX_SIM_VOLUMES);
         Self {
             pipeline,
             layout,
             radii,
             view,
             draws,
+            rows,
             bindings: None,
         }
     }
@@ -169,6 +180,7 @@ impl SurfaceDraws {
     /// Draws every flat surface with the pipeline, bind group and grid
     /// buffers already set on `pass`.
     pub(crate) fn draw(&self, pass: &mut helio_core::RenderCmds<'_>) {
+        pass.set_vertex_buffer(1, self.rows.slice(..));
         for row in 0..u64::from(MAX_SIM_VOLUMES) {
             pass.draw_indexed_indirect(&self.draws, row * DRAW_BYTES);
         }
