@@ -2,6 +2,7 @@
 //!use frame_surface
 //!use frame_bsdf
 //!use water_volume
+//!use water_crust
 //!use water_place
 //!use water_change
 //!use water_shore_surface
@@ -183,6 +184,23 @@ fn water_total_normal_fragment(world_xz: vec2f) -> vec3f {
     total_slope += water_change_slope(world_xz);
     total_slope += shore_wave(world_xz).slope;
     return water_turn(world_xz) * normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
+}
+
+/// How much of the surface is under a crust that has cooled on a fluid that
+/// gives light by itself, 0 to 1: plates with cracks between them, carried by
+/// the flow as the ripples are and broken up by it. `footprint`: metres from one
+/// pixel to the next.
+fn water_crust(vol: WaterVolume, world_xz: vec2f, flow: vec2f, footprint: f32) -> f32 {
+    if vol.shadow_params.y <= 0.0 { return 0.0; }
+    let seconds = cameras[0].jitter_frame.z * 0.016;
+    var cracks = 0.0;
+    for (var phase = 0u; phase < 2u; phase++) {
+        let p = fract(seconds / WATER_RIVER_FLOW_CYCLE + 0.5 * f32(phase));
+        let weight = 1.0 - abs(2.0 * p - 1.0);
+        let carried = world_xz - flow * (p - 0.5) * WATER_RIVER_FLOW_CYCLE;
+        cracks += water_cracks(carried, footprint) * weight;
+    }
+    return vol.shadow_params.y * exp(-length(flow) / WATER_CRUST_BREAKS) * (1.0 - cracks);
 }
 
 /// The slope of a mesh surface's ripples: the two short FFT cascades (12 m and
@@ -1231,6 +1249,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
         }
         normal = water_seen(normal, surface, -view_dir);
     }
+    let footprint = max(length(dpdx(pattern_xz)), length(dpdy(pattern_xz)));
     let screen_uv = in.position.xy * viewport.zw;
     let cascade_damp = shore_ocean_damp(in.surface_xz);
     let slope_variance = ocean_slope_variance(in.surface_xz, cascade_damp);
@@ -1301,7 +1320,9 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Medium ───────────────────────────────────────────────────────────────
     let transmittance = water_transmittance(path, vol);
-    let inscatter     = water_inscatter(in.world_pos, normal, view_dir, light_dir, vol);
+    let crust         = water_crust(vol, pattern_xz, in.flow, footprint);
+    let own_light     = water_own_light(vol, max(vol.extinction.rgb, vec3f(1e-4))) * (1.0 - crust);
+    let inscatter     = water_inscatter(in.world_pos, normal, view_dir, light_dir, vol) + own_light;
     // A restrained crest lift uses the existing medium color; no unrelated
     // caustics or legacy volume parameter is repurposed as an SSS control.
     // Ultra-Water's SSS (uSSS = 1.6, 0.06, 0.05): sunlight glowing through
@@ -1350,9 +1371,11 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // Fade the reflection into the shoreline, otherwise the contact with
     // geometry reads as a hard analytic line.
-    let fresnel = water_fresnel(normal, view_dir, alpha) * water_shore_factor(path, vol);
+    // A crust is too rough to mirror anything.
+    let mirrors = 1.0 - crust;
+    let fresnel = water_fresnel(normal, view_dir, alpha) * water_shore_factor(path, vol) * mirrors;
     var color   = mix(through_water, reflected, fresnel)
-                + water_all_sun_specular(
+                + mirrors * water_all_sun_specular(
                     in.world_pos,
                     normal, view_dir, light_dir, alpha, pattern_xz,
                     distance(in.world_pos, cameras[0].position_near.xyz));
@@ -1392,7 +1415,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
         * (0.03 + 0.12 * foam_density));
     let local_lighting = water_local_lighting(
         in.position.xy, view_z, in.world_pos, normal, foam_normal, view_dir, alpha, light_dir);
-    color += local_lighting.specular;
+    color += local_lighting.specular * mirrors;
     let foam_ao = mix(0.45, 1.0, smoothstep(0.15, 0.75, foam.billow));
     let foam_solid = smoothstep(0.2, 0.9, foam_density * (0.55 + 0.7 * foam.billow));
     let foam_tint_mix = max(foam_solid, smoothstep(0.3, 0.9, foam.pattern) * 0.6);

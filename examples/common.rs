@@ -340,7 +340,7 @@ impl WaterVolumeDescriptor {
                 self.ssr_step_size,
                 self.ssr_thickness,
             ],
-            source: [0.0; 4],
+            glow_source: [0.0; 4],
             wind_params: [0.0; 4],
             shape: [0.0, 0.0, if self.bounded { 1.0 } else { 0.0 }, 0.0],
         }

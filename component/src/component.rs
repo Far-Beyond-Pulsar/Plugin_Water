@@ -166,6 +166,14 @@ pub struct WaterVolumeComponent {
     /// RGB absorption per meter depth (Beer-Lambert).
     #[property(category = "Visual")]
     pub extinction: [f32; 3],
+    /// The light it gives by itself in every metre of it: lava, a glowing
+    /// slime. Deep down it is as bright as this over the absorption.
+    #[property(category = "Visual")]
+    pub glow: [f32; 3],
+    /// How much of that light a crust keeps: dark plates with bright cracks
+    /// between them.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Visual")]
+    pub crust: f32,
     /// Wave steepness threshold to spawn foam.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Visual")]
     pub foam_threshold: f32,
@@ -260,6 +268,8 @@ impl Default for WaterVolumeComponent {
             wind_strength: 9.0,
             water_color: [0.0, 0.05, 0.08],
             extinction: [0.42, 0.075, 0.048],
+            glow: [0.0; 3],
+            crust: 0.0,
             // Jacobian bias / scale of Ultra-Water's whitecap term.
             foam_threshold: 0.05,
             foam_amount: 1.3,

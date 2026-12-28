@@ -523,7 +523,7 @@ fn a_planets_sea_is_round_to_its_horizon() {
     };
     let mut row = lake([-300.0, 300.0], [-300.0, 300.0], 0.0, 0.5);
     row.shape[2] = 0.0;
-    row.source[3] = 7.0;
+    row.glow_source[3] = 7.0;
     let (image, _) = render(&gpu, &[row], &[sea], 0.0, Draw::Written);
     let unproject = Mat4::from_cols_array(&camera().view_proj).inverse();
     let eye = EYE.as_dvec3() - centre;
@@ -573,7 +573,7 @@ fn a_lake_on_a_planets_side_is_drawn_where_it_is() {
         caustics: false,
     };
     let mut row = lake([-9.0, 9.0], [-40.0, -20.0], 0.0, 0.5);
-    row.source[3] = 3.0;
+    row.glow_source[3] = 3.0;
     let (image, counts) = render(&gpu, &[row], &[lake_there], 0.0, Draw::Written);
     let at = |x: f64, z: f64| {
         let up = glam::DQuat::from_rotation_x((z - 30.0) / RADIUS)
@@ -645,7 +645,7 @@ fn a_mesh_on_a_planets_side_stands_upright_there() {
         owner.y,
         0.5,
     );
-    row.source[3] = 3.0;
+    row.glow_source[3] = 3.0;
     row.shape[3] = 3.0;
     let show = |row: GpuWaterVolume, vertices: &[SurfaceVertex]| {
         let mesh = Draw::Mesh(vertices, &indices);
@@ -737,7 +737,7 @@ fn a_sea_stands_as_high_as_it_was_told() {
     let Some(gpu) = gpu() else { return };
     let mut row = low();
     row.shape[2] = 0.0;
-    row.source[3] = 7.0;
+    row.glow_source[3] = 7.0;
     // 25 m ahead, and turned.
     let (position, rotation) = (
         DVec3::new(0.0, 0.0, -25.0),
@@ -800,7 +800,7 @@ fn a_planets_sea_stands_as_high_as_it_was_told() {
     };
     let mut row = lake([-300.0, 300.0], [-300.0, 300.0], 0.0, 0.5);
     row.shape[2] = 0.0;
-    row.source[3] = 7.0;
+    row.glow_source[3] = 7.0;
     let over = |x: f64, z: f64, height: f64| {
         let out = DVec3::new(x, (RADIUS * RADIUS - x * x - z * z).sqrt(), z) / RADIUS;
         out * (RADIUS + height) - DVec3::Y * RADIUS

@@ -12,6 +12,11 @@ use bytemuck::{Pod, Zeroable};
 pub const WATER_VOLUME_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use water_volume", "../shaders/water_volume.wgsl");
 
+/// The crust on a fluid that gives light by itself
+/// ([`helio_water_api::SurfaceLook::crust`]). Needs `helio_prelude`.
+pub const WATER_CRUST_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use water_crust", "../shaders/water_crust.wgsl");
+
 /// Which volume's row an effect takes at a place: the picks the caustics,
 /// transmission, shafts and spray shaders share. A shader that includes it
 /// binds the rows as `volumes`.
@@ -39,10 +44,10 @@ pub const WATER_PICK_SNIPPET: helio_core::shader::ShaderSnippet =
 /// 7  caustics_params         → (enabled, intensity, scale, speed)
 /// 8  fog_params              → (density, god_rays, mesh surface reach in metres, seconds ago it is drawn)
 /// 9  sim_params              → (ior, caustic_intensity, fresnel_min, density)
-/// 10 shadow_params           → (rim, unused, ao, shallow white-water depth)
+/// 10 shadow_params           → (rim, how much of its own light a crust keeps, ao, shallow white-water depth)
 /// 11 sun_direction           → (dx, dy, dz, found)  [toward the sun]
 /// 12 ssr_params              → (enable, max_steps, step_size, thickness)
-/// 13 source                  → (unused, unused, unused, source row + 1)
+/// 13 glow_source             → (r, g, b light it gives by itself a metre, source row + 1)
 /// 14 wind_params             → (dir_x, dir_z, strength, own_wind)
 /// 15 shape                   → (unused, unused, bounded, source row + 1 of a mesh surface)  [bounded 1: a lake or pool, clipped to its XZ box]
 #[repr(C)]
@@ -81,7 +86,8 @@ pub struct GpuWaterVolume {
     /// Heightfield simulation surface params: (ior, caustic_intensity, fresnel_min, density)
     pub sim_params: [f32; 4],
 
-    /// Shadow parameters: (rim_light, unused, ambient_occlusion, shallow
+    /// Shadow parameters: (rim_light, how much of its own light a
+    /// crust keeps, ambient_occlusion, shallow
     /// white-water depth in metres on a mesh surface; 0 = none)
     pub shadow_params: [f32; 4],
 
@@ -93,8 +99,10 @@ pub struct GpuWaterVolume {
 
     /// SSR parameters: (enable 0/1, max_steps, step_size, thickness)
     pub ssr_params: [f32; 4],
-    /// `w`: the source row + 1, which the row join writes (`crate::places`).
-    pub source: [f32; 4],
+    /// The light the water gives by itself in every metre of it (rgb: lava, a
+    /// glowing slime), and in `w` the source row + 1, which the row join writes
+    /// (`crate::places`).
+    pub glow_source: [f32; 4],
     /// Wind parameters: (dir_x, dir_z, strength, own_wind). `own_wind` is 1
     /// when the volume opts out of the level's global wind, which the
     /// environment join otherwise writes over the first three.
@@ -105,10 +113,10 @@ pub struct GpuWaterVolume {
 }
 
 impl GpuWaterVolume {
-    /// The source row this one was placed from (`source.w` less 1).
+    /// The source row this one was placed from (`glow_source.w` less 1).
     /// `u32::MAX` for a row its host wrote itself.
     pub(crate) fn source_row(&self) -> u32 {
-        (self.source[3] as u32).wrapping_sub(1)
+        (self.glow_source[3] as u32).wrapping_sub(1)
     }
 
     /// Ocean preset with heightfield sim defaults.
@@ -131,7 +139,7 @@ impl GpuWaterVolume {
             sun_direction: [0.408_248_3, 0.816_496_6, 0.408_248_3, 0.0],
             // SSR: enabled, 32 steps, 0.05 world-space step size, 0.02 thickness
             ssr_params: [1.0, 32.0, 0.05, 0.02],
-            source: [0.0; 4],
+            glow_source: [0.0; 4],
             wind_params: [0.0; 4],
             shape: [0.0; 4],
         }
@@ -154,7 +162,7 @@ impl GpuWaterVolume {
             sun_direction: [0.408_248_3, 0.816_496_6, 0.408_248_3, 0.0],
             // SSR: enabled, 32 steps, 0.05 world-space step size, 0.02 thickness
             ssr_params: [1.0, 32.0, 0.05, 0.02],
-            source: [0.0; 4],
+            glow_source: [0.0; 4],
             wind_params: [0.0; 4],
             shape: [0.0; 4],
         }

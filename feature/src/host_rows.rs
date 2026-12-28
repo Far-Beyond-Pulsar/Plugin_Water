@@ -38,14 +38,14 @@ pub struct WaterVolumeComponent {
     #[gpu]
     pub ssr_params: [f32; 4],
     #[gpu]
-    pub source: [f32; 4],
+    pub glow_source: [f32; 4],
     #[gpu]
     pub wind_params: [f32; 4],
     #[gpu]
     pub shape: [f32; 4],
 }
 
-same_layout!(WaterVolumeComponent, crate::WaterVolumeRow, crate::WATER_VOLUMES, "water_volumes"; bounds_min, bounds_max, wave_params, wave_direction, water_color, extinction, reflection_refraction, caustics_params, fog_params, sim_params, shadow_params, sun_direction, ssr_params, source, wind_params, shape);
+same_layout!(WaterVolumeComponent, crate::WaterVolumeRow, crate::WATER_VOLUMES, "water_volumes"; bounds_min, bounds_max, wave_params, wave_direction, water_color, extinction, reflection_refraction, caustics_params, fog_params, sim_params, shadow_params, sun_direction, ssr_params, glow_source, wind_params, shape);
 
 impl From<crate::GpuWaterVolume> for WaterVolumeComponent {
     fn from(value: crate::GpuWaterVolume) -> Self {

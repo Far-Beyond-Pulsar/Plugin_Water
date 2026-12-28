@@ -64,7 +64,7 @@ var<private> water: WaterPlace;
 
 // The round water of `vol`, or `WATER_MAX_VOLUMES` where it is flat.
 fn water_round(vol: WaterVolume) -> u32 {
-    let row = vol.source.w;
+    let row = vol.glow_source.w;
     for (var i = 0u; i < WATER_MAX_VOLUMES; i++) {
         let of_row = ocean_phase.rounds[i].x.w;
         if of_row == 0.0 { break; }
@@ -79,7 +79,7 @@ fn water_place(vol: WaterVolume) -> WaterPlace {
     for (var i = 0u; i < 4u; i++) {
         let of_row = ocean_phase.changes[i].x;
         if of_row == 0.0 { break; }
-        if of_row == vol.source.w {
+        if of_row == vol.glow_source.w {
             place.changed = i32(ocean_phase.changes[i].y);
             place.changed_about = ocean_phase.changes[i].zw;
         }
