@@ -1019,11 +1019,11 @@ fn water_reflection(
 fn vs_main(
     @location(0) position: vec4f,
     @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance_idx: u32,
+    // The draw's row (`surface_draws::vertex_buffers`), which `instance_index`
+    // is not on DX12.
+    @location(15) flat_index: u32,
 ) -> VertexOutput {
-    // One draw a flat volume, its row the instance (`surface_draws.wgsl`).
     var out: VertexOutput;
-    let flat_index = instance_idx;
     let vol = volumes[flat_index];
     out.vol_index = flat_index;
     water_take(vol);

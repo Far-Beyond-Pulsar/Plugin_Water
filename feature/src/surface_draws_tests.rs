@@ -100,7 +100,12 @@ struct Gpu {
 
 fn gpu() -> Option<Gpu> {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
+        // Without the flags as in a release build: with its checks of indirect
+        // draws on, wgpu tells DX12 what a draw's first instance is.
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            flags: wgpu::InstanceFlags::empty(),
+            ..helio_core::wgpu_instance_descriptor()
+        });
         let Ok(adapter) = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
@@ -192,7 +197,7 @@ fn render_changed(
     let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
     let source = format!("{surface}\n{PROBE}");
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
-    let grid = [Some(crate::vec4_vbl())];
+    let grid = super::vertex_buffers();
     let (vertex_stage, probe, buffers) = match what {
         Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
@@ -392,6 +397,7 @@ fn render_changed(
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_vertex_buffer(1, draws.rows.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         match what {
             Draw::Written => draws.draw(&mut pass),
@@ -819,4 +825,17 @@ fn a_planets_sea_stands_as_high_as_it_was_told() {
             assert!(off < 0.08, "{x}, {z}: {seen} is not {}", there.y);
         }
     }
+}
+
+/// The draws are indirect, so on DX12 `vs_main` would find 0 in
+/// `instance_index` for every water (`helio_mesh_api::draw_slots`). Said here
+/// too since most machines that run these tests draw with another API.
+#[test]
+fn a_draws_row_does_not_come_from_its_instance_index() {
+    let shader = include_str!("../shaders/surface.wgsl");
+    assert!(!shader.contains("@builtin(instance_index)"));
+    assert!(shader.contains(&format!(
+        "@location({}) flat_index: u32",
+        helio_mesh_api::draw_slots::DRAW_SLOT_LOCATION
+    )));
 }

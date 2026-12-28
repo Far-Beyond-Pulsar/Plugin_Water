@@ -1160,8 +1160,6 @@ impl WaterSimPass {
         let surface_shader =
             helio_core::shader::module_with(device, "Water Surface Shader", &source, &snippets);
 
-        let vbl = vec4_vbl();
-
         let caustics = CausticsProjection::new(device);
 
         // Bake Ultra-Water's tileable lace/billow foam material once per pass
@@ -1311,7 +1309,7 @@ impl WaterSimPass {
             surface_format,
             "Water Surface Pipeline",
             "vs_main",
-            &[Some(vbl.clone())],
+            &crate::surface_draws::vertex_buffers(),
         );
         // The surfaces given as meshes: the same fragment stage and depth,
         // the vertices pulled from the surface pools (no vertex buffer).
