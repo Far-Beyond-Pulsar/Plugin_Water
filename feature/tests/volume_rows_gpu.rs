@@ -534,3 +534,50 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
     }
 }
+
+/// What a crust hides of the light of lava is also what whoever simulates it
+/// leaves out of the lamp it gives the scene (`SurfaceLook::shines`).
+#[test]
+fn the_cracks_of_a_crust_are_as_much_of_it_as_its_lamp_is_told() {
+    use helio_water_api::SurfaceLook;
+    let told = include_str!("../shaders/water_crust.wgsl");
+    for (name, value) in [
+        ("WATER_CRACKS", SurfaceLook::CRACKS),
+        ("WATER_CRUST_BREAKS", SurfaceLook::CRUST_BREAKS),
+    ] {
+        assert!(
+            told.contains(&format!("const {name}: f32 = {value};")),
+            "{name}"
+        );
+    }
+    const SIDE: u32 = 256;
+    let source = format!(
+        "//!use helio_prelude\n//!use water_volume\n//!use water_place\n//!use water_crust{}",
+        r#"
+@group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
+@group(0) @binding(2) var<storage, read_write> output: array<u32>;
+@group(0) @binding(3) var<uniform> ocean_phase: WaterPlaces;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    // (A step that meets no crack twice in the same place.)
+    let xz = vec2f(id.xy) * vec2f(0.773, 0.811) - vec2f(100.0);
+    output[id.x + 256u * id.y] = bitcast<u32>(water_cracks(xz, 0.0));
+    // (The layout holds every binding.)
+    if arrayLength(&volumes) == 0u { output[0] = u32(ocean_phase.patches[0].x); }
+}
+"#
+    );
+    let snippets = [
+        helio_pass_water_sim::WATER_VOLUME_SNIPPET,
+        helio_pass_water_sim::WATER_PLACE_SNIPPET,
+        helio_pass_water_sim::WATER_CRUST_SNIPPET,
+    ];
+    let rows = [[0.0; ROW_FLOATS]];
+    let words = (SIDE * SIDE) as usize;
+    let Some(words) = run(&source, &snippets, &rows, None, words, (SIDE, SIDE)) else {
+        return;
+    };
+    let open: f32 = words.iter().map(|word| f32::from_bits(*word)).sum();
+    let open = open / words.len() as f32;
+    assert!((open - SurfaceLook::CRACKS).abs() < 0.02, "{open}");
+}

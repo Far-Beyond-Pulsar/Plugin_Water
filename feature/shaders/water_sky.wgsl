@@ -67,11 +67,13 @@ fn water_sky_ambient(sun_dir: vec3f) -> vec3f {
 
 /// What a ray without end sees in the water from `depth` metres under its
 /// surface: the deep water's colour, darker with the depth and brighter looking
-/// up to the light. `climb` is the ray's share upwards.
+/// up to the light, and the light it gives by itself. `climb` is the ray's
+/// share upwards.
 fn water_glow(vol: WaterVolume, sun_dir: vec3f, climb: f32, depth: f32) -> vec3f {
     return vol.water_color.rgb
         * (water_sky_ambient(sun_dir)
             + water_sun_radiance(sun_dir) * max(dot(sun_dir, water_up_here), 0.0))
         * exp(-max(vol.extinction.rgb, vec3f(1e-4)) * depth * 0.5)
-        * mix(0.55, 1.35, climb * 0.5 + 0.5);
+        * mix(0.55, 1.35, climb * 0.5 + 0.5)
+        + water_own_light(vol, water_extinction(vol));
 }

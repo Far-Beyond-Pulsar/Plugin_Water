@@ -16,7 +16,7 @@ pub struct WaterVolumeRow {
     pub shadow_params: [f32; 4],
     pub sun_direction: [f32; 4],
     pub ssr_params: [f32; 4],
-    pub source: [f32; 4],
+    pub glow_source: [f32; 4],
     pub wind_params: [f32; 4],
     pub shape: [f32; 4],
 }

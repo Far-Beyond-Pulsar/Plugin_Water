@@ -119,6 +119,14 @@ Once a frame that is drawn, in the editor too, the scene subsystem
 was replaced, its new mesh under a new key, so the same pools and
 the same draw show it. A change uploads the whole mesh.
 
+## Water that gives light
+
+A volume or a live surface with a `glow` gives that much light in each metre of itself, less what the water over it
+takes (`water_own_light`): lava, a slime. `crust` is how much of it dark plates keep that cool on the surface
+(`water_crust.wgsl`), with bright cracks between them that drift with the flow; it breaks up where that is fast.
+`SurfaceLook::shines` says how much light that is a square metre, for whoever gives the scene a lamp for it: the
+surface itself lights nothing.
+
 ## Water simulation and GPU profiling
 
 The FFT ocean provides wind-driven waves. What happens in a water beyond them (a boat's

@@ -1,10 +1,10 @@
 // Water volume rows' placement (`helio_scene_join::Placement`): what a water
 // volume needs beyond the join's owner-oriented world box.
 //
-// `helio_pass_water_sim::GpuWaterVolume`: `sun_direction`, `source` and `shape`.
+// `helio_pass_water_sim::GpuWaterVolume`: `sun_direction`, `glow_source` and `shape`.
 const WATER_SUN_WORD: u32 = 44u;
 const WATER_MESH_WORD: u32 = 63u;
-// `source.w`: the row this one came from + 1, by which the CPU says where
+// `glow_source.w`: the row this one came from + 1, by which the CPU says where
 // a round water lies (`places.rs`).
 const WATER_SOURCE_WORD: u32 = 55u;
 

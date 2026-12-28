@@ -17,11 +17,11 @@ struct WaterVolume {
     fog_params:            vec4f,  // x = density, y = god rays intensity, of a mesh surface: z = its reach
                                    // (m), w = how long ago it is drawn (s)
     sim_params:            vec4f,  // x = ior, y = caustic intensity, z = fresnel min, w = density
-    shadow_params:         vec4f,  // x = rim, z = ambient occlusion,
+    shadow_params:         vec4f,  // x = rim, y = how much of its own light a crust keeps, z = ambient occlusion,
                                    // w = shallow white-water depth (m, mesh surfaces; 0 = none)
     sun_direction:         vec4f,  // xyz = toward the sun, w = 1 when the scene has one
     ssr_params:            vec4f,  // x = enable, y = max steps, z = step size, w = thickness
-    source:                vec4f,  // w = the source row + 1
+    glow_source:           vec4f,  // xyz = the light it gives by itself a metre, w = the source row + 1
     wind_params:           vec4f,  // xy = direction (XZ), z = strength, w = own wind
     shape:                 vec4f,  // z = 1 bounded,
                                    // w = the source row + 1 of a volume whose surface is a mesh (0: flat)
@@ -57,4 +57,11 @@ const WATER_SCATTERING: f32 = 0.03;
 /// The light the water takes from a ray a metre, 1/m.
 fn water_extinction(vol: WaterVolume) -> vec3f {
     return max(vol.extinction.rgb, vec3f(1e-4)) + vec3f(WATER_SCATTERING);
+}
+
+/// What a ray without end meets of the light the water gives by itself: each
+/// metre gives as much, less what the water before it takes, `extinction` a
+/// metre.
+fn water_own_light(vol: WaterVolume, extinction: vec3f) -> vec3f {
+    return vol.glow_source.rgb / extinction;
 }

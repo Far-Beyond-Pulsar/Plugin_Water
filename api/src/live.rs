@@ -33,10 +33,36 @@ pub struct SurfaceLook {
     pub color: [f32; 3],
     /// Absorption per metre (Beer-Lambert).
     pub extinction: [f32; 3],
+    /// The light it gives by itself in every metre of it: 0 but for lava and
+    /// its like.
+    pub glow: [f32; 3],
+    /// How much of that light a crust keeps, 0 to 1: dark plates with bright
+    /// cracks between them, which break up where it flows.
+    pub crust: f32,
     /// How much foam its waves make; 0 for none.
     pub foam: f32,
     /// How much wind ripples it, as a peak height in metres.
     pub ripples: f32,
+}
+
+impl SurfaceLook {
+    /// The part of a crusted surface that is cracks, by how bright they are.
+    pub const CRACKS: f32 = 0.13;
+    /// Metres a second at which most of a crust is broken up.
+    pub const CRUST_BREAKS: f32 = 0.5;
+
+    /// The light a level part of the surface gives, a square metre and
+    /// straight up, where the fluid is `depth` metres deep and flows so.
+    pub fn shines(&self, depth: f32, flow: [f32; 2]) -> [f32; 3] {
+        let speed = flow[0].hypot(flow[1]);
+        let crust = self.crust.clamp(0.0, 1.0) * (-speed / Self::CRUST_BREAKS).exp();
+        let seen = 1.0 - crust * (1.0 - Self::CRACKS);
+        std::array::from_fn(|part| {
+            let extinction = self.extinction[part].max(1.0e-4);
+            // What comes up through what is over it.
+            seen * self.glow[part] / extinction * -(-extinction * depth).exp_m1()
+        })
+    }
 }
 
 /// What was done to water that a volume draws already: how much higher or

@@ -47,7 +47,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     let rows = water_volume_rows(arrayLength(&volumes));
     var row = rows;
     for (var i = 0u; i < rows; i++) {
-        if volumes[i].source.w == square.row && water_volume_live(volumes[i]) { row = i; }
+        if volumes[i].glow_source.w == square.row && water_volume_live(volumes[i]) { row = i; }
     }
     water = water_place(volumes[min(row, rows - 1u)]);
     let point = points[square.first + index];

@@ -27,6 +27,8 @@ fn volume(look: &SurfaceLook) -> WaterVolumeComponent {
         wave_amplitude: look.ripples,
         water_color: look.color,
         extinction: look.extinction,
+        glow: look.glow,
+        crust: look.crust,
         foam_amount: look.foam,
         caustics_enabled: false,
         ..WaterVolumeComponent::default()
@@ -123,6 +125,8 @@ mod tests {
             look: SurfaceLook {
                 color: [0.1, 0.2, 0.3],
                 extinction: [1.0; 3],
+                glow: [5.0, 1.0, 0.0],
+                crust: 0.5,
                 foam: 0.0,
                 ripples: 0.0,
             },
@@ -159,5 +163,7 @@ mod tests {
             "another mesh, though it is the same"
         );
         assert_eq!(volume.water_color, [0.1, 0.2, 0.3]);
+        assert_eq!(volume.local_gpu().glow_source, [5.0, 1.0, 0.0, 0.0]);
+        assert_eq!(volume.local_gpu().shadow_params[1], 0.5);
     }
 }

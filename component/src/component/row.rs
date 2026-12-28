@@ -61,7 +61,7 @@ impl WaterVolumeComponent {
             ],
             shadow_params: [
                 self.shadow_rim,
-                0.0,
+                self.crust.clamp(0.0, 1.0),
                 self.shadow_ao,
                 self.shallow_foam_depth.max(0.0),
             ],
@@ -72,7 +72,7 @@ impl WaterVolumeComponent {
                 self.ssr_step_size,
                 self.ssr_thickness,
             ],
-            source: [0.0; 4],
+            glow_source: [self.glow[0], self.glow[1], self.glow[2], 0.0],
             wind_params: [
                 self.wind_direction_x,
                 self.wind_direction_z,
