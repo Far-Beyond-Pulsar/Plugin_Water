@@ -19,6 +19,7 @@ gpu = [
     "dep:helio-scene-join",
     "dep:helio-foliage-api",
     "dep:helio-pass-water-sim",
+    "helio-water-api/gpu",
     "helio_component/gpu",
     "pulsar_scenedb/gpu",
     "pulsar_scene_model/gpu",
@@ -50,7 +51,7 @@ helio = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
 helio-foliage-api = { workspace = true, optional = true }
-helio-water-api = { workspace = true }
+helio-water-api = { path = "../api", default-features = false }
 helio-pass-water-sim = { workspace = true, optional = true }
 profiling = { workspace = true }
 

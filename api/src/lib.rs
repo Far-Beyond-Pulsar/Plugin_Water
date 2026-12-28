@@ -6,9 +6,11 @@
 //!   ([`live`]), and what it did to a volume's own water, which is drawn
 //!   already, as a [`SurfaceChange`].
 
+#[cfg(feature = "gpu")]
 mod frame;
 pub mod live;
 pub mod surface;
+#[cfg(feature = "gpu")]
 pub use frame::{
     CAUSTICS, CAUSTICS_DEEP, CAUSTICS_FORMAT, SHORE_FIELDS, SHORE_PARAMS, SURFACE_INDEX_HANDLES,
     SURFACE_INDICES, SURFACE_VERTEX_HANDLES, SURFACE_VERTICES,
