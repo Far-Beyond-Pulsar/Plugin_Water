@@ -105,8 +105,8 @@ struct VertexOutput {
     @location(3) surface_xz: vec2f,
     @location(4) unresolved_variance: f32,
     // Of a mesh surface, from its vertices (`SurfaceVertex`): the depth
-    // (metres), the flow (m/s) and how much the surface climbs along XZ, and
-    // the white water.
+    // (metres), the flow (m/s) and how much the surface climbs along the axes
+    // of the water's map there, and the white water.
     @location(5) depth: f32,
     @location(6) flow: vec2f,
     @location(7) slope: vec2f,
@@ -197,7 +197,7 @@ fn water_total_normal_fragment(world_xz: vec2f, vol: WaterVolume, vol_index: u32
 }
 
 /// The slope of a mesh surface's ripples: the two short FFT cascades (12 m and
-/// 2.1 m) carried downstream along `flow` (m/s, world XZ) by two phases half a
+/// 2.1 m) carried downstream along `flow` (m/s, on the map) by two phases half a
 /// cycle apart, each weighted to zero as it resets, so the pattern travels with
 /// the water without stretching.
 fn water_ripples(vol: WaterVolume, world_xz: vec2f, flow: vec2f) -> vec2f {
@@ -1098,8 +1098,9 @@ fn vs_main(
 
 /// Vertex `pool_index` of the surface meshes' index pool: the volume whose
 /// range holds it, and its vertex placed at the volume's owner (the centre of
-/// the placed box, frame-relative). An index no volume's range holds (the
-/// pool's free space, or a volume no longer placed) is outside the clip volume.
+/// the placed box, frame-relative), upright there. An index no volume's range
+/// holds (the pool's free space, or a volume no longer placed) is outside the
+/// clip volume.
 @vertex
 fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
     var out: VertexOutput;
@@ -1127,14 +1128,16 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         let v = surface_vertices[vertices.x + local];
         let owner = 0.5 * (vol.bounds_min.xyz + vol.bounds_max.xyz);
         // As it was `fog_params.w` seconds ago: lower by what it rose since.
-        let world = owner + v.place - vec3f(0.0, v.rise * vol.fog_params.w, 0.0);
+        water_take(vol);
+        let place = owner + water.axes * v.place;
+        let world = place - water_up(place) * (v.rise * vol.fog_params.w);
         let distance_to_eye = distance(world, cameras[0].position_near.xyz);
         out.vol_index = i;
         out.position = cameras[0].view_proj * vec4f(world, 1.0);
         out.world_pos = world;
         // About a pixel's footprint: what the slope cascades are band-limited to.
         out.cell_size = max(distance_to_eye * 2.0 / (cameras[0].proj[1][1] * 1000.0), 1.0 / 16.0);
-        out.surface_xz = world.xz;
+        out.surface_xz = water_at(world).xz;
         out.unresolved_variance = water_unresolved_variance(vol);
         out.depth = v.depth;
         out.flow = unpack2x16snorm(v.flow) * SURFACE_FLOW_MOST;
@@ -1175,11 +1178,11 @@ const WATER_FALL_STRETCH: f32 = 0.22;
 // its fill point.
 const WATER_CHURN_FOAM: f32 = 0.95;
 
-/// The upward normal of the triangle at a pixel.
+/// The normal of the triangle at a pixel, on its upper side.
 fn water_face(world_pos: vec3f) -> vec3f {
     let face = cross(dpdy(world_pos), dpdx(world_pos));
-    let up = select(face, -face, face.y < 0.0);
-    return up / max(length(up), 1e-20);
+    let upper = select(face, -face, dot(face, water_up_here) < 0.0);
+    return upper / max(length(upper), 1e-20);
 }
 
 /// A rippled normal as the eye can see it. A ripple that leans further away
@@ -1193,7 +1196,7 @@ fn water_seen(normal: vec3f, surface: vec3f, to_eye: vec3f) -> vec3f {
 
 /// How much of a mesh surface with this normal falls rather than runs.
 fn water_falling(face: vec3f) -> f32 {
-    return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, face.y);
+    return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, dot(face, water_up_here));
 }
 
 /// Where on screen a ray that enters the water at `uv` is once it has come
@@ -1217,20 +1220,24 @@ fn fs_above(in: VertexOutput) -> vec4f {
         // The vertices' slope, not the triangle's: a flat triangle would
         // show its edges in what it reflects.
         let slope = in.slope + water_ripples(vol, in.surface_xz, in.flow);
-        normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
-        var surface = normalize(vec3f(-in.slope.x, 1.0, -in.slope.y));
+        let turn = water_turn(in.surface_xz);
+        normal = turn * normalize(vec3f(-slope.x, 1.0, -slope.y));
+        var surface = turn * normalize(vec3f(-in.slope.x, 1.0, -in.slope.y));
         let face = water_face(in.world_pos);
         falling = water_falling(face);
         if falling > 0.0 {
             // The side that is looked at. (Not the upper one: on an upright
             // sheet that is either, from one pixel to the next.)
             let out = select(face, -face, dot(face, view_dir) > 0.0);
-            let away = out.xz / max(length(out.xz), 1e-6);
-            let across = vec3f(-away.y, 0.0, away.x);
+            let away = out - water_up_here * dot(out, water_up_here);
+            let across = cross(away, water_up_here) / max(length(away), 1e-6);
             let seconds = cameras[0].jitter_frame.z * 0.016;
+            // (A planet's middle is far from the frame's origin: from there up
+            // is another way at every pixel.)
+            let from_here = in.world_pos - select(vec3f(0.0), water.start, water_is_round());
             pattern_xz = vec2f(
-                dot(in.world_pos, across),
-                (in.world_pos.y + WATER_FALL_SPEED * seconds) * WATER_FALL_STRETCH,
+                dot(from_here, across),
+                (dot(from_here, water_up_here) + WATER_FALL_SPEED * seconds) * WATER_FALL_STRETCH,
             );
             // The same ripples on the sheet.
             let ripple = water_ripples(vol, pattern_xz, vec2f(0.0));
@@ -1353,7 +1360,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // The sky's tables end at the horizon, and a sheet or a ripple at a slant
     // can mirror below it.
     if water_volume_is_mesh(vol) {
-        reflected_ray = normalize(vec3f(reflected_ray.x, max(reflected_ray.y, 0.02), reflected_ray.z));
+        let under = max(0.02 - dot(reflected_ray, water_up_here), 0.0);
+        reflected_ray = normalize(reflected_ray + water_up_here * under);
     }
     let reflected     = water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol);
 
@@ -1379,7 +1387,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
         let behind = textureSampleLevel(depth_texture, depth_sampler, screen_uv, 0);
         if !helio_is_sky(behind) {
             let bed = helio_world_from_depth(cameras[0].view_proj_inv, screen_uv, behind);
-            mesh_depth = max(in.world_pos.y - bed.y, 0.0);
+            mesh_depth = max(water_at(in.world_pos).y - water_at(bed).y, 0.0);
         }
     }
     if water_volume_is_mesh(vol) && shallow_depth > 0.0 {
@@ -1532,12 +1540,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // height and no medium the camera can be in: it is seen from above.
     // (Either winding: a file's triangles may face either way.) Only a view
     // ray coming down meets it, as in the references (`main.rgen`: water only
-    // where `dir.y < 0`): a river on a hillside above the eye is seen through
+    // where the ray goes down): a river on a hillside above the eye is seen through
     // its banks, from under its surface, where the sky's tables have no
     // answer for the downward mirrored ray.
     // Falling water has no underside: it is seen from any height.
     if mesh {
-        if in.world_pos.y >= cam.y - 1e-3 && water_falling(face) <= 0.0 { discard; }
+        let comes_down = dot(cam - in.world_pos, water_up_here) > 1e-3;
+        if !comes_down && water_falling(face) <= 0.0 { discard; }
         return water_finite(fs_above(in));
     }
     let eye = water_at(cam);

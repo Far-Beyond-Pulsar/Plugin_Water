@@ -68,7 +68,7 @@ pub use components::WATER_VOLUMES;
 pub use components::{WaterHitboxRow, WaterVolumeRow};
 pub use gpu_types::*;
 pub use ocean_fft::{OceanSpectrum, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
-pub use places::{Lake, RoundWater, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET};
+pub use places::{Extent, Lake, RoundWater, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET};
 pub use reactivity::WaterReactivityPass;
 pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
 pub use transmission::WaterTransmissionPass;

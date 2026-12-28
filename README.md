@@ -87,6 +87,10 @@ with the eye and is moved on after 64 m or 1% of the radius, its waves
 with it, so nothing is stretched near the eye on any side of the planet. Flat water has a curve of zero, so
 one path draws both. The rings of the grid reach to the horizon seen from the eye's height.
 
+A surface given as a mesh (below) is not laid on the sphere: it keeps its shape, stands on the
+ground where its object is and is headed as the object is. Its ripples, foam and falls follow
+the ground's up there (`water_turn`, `water_up` in `water_place.wgsl`).
+
 Round water reflects the sky and the screen: it has no plane to mirror the scene
 in. Nothing that moves through it makes ripples yet, and its waves do not break on its shores.
 
@@ -95,8 +99,8 @@ in. Nothing that moves through it makes ripples yet, and its waves do not break 
 A volume's surface is a flat rest height (an ocean, or a lake inside its box)
 unless `WaterVolumeComponent::surface_file` names a `.watersurface` file
 (`helio-water-api::surface`: vertices `[x, y, z, depth]` in the owner's space and
-triangle indices). Then the surface is that mesh, placed at the owner's position:
-a river that falls along its course. The file decodes on a SceneDB worker into two
+triangle indices). Then the surface is that mesh, placed at the owner's position
+(on a planet, turned as the owner is too): a river that falls along its course. The file decodes on a SceneDB worker into two
 pools (`water_surface_vertices`, `water_surface_indices`, with their `::handles`
 tables by the volume's row); the surface pass draws every mesh surface in one
 non-indexed draw over the index pool (`vs_mesh` finds each index's volume by its

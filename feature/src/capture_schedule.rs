@@ -158,7 +158,8 @@ impl WaterInView {
     /// ([`reach::judge`]); everything until two readbacks of the volumes
     /// agree (nothing known yet, or a volume is moving). `margin_of` is the
     /// surface's displacement for a volume of the given wave amplitude.
-    /// Without the round waters, `rounds`.
+    /// Without the round waters, `rounds`, but for the meshes: one reaches as
+    /// far from its object whichever way is up.
     pub(super) fn reach(
         &self,
         rounds: &[RoundWater],
@@ -169,8 +170,9 @@ impl WaterInView {
     ) -> Reach {
         match &self.reach_rows {
             Some((row_origin, rows)) if self.reach_settled >= 1 => {
-                let flat = |row: &&ReachRow| !rounds.iter().any(|round| round.row == row.source);
-                let rows: Vec<ReachRow> = rows.iter().filter(flat).copied().collect();
+                let round = |row: &ReachRow| rounds.iter().any(|round| round.row == row.source);
+                let judged = rows.iter().filter(|row| row.mesh || !round(row));
+                let rows: Vec<ReachRow> = judged.copied().collect();
                 reach::judge(&rows, *row_origin, planes, origin, eye, margin_of)
             }
             _ => Reach::ALL,
