@@ -247,7 +247,7 @@ fn rows_past_the_volume_limit_are_not_walked() {
     let covering = |lake_row: usize| {
         let mut rows = vec![[0.0; ROW_FLOATS]; limit + 4];
         rows[lake_row] = row([-10.0, -5.0, -10.0], [10.0, 5.0, 10.0], 0.0, true, None);
-        pick(&rows, &[[0.0, -1.0, 0.0, 0.0]]).map(|picked| picked[0][2])
+        pick(&rows, &[[0.0, -1.0, 0.0, 0.0]]).map(|picked| picked[0][1])
     };
     let Some(last) = covering(limit - 1) else {
         return;
@@ -294,9 +294,9 @@ fn every_loop_over_the_rows_is_bounded() {
 }
 
 /// The rows each effect takes at `points`: the volume over the point
-/// (transmission), the eye's (shafts), the one covering its XZ (spray) and the
+/// (transmission), the one covering its XZ (spray) and the
 /// one the caustics field is projected for, `MAX_SIM_VOLUMES` for none.
-fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 4]>> {
+fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 3]>> {
     let source = r#"//!use water_volume
 //!use water_place
 //!use water_pick
@@ -307,8 +307,8 @@ fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 4]>
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let p = points[id.x].xyz;
-    output[id.x] = vec4u(water_volume_over(p), water_volume_of_eye(p),
-        water_volume_covering(p.xz), water_volume_of_caustics());
+    output[id.x] = vec4u(water_volume_over(p), water_volume_covering(p.xz),
+        water_volume_of_caustics(), 0u);
 }
 "#;
     let words = run(
@@ -319,12 +319,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         points.len() * 4,
         (points.len() as u32, 1),
     )?;
-    Some(
-        words
-            .chunks_exact(4)
-            .map(|c| [c[0], c[1], c[2], c[3]])
-            .collect(),
-    )
+    Some(words.chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
 /// [`row`] with caustics on (`caustics_params.x`, the row's word 28).
@@ -355,8 +350,8 @@ fn a_lake_behind_a_river_in_row_zero_gets_its_effects() {
     let Some(picked) = pick(&rows, &[[1.0, -1.0, 1.0, 0.0], [200.0, -1.0, 200.0, 0.0]]) else {
         return;
     };
-    assert_eq!(picked[0], [1, 1, 1, 1], "in the lake");
-    assert_eq!(picked[1], [none, none, none, 1], "on the dry land");
+    assert_eq!(picked[0], [1, 1, 1], "in the lake");
+    assert_eq!(picked[1], [none, none, 1], "on the dry land");
 }
 
 #[test]
@@ -375,12 +370,12 @@ fn each_of_two_flat_volumes_takes_its_own_place() {
     let Some(picked) = pick(&rows, &[[0.0, -1.0, 0.0, 0.0], [100.0, 16.0, 0.0, 0.0]]) else {
         return;
     };
-    assert_eq!(picked[0], [0, 0, 0, 1], "in the pool");
-    assert_eq!(picked[1], [1, 1, 1, 1], "in the lake");
+    assert_eq!(picked[0], [0, 0, 1], "in the pool");
+    assert_eq!(picked[1], [1, 1, 1], "in the lake");
 }
 
 #[test]
-fn an_eye_takes_the_water_over_it() {
+fn a_place_takes_the_water_over_it() {
     let none = helio_pass_water_sim::MAX_SIM_VOLUMES;
     let rows = [
         // the sea, and a pool raised above it
@@ -407,8 +402,75 @@ fn an_eye_takes_the_water_over_it() {
     let Some(picked) = pick(&rows, &points) else {
         return;
     };
-    assert_eq!(picked[0][..2], [1, 1]);
-    assert_eq!(picked[1][..2], [none, 1]);
+    assert_eq!([picked[0][0], picked[1][0]], [1, none]);
+}
+
+/// The eye is in the water it is under, waves and all, and in none over it: the
+/// passes that show what is seen from there then draw nothing.
+#[test]
+fn an_eye_is_in_the_water_its_waves_go_over() {
+    let source = r#"//!use helio_prelude
+//!use water_volume
+//!use water_place
+//!use water_pick
+//!use water_eye
+@group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
+@group(0) @binding(1) var<storage, read> points: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> output: array<vec2u>;
+@group(0) @binding(3) var<uniform> ocean_phase: WaterPlaces;
+var<private> cameras: array<Camera, 2>;
+fn water_take(vol: WaterVolume) { water = water_place(vol); }
+// A crest of two metres everywhere, and a dry room.
+fn water_surface_height_at(xz: vec2f, cell: f32, finest: bool, steps: u32) -> f32 { return 2.0; }
+fn water_is_dry(at: vec3f) -> bool { return at.x > 5.0; }
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let eye = water_eye(points[id.x].xyz);
+    output[id.x] = vec2u(eye.volume, bitcast<u32>(eye.submersion));
+}
+"#;
+    // The sea, and a pool raised above it.
+    let sea = row(
+        [-100.0, -10.0, -100.0],
+        [100.0, 10.0, 100.0],
+        0.0,
+        false,
+        None,
+    );
+    let pool = row([-10.0, 45.0, -10.0], [10.0, 55.0, 10.0], 50.0, true, None);
+    let points = [
+        // In the pool, in its crest and over it.
+        [0.0, 48.0, 0.0, 0.0],
+        [0.0, 51.0, 0.0, 0.0],
+        [0.0, 53.0, 0.0, 0.0],
+        // In the sea's crest and in its dry room.
+        [-50.0, 1.0, 0.0, 0.0],
+        [50.0, -1.0, 0.0, 0.0],
+    ];
+    let snippets = [
+        SNIPPETS[0],
+        SNIPPETS[1],
+        SNIPPETS[2],
+        helio_pass_water_sim::pipeline::WATER_EYE_SNIPPET,
+    ];
+    let words = points.len() * 2;
+    let dispatch = (points.len() as u32, 1);
+    let Some(found) = run(
+        source,
+        &snippets,
+        &[sea, pool],
+        Some(&points),
+        words,
+        dispatch,
+    ) else {
+        return;
+    };
+    let found: Vec<_> = found
+        .chunks_exact(2)
+        .map(|eye| (eye[0], f32::from_bits(eye[1])))
+        .collect();
+    let none = (0, 0.0);
+    assert_eq!(found, [(1, 1.0), (1, 1.0), none, (0, 1.0), none]);
 }
 
 /// Water that is let through is the nearer one by the stored depths too: what

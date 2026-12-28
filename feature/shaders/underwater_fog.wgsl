@@ -2,13 +2,15 @@
 //!use water_volume
 //!use water_place
 //!use water_change
+//!use water_pick
 //!use water_shore_surface
+//!use water_eye
 //!use frame_sky
 //!use water_sky
 //
 // Underwater participating medium.
 //
-// Runs fullscreen when the camera is inside a water volume. Every pixel is
+// Draws while the eye is in a volume of water (`water_eye`). Every pixel is
 // integrated against the distance the view ray travels through water, so near
 // objects stay readable and far ones dissolve into the medium — which is the
 // difference between being submerged and having a filter laid over the image.
@@ -17,13 +19,13 @@
 // aberration + flat tint + vignette). Those touches are kept but scaled back,
 // because the depth cue now does the work. See #145.
 //
-// Output goes to a scratch texture with alpha = 1; the Rust side blits it back
-// over water_output.
+// Output goes to a scratch texture with alpha = 1; `fs_back` puts that back over
+// water_output.
 //
 // Bindings
 //   0  cameras       storage  array<Camera, 2> (prelude layout)
 //   1  volumes       storage  array<WaterVolume>
-//   2  scene_tex     texture  water_output bound as source
+//   2  scene_tex     texture  water_output (for `fs_back`, the scratch texture)
 //   3  scene_samp    sampler  linear clamp
 //   4  depth_texture texture_depth_2d
 //   5  depth_samp    sampler  nearest clamp
@@ -45,37 +47,6 @@
 @group(0) @binding(21) var sky_view_lut: texture_2d<f32>;
 fn water_sky_lut(uv: vec2f) -> vec3f {
     return textureSampleLevel(sky_view_lut, scene_samp, uv, 0.0).rgb;
-}
-
-/// Vertical distance over which entering the water ramps in, in metres. Without
-/// this the effect switches on the instant the camera crosses the plane, which
-/// pops hard exactly when the camera sits at the waterline with waves rolling
-/// over it.
-const SUBMERGE_BLEND: f32 = 0.35;
-
-
-struct VertexOutput {
-    @builtin(position) position: vec4f,
-    @location(0)       uv:       vec2f,
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
-    let x = f32((vi << 1u) & 2u);
-    let y = f32(vi & 2u);
-    var out: VertexOutput;
-    out.position = vec4f(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    out.uv = vec2f(x, y);
-    return out;
-}
-
-// ── Volume geometry ──────────────────────────────────────────────────────────
-
-/// The water height is sampled at LOD 0 for fullscreen depth tests. This keeps
-/// the interface temporally stable as half/full-resolution pixel footprints
-/// change and includes the finest geometric FFT band available to the surface.
-fn water_surface_at(world_xz: vec2f) -> f32 {
-    return water_surface_height_at(world_xz, 0.0, true, 4u);
 }
 
 // ── Noise (lens wobble) ──────────────────────────────────────────────────────
@@ -131,40 +102,15 @@ fn upsample_shafts(uv: vec2f, linear_depth: f32) -> vec3f {
 // ── Fragment ─────────────────────────────────────────────────────────────────
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+fn fs_main(in: FromUnderWater) -> @location(0) vec4f {
     let cam_pos = cameras[0].position_near.xyz;
-
-    // ── Which volume is the camera in, and how far under? ────────────────────
-    var vol_idx: i32 = -1;
-    var submersion = 0.0;
-    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
-        let v = volumes[i];
-        if !water_volume_live(v) || water_volume_is_mesh(v) { continue; }
-        water_take(v);
-        let eye = water_at(cam_pos);
-        // A lake or pool submerges only a camera inside its box.
-        if !water_contains(eye) || water_is_dry(eye) { continue; }
-        // Against the DISPLACED surface, not the flat plane — otherwise the
-        // test is wrong precisely when the camera is at the waterline. The
-        // old volume floor is not a boundary for the continuous global ocean.
-        let depth_under = water_surface_at(eye.xz) - eye.y;
-        if depth_under <= -SUBMERGE_BLEND { continue; }
-
-        submersion = smoothstep(-SUBMERGE_BLEND, SUBMERGE_BLEND, depth_under);
-        vol_idx = i32(i);
-        break;
-    }
-
     let scene_raw = textureSampleLevel(scene_tex, scene_samp, in.uv, 0.0);
-    if vol_idx < 0 || submersion <= 0.0 {
-        return scene_raw;
-    }
 
-    let vol       = volumes[u32(vol_idx)];
+    let vol       = volumes[in.volume];
     water_take(vol);
     water_up_here = water_up(cam_pos);
     let eye = water_at(cam_pos);
-    let surface_h = water_surface_at(eye.xz);
+    let surface_h = in.surface;
     let cam_depth = max(surface_h - eye.y, 0.0);
 
     // ── Lens wobble + chromatic aberration ───────────────────────────────────
@@ -255,5 +201,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         * (WATER_SCATTERING * 2.0 * vol.fog_params.y);
 
     // Ramp the whole effect in across the waterline.
-    return vec4f(mix(scene_raw.rgb, color, submersion), 1.0);
+    return vec4f(mix(scene_raw.rgb, color, in.submersion), 1.0);
+}
+
+@fragment
+fn fs_back(in: FromUnderWater) -> @location(0) vec4f {
+    return textureLoad(scene_tex, vec2i(in.position.xy), 0);
 }

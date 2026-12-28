@@ -24,30 +24,6 @@ fn water_volume_over(point: vec3f) -> u32 {
     return WATER_MAX_VOLUMES;
 }
 
-// The volume the eye is in: the one over it, else (an eye in a crest, above
-// every rest height) the one whose surface is the least below it.
-fn water_volume_of_eye(eye: vec3f) -> u32 {
-    let over = water_volume_over(eye);
-    if over < WATER_MAX_VOLUMES {
-        return over;
-    }
-    var nearest = WATER_MAX_VOLUMES;
-    var least = 0.0;
-    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
-        if !water_volume_holds(volumes[i]) { continue; }
-        water = water_place(volumes[i]);
-        let at = water_at(eye);
-        if water_contains(at) && (nearest == WATER_MAX_VOLUMES || at.y < least) {
-            nearest = i;
-            least = at.y;
-        }
-    }
-    if nearest < WATER_MAX_VOLUMES {
-        water = water_place(volumes[nearest]);
-    }
-    return nearest;
-}
-
 // The volume whose flat surface lies at the world point `xz`.
 fn water_volume_covering(xz: vec2f) -> u32 {
     for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {

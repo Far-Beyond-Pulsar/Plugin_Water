@@ -2,7 +2,7 @@
 //! one declaration (`WATER_VOLUME_SNIPPET`) and the snippets its pass
 //! composes it with, as the passes build them (the surface's: `sun_reach.rs`).
 
-use helio_pass_water_sim::pipeline::{WATER_SHORE_SNIPPET, WATER_SKY_SNIPPET};
+use helio_pass_water_sim::pipeline::{WATER_EYE_SNIPPET, WATER_SHORE_SNIPPET, WATER_SKY_SNIPPET};
 use helio_pass_water_sim::{
     WATER_CHANGE_SNIPPET, WATER_PICK_SNIPPET, WATER_PLACE_SNIPPET, WATER_VOLUME_SNIPPET,
 };
@@ -53,7 +53,9 @@ fn the_water_shaders_validate_with_the_volume_row() {
             WATER_VOLUME_SNIPPET,
             WATER_PLACE_SNIPPET,
             WATER_CHANGE_SNIPPET,
+            WATER_PICK_SNIPPET,
             WATER_SHORE_SNIPPET,
+            WATER_EYE_SNIPPET,
             atmosphere,
             WATER_SKY_SNIPPET,
         ],
@@ -67,6 +69,7 @@ fn the_water_shaders_validate_with_the_volume_row() {
             WATER_CHANGE_SNIPPET,
             WATER_PICK_SNIPPET,
             WATER_SHORE_SNIPPET,
+            WATER_EYE_SNIPPET,
         ],
     );
 }

@@ -347,6 +347,7 @@ pub struct WaterSimPass {
     pub(crate) render_bgl: wgpu::BindGroupLayout,
     pub(crate) render_bg: helio_core::CachedBindGroup,
     pub(crate) underwater_tint_bg: helio_core::CachedBindGroup,
+    pub(crate) underwater_back_bg: helio_core::CachedBindGroup,
 
     pub(crate) caustics_pipeline: helio_core::shader::DeferredRender,
     pub(crate) surface_pipeline: helio_core::shader::DeferredRender,
@@ -385,10 +386,10 @@ pub struct WaterSimPass {
     pub(crate) _water_depth_tex: wgpu::Texture,
     pub(crate) water_depth_view: wgpu::TextureView,
     pub(crate) tint_scratch_view: wgpu::TextureView,
-    /// Samples `tint_scratch_view` for the blit back; rebuilt with it on resize.
-    pub(crate) tint_blit_bg: Option<wgpu::BindGroup>,
     pub(crate) underwater_tint_bgl: wgpu::BindGroupLayout,
     pub(crate) underwater_tint_pipeline: helio_core::shader::DeferredRender,
+    /// Puts the tinted picture back.
+    pub(crate) underwater_back_pipeline: helio_core::shader::DeferredRender,
     pub(crate) _shafts_scratch_tex: wgpu::Texture,
     pub(crate) shafts_view: wgpu::TextureView,
     pub(crate) shafts_bgl: wgpu::BindGroupLayout,
@@ -654,7 +655,6 @@ impl WaterSimPass {
         self._water_depth_tex = water_depth_tex;
         self.water_depth_view = water_depth_view;
         self.surface_depth_dirty = true;
-        self.tint_blit_bg = None;
         let (shafts_tex, shafts_view) = pipeline::shafts_scratch(
             device,
             if self.content_allocated {
@@ -1775,8 +1775,9 @@ impl RenderPass for WaterSimPass {
                     }
                 }
 
-                // 3. Underwater effect: both passes are pass-throughs while
-                // the eye is out of every volume (`reach.underwater`).
+                // 3. What is seen from under water. The eye may be in a volume
+                // (`reach.underwater`); the passes draw nothing where it is in
+                // none after all (`water_eye.wgsl`).
                 if self.reach.underwater {
                     let shafts_bg = self
                         .shafts_bg
@@ -1882,156 +1883,131 @@ impl RenderPass for WaterSimPass {
                     let tint_sky_view = ctx.try_view(self.io.sky_view);
                     let tint_sky_view = tint_sky_view.as_ref().unwrap_or(&self.fallback_sky_view);
 
-                    // Rebuilt whenever anything it binds changes.
-                    let tint_bg = self
-                        .underwater_tint_bg
-                        .get_or_create(
+                    let entries = |scene| {
+                        [
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: ctx.camera.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: vols_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(scene),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::Sampler(&self.output_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: wgpu::BindingResource::TextureView(depth_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::TextureView(self.changes.view()),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 7,
+                                resource: wgpu::BindingResource::Sampler(&self.output_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 9,
+                                resource: wgpu::BindingResource::TextureView(
+                                    self.ocean_fft.displacement_view(),
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 10,
+                                resource: self.places.buffer().as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 11,
+                                resource: wgpu::BindingResource::TextureView(&self.shafts_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 15,
+                                resource: wgpu::BindingResource::TextureView(&self.shore_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 16,
+                                resource: self.shore_params.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 20,
+                                resource: tint_atmosphere.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 21,
+                                resource: wgpu::BindingResource::TextureView(tint_sky_view),
+                            },
+                        ]
+                    };
+                    // Rebuilt whenever anything they bind changes.
+                    let group = |label, held: &mut helio_core::CachedBindGroup, scene| {
+                        let group = held.get_or_create(
                             ctx.device,
                             &wgpu::BindGroupDescriptor {
-                                label: Some("Water Underwater Tint BG"),
+                                label: Some(label),
                                 layout: &self.underwater_tint_bgl,
-                                entries: &[
-                                    wgpu::BindGroupEntry {
-                                        binding: 0,
-                                        resource: ctx.camera.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: vols_buf.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 2,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            water_output_view,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 3,
-                                        resource: wgpu::BindingResource::Sampler(
-                                            &self.output_sampler,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 4,
-                                        resource: wgpu::BindingResource::TextureView(depth_view),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 5,
-                                        resource: wgpu::BindingResource::Sampler(
-                                            &self.depth_sampler,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 6,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            self.changes.view(),
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 7,
-                                        resource: wgpu::BindingResource::Sampler(
-                                            &self.output_sampler,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 9,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            self.ocean_fft.displacement_view(),
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 10,
-                                        resource: self.places.buffer().as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 11,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            &self.shafts_view,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 15,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            &self.shore_view,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 16,
-                                        resource: self.shore_params.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 20,
-                                        resource: tint_atmosphere.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 21,
-                                        resource: wgpu::BindingResource::TextureView(tint_sky_view),
-                                    },
-                                ],
+                                entries: &entries(scene),
                             },
-                        )
-                        .clone();
-                    let tint_attachments = [Some(wgpu::RenderPassColorAttachment {
-                        view: &self.tint_scratch_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })];
+                        );
+                        group.clone()
+                    };
+                    let tint_bg = group(
+                        "Water Underwater Tint BG",
+                        &mut self.underwater_tint_bg,
+                        water_output_view,
+                    );
+                    let back_bg = group(
+                        "Water Underwater Back BG",
+                        &mut self.underwater_back_bg,
+                        &self.tint_scratch_view,
+                    );
                     let mut cmds = ctx.graphics_cmds();
-                    let mut tint_pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Water Underwater Tint"),
-                        color_attachments: &tint_attachments,
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    tint_pass.set_pipeline(&self.underwater_tint_pipeline);
-                    tint_pass.set_bind_group(0, &tint_bg, &[]);
-                    tint_pass.draw(0..3, 0..1);
-                    drop(tint_pass);
-
-                    let scratch_blit_bg = self.tint_blit_bg.get_or_insert_with(|| {
-                        ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("Water Tint Blit BG"),
-                            layout: &self.blit_bgl,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        &self.tint_scratch_view,
-                                    ),
+                    for (label, view, load, pipeline, group) in [
+                        (
+                            "Water Underwater Tint",
+                            &self.tint_scratch_view,
+                            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            &self.underwater_tint_pipeline,
+                            &tint_bg,
+                        ),
+                        (
+                            "Water Underwater Back",
+                            water_output_view,
+                            wgpu::LoadOp::Load,
+                            &self.underwater_back_pipeline,
+                            &back_bg,
+                        ),
+                    ] {
+                        let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some(label),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view,
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: wgpu::Operations {
+                                    load,
+                                    store: wgpu::StoreOp::Store,
                                 },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::Sampler(&self.output_sampler),
-                                },
-                            ],
-                        })
-                    });
-                    let blit_attachments = [Some(wgpu::RenderPassColorAttachment {
-                        view: water_output_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })];
-                    let mut blit_pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Water Tint Blit Back"),
-                        color_attachments: &blit_attachments,
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    blit_pass.set_pipeline(&self.blit_pipeline);
-                    blit_pass.set_bind_group(0, &*scratch_blit_bg, &[]);
-                    blit_pass.draw(0..3, 0..1);
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
                 }
             }
         }
