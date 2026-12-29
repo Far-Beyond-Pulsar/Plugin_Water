@@ -197,8 +197,33 @@ fn surface_shader(rays: Option<helio_mats::MaterialBindingConfig>) -> (String, V
 mod tests {
     use super::*;
 
+    /// How often a call of `callee` is in `block` once each function it calls is
+    /// written out where it is called, as a driver compiles it.
+    fn copies(module: &naga::Module, block: &naga::Block, callee: &str) -> usize {
+        let of = |block| copies(module, block, callee);
+        block
+            .iter()
+            .map(|statement| match statement {
+                naga::Statement::Call { function, .. } => {
+                    let function = &module.functions[*function];
+                    let is_it = function.name.as_deref() == Some(callee);
+                    usize::from(is_it) + of(&function.body)
+                }
+                naga::Statement::Block(block) => of(block),
+                naga::Statement::If { accept, reject, .. } => of(accept) + of(reject),
+                naga::Statement::Loop {
+                    body, continuing, ..
+                } => of(body) + of(continuing),
+                naga::Statement::Switch { cases, .. } => {
+                    cases.iter().map(|case| of(&case.body)).sum()
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+
     #[test]
-    fn the_surface_shader_validates_over_maps_and_over_rays() {
+    fn the_surface_shader_validates_and_asks_for_the_sun_in_two_places() {
         let features = wgpu::Features::all();
         let limits = wgpu::Limits {
             max_binding_array_elements_per_shader_stage: 1024,
@@ -220,6 +245,12 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
                 .validate(&module)
                 .unwrap_or_else(|error| panic!("{error:?}"));
+
+            // From above and from below (`water_suns`). Over rays each is a
+            // whole traversal: 22 of them took a driver most of a minute.
+            let fs_main = module.entry_points.iter().find(|e| e.name == "fs_main");
+            let body = &fs_main.expect("it shades").function.body;
+            assert_eq!(copies(&module, body, "water_light_reach"), 2);
         }
     }
 }

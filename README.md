@@ -58,6 +58,10 @@ per sun and pixel where the frame traces its shadows, else the sun's shadow maps
 which water then asks for. Terrain and clouds take their part as before. Lamps are
 not shadowed on the water.
 
+One loop over the suns (`water_suns`) asks this once for each and adds up all that the
+sun gives: the drivers write every call out where it stands, so a ray traversal asked for
+in many places compiles as many times.
+
 ## Flat surfaces
 
 Every placed flat volume draws its own surface, up to eight volumes
