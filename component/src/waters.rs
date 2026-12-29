@@ -91,17 +91,17 @@ pub fn place(volume: &WaterVolumeComponent, at: DMat4, gravity: &Gravity) -> Pla
 }
 
 /// What a volume is, and where.
-struct Placed<'a> {
-    instance: Entity,
+pub(crate) struct Placed<'a> {
+    pub instance: Entity,
     object: Entity,
-    volume: &'a WaterVolumeComponent,
-    place: Place,
+    pub volume: &'a WaterVolumeComponent,
+    pub place: Place,
     /// Its surface is a mesh.
-    mesh: bool,
+    pub mesh: bool,
 }
 
 /// Every enabled volume in `world`.
-fn placed(world: &World) -> impl Iterator<Item = Placed<'_>> {
+pub(crate) fn placed(world: &World) -> impl Iterator<Item = Placed<'_>> {
     let mut gravity = None;
     let volumes = world.query::<(&WaterVolumeComponent, &ComponentOwner)>();
     volumes.filter_map(move |(instance, (volume, owner))| {
@@ -210,7 +210,7 @@ fn round(placed: &Placed) -> Option<helio_pass_water_sim::RoundWater> {
             }),
             None => Extent::Sea,
         },
-        waves: placed.volume.wave_amplitude,
+        waves: placed.volume.waves(),
         caustics: placed.volume.caustics_enabled,
     })
 }

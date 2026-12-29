@@ -12,7 +12,6 @@ provides = [
     { id = "pulsar.water.api", kind = "api", members = ["helio-water-api"], version = 1 },
 ]
 requires = [
-    { id = "pulsar.foliage.api", optional = true },
     { id = "pulsar.lights.rows", optional = true },
     { id = "pulsar.lights.api", optional = true },
     { id = "pulsar.meshes.api", optional = true },

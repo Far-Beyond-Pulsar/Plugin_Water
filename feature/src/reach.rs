@@ -59,14 +59,20 @@ const SWASH: f32 = 4.0;
 /// The farthest, in metres, the spectrum and the volume's local fields can
 /// move the surface from its rest plane, in any direction: the vertical
 /// crest of the wind sea and the swell (each `2 * 0.0246 U^2` scaled by its
-/// authored scale) and the choppy horizontal shift on top of it, the
+/// authored scale, or their own height where they are given as they are) and the choppy horizontal shift on top of it, the
 /// volume's wave amplitude and the swash.
 pub fn displacement_reach(spectrum: &OceanSpectrum, wave_amplitude: f32) -> f64 {
     let sea = |speed: f32, scale: f32| {
         CREST_IN_SIGNIFICANT_HEIGHTS * SIGNIFICANT_HEIGHT_PER_WIND_SQUARED * speed * speed * scale
     };
-    let heights = sea(spectrum.wind_speed, spectrum.wave_scale)
-        + sea(spectrum.swell_wind_speed, spectrum.swell_scale);
+    let heights = match spectrum.trains {
+        // Waves of two origins add up as their energies do.
+        Some([wind, swell]) => CREST_IN_SIGNIFICANT_HEIGHTS * wind.height.hypot(swell.height),
+        None => {
+            sea(spectrum.wind_speed, spectrum.wave_scale)
+                + sea(spectrum.swell_wind_speed, spectrum.swell_scale)
+        }
+    };
     f64::from(heights * (1.0 + spectrum.choppiness) + 2.0 * wave_amplitude.abs() + SWASH)
 }
 

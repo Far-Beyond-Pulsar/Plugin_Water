@@ -19,6 +19,30 @@ const MIP_LEVELS: u32 = LOG_N + 1;
 const LOOP_SECONDS: f32 = 300.0;
 const GRAVITY: f32 = 9.81;
 
+/// Waves of one origin: about how high and how long, and which way they go.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaveTrain {
+    /// Their significant height, m: four standard deviations of the surface,
+    /// which is what a sailor calls their height. The highest of a thousand is
+    /// nearly twice as high. 0: there are none.
+    pub height: f32,
+    /// Seconds between two crests where the most of their energy is.
+    pub period: f32,
+    /// Which way they go on the water's map, degrees from its x towards its z.
+    pub toward_degrees: f32,
+}
+
+impl WaveTrain {
+    fn looks_like(&self, other: &Self) -> bool {
+        const SHARE: f32 = 0.005;
+        const DEGREES: f32 = 0.5;
+        let near = |a: f32, b: f32| (a - b).abs() <= SHARE * a.max(b);
+        let turned = (self.toward_degrees - other.toward_degrees + 540.0).rem_euclid(360.0) - 180.0;
+        near(self.height, other.height)
+            && (self.height == 0.0 || near(self.period, other.period) && turned.abs() <= DEGREES)
+    }
+}
+
 /// Ultra-Water's authored ocean spectrum. Values are kept at the reference
 /// defaults; scene-level controls can be added without changing the solver.
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +65,9 @@ pub struct OceanSpectrum {
     pub foam_recovery: f32,
     pub time_scale: f32,
     pub seed: u32,
+    /// The waves of the wind that blows and the swell of those before it, in
+    /// place of the winds and scales above.
+    pub trains: Option<[WaveTrain; 2]>,
 }
 
 impl Default for OceanSpectrum {
@@ -64,6 +91,7 @@ impl Default for OceanSpectrum {
             foam_recovery: 0.7,
             time_scale: 1.0,
             seed: 1337,
+            trains: None,
         }
     }
 }
@@ -100,6 +128,13 @@ impl OceanSpectrum {
         self.choppiness = finite(self.choppiness, defaults.choppiness).max(0.0);
         self.foam_recovery = finite(self.foam_recovery, defaults.foam_recovery).max(0.0);
         self.time_scale = finite(self.time_scale, defaults.time_scale).max(0.0);
+        self.trains = self.trains.map(|trains| {
+            trains.map(|train| WaveTrain {
+                height: finite(train.height, 0.0).max(0.0),
+                period: finite(train.period, 1.0).max(0.1),
+                toward_degrees: finite(train.toward_degrees, 0.0),
+            })
+        });
         self
     }
 }
@@ -791,6 +826,26 @@ impl OceanFft {
     }
 }
 
+/// How many times the energy of the spectrum that `ocean_init.wgsl` is given the
+/// waves have that it makes of it: it draws both parts of a wave's height with
+/// a deviation of 1, from twice the spectrum, for the wave and for its mirror.
+const ENERGY_OF_A_WAVE: f32 = 8.0;
+
+/// The energy of a JONSWAP spectrum (m²) with this `gamma`, over
+/// `alpha g² / peak⁴`.
+fn jonswap_energy(gamma: f32) -> f32 {
+    const STEP: f32 = 0.02;
+    // Over the frequency in peaks: below half of one there is nothing.
+    (0..500)
+        .map(|i| {
+            let w = 0.5 + (i as f32 + 0.5) * STEP;
+            let sigma = if w <= 1.0 { 0.07 } else { 0.09 };
+            let near = (-(w - 1.0).powi(2) / (2.0 * sigma * sigma)).exp();
+            w.powi(-5) * (-1.25 * w.powi(-4)).exp() * gamma.powf(near) * STEP
+        })
+        .sum()
+}
+
 fn spectrum_uniform(p: OceanSpectrum) -> SpectrumUniform {
     fn jonswap_params(wind_speed: f32, fetch_km: f32) -> (f32, f32) {
         let fetch = fetch_km * 1000.0;
@@ -801,6 +856,32 @@ fn spectrum_uniform(p: OceanSpectrum) -> SpectrumUniform {
     let (alpha, peak) = jonswap_params(p.wind_speed, p.fetch_km);
     let (swell_alpha, swell_peak) = jonswap_params(p.swell_wind_speed, p.swell_fetch_km);
     let to_radians = PI / 180.0;
+    if let Some([wind, swell]) = p.trains {
+        let of = |train: WaveTrain, spread_blend: f32, swell: f32| {
+            let peak = 2.0 * PI / train.period;
+            let spread = spread_blend + 2.0 * (1.0 - spread_blend);
+            let energy = (train.height / 4.0).powi(2) / (ENERGY_OF_A_WAVE * spread);
+            let alpha = energy * peak.powi(4) / (GRAVITY * GRAVITY * jonswap_energy(p.gamma));
+            // A wave of the spectrum goes against its own direction.
+            let from = train.toward_degrees * to_radians + PI;
+            (
+                [
+                    f32::from(u8::from(train.height > 0.0)),
+                    from,
+                    spread_blend,
+                    swell,
+                ],
+                [alpha, peak, p.gamma, p.short_waves_fade],
+            )
+        };
+        let (wind_a, wind_b) = of(wind, p.spread_blend, p.wind_swell);
+        let (swell_a, swell_b) = of(swell, 1.0, p.swell_swell);
+        return SpectrumUniform {
+            spec_a: [wind_a, swell_a],
+            spec_b: [wind_b, swell_b],
+            ..spectrum_uniform(OceanSpectrum { trains: None, ..p })
+        };
+    }
     SpectrumUniform {
         spec_a: [
             [
@@ -1042,6 +1123,22 @@ impl LazyOcean {
         self.spectrum = spectrum.sanitized();
         if let Some(fft) = self.fft.as_mut() {
             fft.set_spectrum(spectrum);
+        }
+    }
+
+    /// The waves are these from now on, or those of the authored spectrum's
+    /// winds. Waves that changed by less than shows are the same: a sea that
+    /// grows is made again some times a second, not every frame.
+    pub fn set_trains(&mut self, trains: Option<[WaveTrain; 2]>) {
+        let same = match (&self.spectrum.trains, &trains) {
+            (Some(was), Some(is)) => was.iter().zip(is).all(|(was, is)| was.looks_like(is)),
+            (was, is) => was.is_none() && is.is_none(),
+        };
+        if !same {
+            self.set_spectrum(OceanSpectrum {
+                trains,
+                ..self.spectrum
+            });
         }
     }
 

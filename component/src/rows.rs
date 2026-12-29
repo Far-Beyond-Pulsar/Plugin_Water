@@ -88,7 +88,7 @@ pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu:
     WaterVolumeComponent::register_gpu_columns_growable(store, 8, device);
 }
 
-/// The plugin's row join: places the volumes, writes their sun and wind
+/// The plugin's row join: places the volumes, writes their sun
 /// (`helio_pass_water_sim::scene_rows`).
 pub fn derivation(
     device: &wgpu::Device,
@@ -100,7 +100,6 @@ pub fn derivation(
         keys,
         helio_pass_water_sim::WaterRowSources {
             water_volumes: key(WATER_VOLUME_SOURCES_BUFFER),
-            wind: key(helio_foliage_api::WIND_SOURCES_BUFFER),
         },
     ))
 }

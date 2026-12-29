@@ -8,6 +8,7 @@
 //!use water_shore_surface
 //!use helio_hiz
 //!use frame_sky
+//!use frame_wind
 //!use water_sky
 //!use light_list
 //!use light_zbins
@@ -65,6 +66,7 @@
 @group(0) @binding(34) var sun_occlusion_maps: texture_2d<f32>;
 @group(0) @binding(35) var<storage, read> sun_occlusion_pages: array<u32>;
 @group(0) @binding(36) var<uniform> sun_occlusion_frame: SunOcclusionFrame;
+@group(0) @binding(37) var<uniform> frame_wind: FrameWind;
 fn water_sky_lut(uv: vec2f) -> vec3f {
     return textureSampleLevel(sky_view_lut, shared_samp, uv, 0.0).rgb;
 }
@@ -108,7 +110,8 @@ struct VertexOutput {
     @location(1) @interpolate(flat) vol_index: u32,
     @location(2) cell_size: f32,
     @location(3) surface_xz: vec2f,
-    @location(4) unresolved_variance: f32,
+    // How much all the waves vary the slope.
+    @location(4) wave_variance: f32,
     // Of a mesh surface, from its vertices (`SurfaceVertex`): the depth
     // (metres), the flow (m/s) and how much the surface climbs along the axes
     // of the water's map there. White water of any surface.
@@ -155,16 +158,51 @@ fn water_cascade_displacement(world_xz: vec2f, cell_size: f32) -> vec3f {
 }
 
 
-/// Cox–Munk unresolved variance: wind's total mean-square slope minus the
-/// variance already carried by the four FFT cascades' 1x1 mip.
-fn water_unresolved_variance(vol: WaterVolume) -> f32 {
+/// The wind on the water at hand, m/s: between the gusts, and here. A volume
+/// may have its own, with no gusts in it. Set by `water_blow`.
+struct WaterWind {
+    mean: f32,
+    here: f32,
+}
+var<private> water_wind: WaterWind;
+/// How much of a gust there is in the mean of a wide water (`WindAir::gust`,
+/// over many of them).
+const WATER_MEAN_GUST: f32 = 0.24;
+
+/// Finds the wind at `place`, where a pixel is `footprint` metres wide on the
+/// water. One that is as wide as the gusts has the mean of them.
+fn water_blow(vol: WaterVolume, place: vec3f, footprint: f32) {
+    water_wind = WaterWind(vol.wind_params.z, vol.wind_params.z);
+    if vol.wind_params.w != 0.0 { return; }
+    let speed = length(frame_wind.velocity);
+    let wide = smoothstep(0.25, 1.0, footprint / max(frame_wind.scales[0].size, 1.0));
+    let over_all = speed * (1.0 + WATER_MEAN_GUST * frame_wind.gusts);
+    var here = over_all;
+    if wide < 1.0 { here = mix(length(wind_at(frame_wind, place)), over_all, wide); }
+    water_wind = WaterWind(over_all, here);
+    // The short waves (the 2.1 m cascade) answer to it within seconds: their
+    // energy goes with the wind's speed. A gust is a dark patch of them that
+    // crosses the water.
+    water_ripple = sqrt(clamp(here / max(over_all, 0.1), 0.0, 4.0));
+}
+
+/// Cox–Munk unresolved variance: the wind's total mean-square slope minus what
+/// the four FFT cascades carry of it, `resolved`. A gust raises the ripples
+/// that are too short for them too.
+fn water_unresolved_variance(resolved: f32) -> f32 {
+    let between = max(0.003 + 0.00512 * water_wind.mean - resolved, 0.0);
+    return max(between + 0.00512 * (water_wind.here - water_wind.mean), 0.0);
+}
+
+/// The slope variance in the cascades' 1x1 mip.
+fn water_wave_variance() -> f32 {
     var resolved = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let moments = textureSampleLevel(
             ocean_slope_moments, water_samp, vec2f(0.5), i, 8.0);
         resolved += moments.z + moments.w;
     }
-    return max(0.003 + 0.00512 * vol.wind_params.z - resolved, 0.0);
+    return resolved;
 }
 
 /// The surface's normal in the world at the place `world_xz` of its map.
@@ -697,6 +735,7 @@ fn water_foam(
     let contact = (1.0 - smoothstep(0.0, reach, view_depth_difference))
         * (WATER_CONTACT_FOAM / reach) * shallow * 0.9;
 
+    if ocean_phase.waves.x > 0.0 { return contact; }
     var jacobian = 0.0;
     let cascade_damp = shore_ocean_damp(world_xz);
     // Ultra-Water aggregates each cascade around the neutral Jacobian value
@@ -712,6 +751,58 @@ fn water_foam(
     jacobian -= 2.0;
     let spectral_foam = clamp((vol.water_color.w - jacobian) * vol.extinction.w, 0.0, 1.0);
     return max(contact, spectral_foam);
+}
+
+/// The share of a sea that is white in a wind of `speed` (Monahan &
+/// O'Muircheartaigh, 1980).
+fn water_whitecaps(speed: f32) -> f32 {
+    return min(3.84e-6 * pow(max(speed, 0.0), 3.41), 0.4);
+}
+
+/// The chance that a normal value is under `x` deviations from its mean. (Good
+/// to a few hundredths of itself where it is small.)
+fn normal_share(x: f32) -> f32 {
+    let far = abs(x);
+    let beyond = 0.5 * exp(-far * (0.717 + 0.416 * far));
+    return select(beyond, 1.0 - beyond, x > 0.0);
+}
+
+/// The standard deviations from its mean that a normal value is under with the
+/// chance `p`, up to a half (Abramowitz & Stegun, 26.2.22).
+fn normal_under(p: f32) -> f32 {
+    let t = sqrt(-2.0 * log(clamp(p, 1e-9, 0.5)));
+    return (2.30753 + 0.27061 * t) / (1.0 + t * (0.99229 + 0.04481 * t)) - t;
+}
+
+/// Where the waves of the wind break: white water per pixel (x), and how much
+/// of that is of waves too small for it (y).
+///
+/// How far the surface folds is as good as normal about 1, with the slope's
+/// deviation times how far the waves lean over. So the wind's own share of
+/// whitecaps says where to cut it. What a pixel does not resolve of it varies
+/// within the pixel, and the cut goes as far through that (Dupuy & Bruneton,
+/// "Real-time Animation and Rendering of Ocean Whitecaps", 2012): the far sea is
+/// as white as the near one.
+fn water_breaking(world_xz: vec2f, damp: vec4f) -> vec2f {
+    var folded = 1.0;
+    var all = 0.0;
+    var within = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        let uv = water_tiling_xz(world_xz, i) / OCEAN_PATCH_SIZES[i];
+        folded += (textureSample(ocean_displacement, water_samp, uv, i).w - 1.0) * damp[i];
+        let moments = textureSample(ocean_slope_moments, water_samp, uv, i);
+        let whole = textureSampleLevel(ocean_slope_moments, water_samp, vec2f(0.5), i, 8.0);
+        let slope = moments.xy;
+        within += max(moments.z + moments.w - dot(slope, slope), 0.0) * damp[i] * damp[i];
+        all += (whole.z + whole.w) * damp[i] * damp[i];
+    }
+    let leans = ocean_phase.waves.x;
+    let varies = leans * leans * max(all, 1e-10);
+    // White water has an edge of its own, a fifth of the deviation wide.
+    let edge = 0.04 * varies;
+    let cut = 1.0 + sqrt(varies + edge) * normal_under(water_whitecaps(water_wind.here));
+    let white = normal_share((cut - folded) / sqrt(leans * leans * within + edge));
+    return vec2f(white, smoothstep(0.3, 0.9, within / max(all, 1e-10)));
 }
 
 struct FoamMaterial {
@@ -1122,7 +1213,7 @@ fn vs_main(
     out.world_pos = world;
     out.cell_size = cell_size;
     out.surface_xz = xz;
-    out.unresolved_variance = water_unresolved_variance(vol);
+    out.wave_variance = water_wave_variance();
     out.foam = water_change(xz).foam;
     return out;
 }
@@ -1169,7 +1260,7 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         // About a pixel's footprint: what the slope cascades are band-limited to.
         out.cell_size = max(distance_to_eye * 2.0 / (cameras[0].proj[1][1] * 1000.0), 1.0 / 16.0);
         out.surface_xz = water_at(world).xz;
-        out.unresolved_variance = water_unresolved_variance(vol);
+        out.wave_variance = water_wave_variance();
         out.depth = v.depth;
         out.flow = unpack2x16snorm(v.flow) * SURFACE_FLOW_MOST;
         out.slope = unpack2x16snorm(v.slope) * SURFACE_SLOPE_MOST;
@@ -1286,7 +1377,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let normal_dy = dpdy(normal);
     let geometric_variance = min(0.25 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18);
     let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y
-        + in.unresolved_variance * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
+        + water_unresolved_variance(in.wave_variance) * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
 
     // Path through the medium straight down the view ray, before refraction.
     // Used to size the refraction offset; the offset then changes which pixel
@@ -1351,6 +1442,14 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let shore = shore_wave(in.surface_xz);
     var foam_source = water_foam(max(refr_z - view_z, 0.0),
         2.0 * view_z * viewport.w / cameras[0].proj[1][1], in.surface_xz, vol);
+    // The wind's own whitecaps. Far off they are a share of each pixel.
+    var far_white = 0.0;
+    if ocean_phase.waves.x > 0.0 && !water_volume_is_mesh(vol) {
+        let breaks = water_breaking(in.surface_xz, cascade_damp);
+        let white = breaks.x * saturate(vol.extinction.w);
+        foam_source = max(foam_source, white * (1.0 - breaks.y));
+        far_white = white * breaks.y;
+    }
     let shallow_depth = vol.shadow_params.w;
     // A mesh surface's depth at this pixel: straight down to the scene behind
     // it (the bed or the bank), so shallows and the edge follow the ground at
@@ -1376,7 +1475,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let churned = in.foam * WATER_CHURN_FOAM;
     foam_source = max(foam_source * (1.0 - falling), churned * saturate(vol.extinction.w));
     mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
-    let foam = water_foam_material(pattern_xz, foam_source, shore);
+    var foam = water_foam_material(pattern_xz, foam_source, shore);
+    foam.coverage = max(foam.coverage, far_white);
     let foam_look = FoamLook(
         normalize(normal - water_turn(in.surface_xz) * vec3f(foam.gradient.x, 0.0, foam.gradient.y)
             * (0.03 + 0.12 * foam.density)),
@@ -1470,7 +1570,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let normal_dy = dpdy(normal);
     let geometric_variance = min(0.25 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18);
     let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y
-        + in.unresolved_variance * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
+        + water_unresolved_variance(in.wave_variance) * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
 
     let escape = water_escape(normal, view_dir, alpha, ior_water / IOR_AIR);
     var above_color = vec3f(0.0);
@@ -1516,6 +1616,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
         // (Flat ground is lit all alike, and so is flat water.)
         water_from_eye = (in.world_pos - cameras[0].position_near.xyz) * 0.001;
     }
+    // (Asked for here: derivatives need every pixel to come by.)
+    let across = max(length(dpdx(in.world_pos)), length(dpdy(in.world_pos)));
+    water_blow(volumes[in.vol_index], in.world_pos, across);
     // Which side of the sea the camera is on is a property of the camera, not
     // of the fragment (Ultra-Water's `uCamSide`). Deciding it per fragment from
     // `camera.y > fragment.y` shaded every crest taller than the camera with

@@ -253,7 +253,7 @@ fn render_changed(
     };
     let mut maps = ChangeMaps::new(device);
     let mapped = maps.prepare((device, &gpu.queue), changed, from);
-    places.prepare(&gpu.queue, rounds, &mapped, from, |_| 0.0);
+    places.prepare(&gpu.queue, rounds, &mapped, from, (|_| 0.0, 0.0));
     let places = places.buffer();
     let shore_params = storage(&[0u8; 32]);
     let view_of = |layers| {
