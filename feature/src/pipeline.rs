@@ -1714,6 +1714,7 @@ impl WaterSimPass {
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,
             water_in_view: crate::capture_schedule::WaterInView::new(),
+            seen: crate::surface_seen::SurfaceSeen::new(device),
             reach: crate::reach::Reach::ALL,
             wave_update_interval: None,
             skip_flat_ocean: true,

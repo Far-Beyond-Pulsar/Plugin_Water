@@ -55,6 +55,13 @@ fixed-point steps to undo horizontal chop. Half-resolution shafts also use LOD
 receiver points per pixel. Their depth/caustic boundary therefore keeps the
 same vertical field while accepting the small horizontal-chop approximation.
 
+The waves and their caustics rest while nobody sees them. `reach.rs` drops them
+where no water is in the view's frustum; where it is but land hides all of it
+(inland on a planet with a sea, nearly always), the surface draw's occlusion
+query says so two or three frames later (`surface_seen.rs`), and they are then
+updated in one frame of eight. A tank whose floor shows through its side is
+never rested.
+
 The 12 m FFT slope band generates repeatable area-ratio caustics from
 refracted triangle splats. A cubic B-spline samples the slope field, 4x MSAA
 preserves thin fold coverage, and additive splatting sums overlapping light;
