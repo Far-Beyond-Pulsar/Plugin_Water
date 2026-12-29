@@ -1,6 +1,8 @@
 struct ShoreParams { center_extent: vec4f, state: vec4f }
 @group(0) @binding(15) var shore_fields: texture_2d_array<f32>;
 @group(0) @binding(16) var<uniform> shore_params: ShoreParams;
+// The depths of the waters round the eye (`beds.rs`): two layers for each.
+@group(0) @binding(26) var water_beds: texture_2d_array<f32>;
 
 struct ShoreWave {
     displacement: vec3f,
@@ -96,9 +98,65 @@ fn water_take(vol: WaterVolume) {
     water_calm = clamp(vol.wave_params.x / OCEAN_REFERENCE_AMPLITUDE, 0.0, 1.0);
 }
 
+/// Deeper than any wave reaches (`water_component::depths::DEEP`).
+const WATER_DEEP: f32 = 300.0;
+const WATER_BED_SIDE: f32 = 128.0;
+/// What is highest over a depth, as a share of it (`shallow::BREAKS`).
+const WATER_BREAKS: f32 = 0.6;
+
+/// How deep the water at hand is at the place `world_xz` of its map: 0 or less
+/// on land, `WATER_DEEP` where nothing tells.
+fn water_bed_depth(world_xz: vec2f) -> f32 {
+    if water.bed < 0 { return WATER_DEEP; }
+    let place = vec4f(water_out(world_xz, 0.0), 1.0);
+    var depth = 0.0;
+    // What the narrower map leaves to the wider: each fades out at its edge.
+    var left = 1.0;
+    for (var i = 0; i < 2 && left > 0.0; i++) {
+        if ocean_phase.beds[water.bed].row[i + 1] == 0.0 { continue; }
+        let at = vec2f(dot(ocean_phase.beds[water.bed].points[2 * i], place),
+                       dot(ocean_phase.beds[water.bed].points[2 * i + 1], place));
+        let inside = min(min(at.x, at.y), WATER_BED_SIDE - 1.0 - max(at.x, at.y));
+        let share = left * saturate(inside / (WATER_BED_SIDE / 16.0));
+        if share <= 0.0 { continue; }
+        depth += share * textureSampleLevel(water_beds, water_samp,
+            (at + 0.5) / WATER_BED_SIDE, 2 * water.bed + i, 0.0).x;
+        left -= share;
+    }
+    return depth + left * WATER_DEEP;
+}
+
+/// The same of water that has a shore map: that tells it.
+fn water_depth_told(world_xz: vec2f) -> f32 {
+    if water_has_shore() { return -shore_field(world_xz, 0).x; }
+    return water_bed_depth(world_xz);
+}
+
+/// The share of their height that waves with these peaks (radians a second) keep
+/// over ground `depth` metres down, before they break (`shallow::felt`).
+fn water_waves_felt(peaks: vec4f, depth: f32) -> vec4f {
+    let far = peaks * sqrt(max(depth, 0.0) / 9.81);
+    let past = max(2.0 - far, vec4f(0.0));
+    return sqrt(select(1.0 - 0.5 * past * past, 0.5 * far * far, far <= vec4f(1.0)));
+}
+
+/// The share that each patch of the spectrum keeps of its waves over that depth
+/// (`shallow::kept`). The longest has the waves of the wind and the swell both.
+fn water_waves_kept(depth: f32) -> vec4f {
+    if depth >= WATER_DEEP { return vec4f(1.0); }
+    let sea = ocean_phase.sea[0];
+    let whole = water_waves_felt(sea.xyxy, depth).xy;
+    let heights = whole * sea.zw;
+    let high = length(heights);
+    let longest = high / max(length(sea.zw), 1e-6);
+    let shorter = water_waves_felt(ocean_phase.sea[1], depth).xyz;
+    let breaks = min(WATER_BREAKS * max(depth, 0.0) / max(high * water_calm, 1e-6), 1.0);
+    return breaks * vec4f(longest, shorter);
+}
+
 fn shore_ocean_damp(world_xz: vec2f) -> vec4f {
     let calm = water_calm * vec4f(1.0, 1.0, 1.0, water_ripple);
-    if !water_has_shore() { return calm; }
+    if !water_has_shore() { return calm * water_waves_kept(water_bed_depth(world_xz)); }
     let depth = max(-shore_field(world_xz, 0).x, 0.0);
     let swell = smoothstep(2.0, 26.0, depth);
     let chop = smoothstep(0.0, 2.0, depth) * mix(0.55, 1.0, smoothstep(0.0, 10.0, depth));

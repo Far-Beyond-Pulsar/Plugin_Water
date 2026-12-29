@@ -30,6 +30,15 @@ struct WaterRound {
     size:  vec4f,
 }
 
+// How deep a water is, in up to two maps, the second wider than the first
+// (`beds.rs`).
+struct WaterBed {
+    // x = the volume's source row + 1 (0: no more), yz = 1 for each map there is.
+    row:    vec4f,
+    // Two for each map: a place's point in it is their products with the place.
+    points: array<vec4f, 4>,
+}
+
 struct WaterPlaces {
     // The phase of flat water: x and z of the world's origin in each patch.
     patches: array<vec4f, 4>,
@@ -42,6 +51,11 @@ struct WaterPlaces {
     // are those of the wind that blows, and break as it makes them; 0 where they
     // are an authored sea's. y = how high above the rest they run up a shore, m.
     waves:   vec4f,
+    // What shallow ground needs to know of them: the peaks (radians a second) of
+    // the wind's and of the swell's, and their significant heights (m); then
+    // where the second to the last of the patches have most of theirs.
+    sea:     array<vec4f, 2>,
+    beds:    array<WaterBed, 4>,
 }
 
 struct WaterPlace {
@@ -62,6 +76,8 @@ struct WaterPlace {
     // their middle.
     changed: i32,
     changed_about: vec2f,
+    // Which of `WaterPlaces::beds` is its own, or -1.
+    bed:     i32,
 }
 
 var<private> water: WaterPlace;
@@ -87,6 +103,12 @@ fn water_place(vol: WaterVolume) -> WaterPlace {
             place.changed = i32(ocean_phase.changes[i].y);
             place.changed_about = ocean_phase.changes[i].zw;
         }
+    }
+    place.bed = -1;
+    for (var i = 0u; i < 4u; i++) {
+        let of_row = ocean_phase.beds[i].row.x;
+        if of_row == 0.0 { break; }
+        if of_row == vol.glow_source.w { place.bed = i32(i); }
     }
     let i = water_round(vol);
     if i < WATER_MAX_VOLUMES {

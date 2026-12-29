@@ -8,6 +8,7 @@ use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 use pulsar_world_registry::ScenePayloadRegistration;
 use pulsar_world_registry::SceneSubsystemRegistration;
+use water_component::depths::DepthMaps;
 use water_component::live::LiveSurfaces;
 
 /// The project's water settings, handed to the water feature.
@@ -73,6 +74,19 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         key: helio_pass_water_sim::WATER_WAVES.key(),
         publish: water_component::sea::publish_waves,
         settling: |_| false,
+    });
+
+    // How deep they are round the eye, which the waves feel.
+    p.add(SceneSubsystemRegistration {
+        origin: p.origin(),
+        name: DepthMaps::NAME,
+        install: |scene| scene.register_subsystem(DepthMaps::default()),
+    });
+    p.add(ScenePayloadRegistration {
+        origin: p.origin(),
+        key: helio_pass_water_sim::WATER_BEDS.key(),
+        publish: water_component::depths::publish_beds,
+        settling: water_component::depths::is_busy,
     });
 
     // What other plugins did to their water.

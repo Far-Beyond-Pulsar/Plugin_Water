@@ -846,6 +846,26 @@ fn jonswap_energy(gamma: f32) -> f32 {
         .sum()
 }
 
+impl OceanSpectrum {
+    /// The peak (radians a second) and the significant height (m) of the waves
+    /// of the wind and of the swell, on deep water.
+    pub(crate) fn peaks(&self) -> [(f32, f32); 2] {
+        if let Some(trains) = self.trains {
+            return trains.map(|train| (2.0 * PI / train.period, train.height));
+        }
+        let told = spectrum_uniform(*self);
+        std::array::from_fn(|i| {
+            let ([scale, _, spread_blend, _], [alpha, peak, gamma, _]) =
+                (told.spec_a[i], told.spec_b[i]);
+            // (`trains` the other way round.)
+            let spread = spread_blend + 2.0 * (1.0 - spread_blend);
+            let energy = alpha * GRAVITY * GRAVITY / peak.powi(4) * jonswap_energy(gamma);
+            let height = 4.0 * (ENERGY_OF_A_WAVE * spread * scale * energy).sqrt();
+            (peak, height)
+        })
+    }
+}
+
 fn spectrum_uniform(p: OceanSpectrum) -> SpectrumUniform {
     fn jonswap_params(wind_speed: f32, fetch_km: f32) -> (f32, f32) {
         let fetch = fetch_km * 1000.0;

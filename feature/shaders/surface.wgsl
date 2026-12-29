@@ -709,9 +709,10 @@ fn water_shore_factor(path: f32, vol: WaterVolume) -> f32 {
 /// finer than the pixel either: which of its pixels lie under a crest is
 /// chance, and each would be a white speck on dry land. So with distance the
 /// ground is shown as it is until the water is deeper than the waves reach.
-/// A lake deeper than that keeps its water at any distance.
-fn water_shown(depth: f32, pixel: f32) -> f32 {
-    let reach = max(ocean_phase.waves.y * water_calm, 0.5);
+/// A lake deeper than that keeps its water at any distance. `kept`: the share of
+/// their height that the waves have there (`shore_ocean_damp`).
+fn water_shown(depth: f32, pixel: f32, kept: f32) -> f32 {
+    let reach = max(ocean_phase.waves.y * kept, 0.5);
     let deep = smoothstep(0.5 * reach, 1.5 * reach, depth);
     return mix(1.0, deep, smoothstep(0.25, 1.0, pixel / reach));
 }
@@ -733,7 +734,7 @@ fn water_foam(
     // Match OceanSurface's uFoam.z (.35 m) contact film. Use view-depth
     // separation rather than slant ray length, and gate it to the bathymetric
     // shallows so props and deep water do not acquire a white frill.
-    let depth_below = max(-shore_field(world_xz, 0).x, 0.0);
+    let depth_below = max(water_depth_told(world_xz), 0.0);
     let shallow = 1.0 - smoothstep(2.0, 6.0, depth_below);
     // Far off a pixel is wider than the film. It then holds the film's share
     // of all the depths it covers, spread over them: one pixel in several, as
@@ -1552,7 +1553,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // ground meets it, with no edge, and any other as `water_shown` says.
     var shown = smoothstep(0.0, WATER_MESH_EDGE_FADE, mesh_depth);
     if !water_volume_is_mesh(vol) {
-        shown = water_shown(path_direct * max(-dot(view_dir, water_up_here), 0.0), pixel);
+        shown = water_shown(path_direct * max(-dot(view_dir, water_up_here), 0.0), pixel, cascade_damp.x);
     }
     if shown < 1.0 {
         let behind = textureSampleLevel(scene_color, shared_samp, screen_uv, 0.0).rgb;

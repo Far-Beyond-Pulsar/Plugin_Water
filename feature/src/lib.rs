@@ -15,6 +15,7 @@ use helio_core::{
 use std::f32::consts::PI;
 use wgpu::util::DeviceExt;
 
+pub mod beds;
 mod capture_schedule;
 pub mod changes;
 pub mod components;
@@ -54,6 +55,7 @@ pub const WATER_CONTROL: helio_core::graph::ports::Contract<
 );
 pub mod shoreline;
 pub mod transmission;
+pub use beds::{BedMap, WaterBed, WATER_BEDS};
 pub use changes::{ChangedWater, CHANGED_WATERS, WATER_CHANGE_SNIPPET};
 pub use components::WaterVolumeRow;
 pub use components::WATER_VOLUMES;
@@ -296,6 +298,7 @@ pub struct WaterSimPass {
     pub(crate) shore_params: wgpu::Buffer,
     /// What was done to the waters (`changes`).
     pub(crate) changes: changes::ChangeMaps,
+    pub(crate) beds: beds::Beds,
 
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) output_sampler: wgpu::Sampler,
@@ -794,12 +797,18 @@ impl RenderPass for WaterSimPass {
         let changed = ctx.try_value(self.io.changed);
         let changed = changed.as_deref().map_or(&[][..], |changed| &changed[..]);
         let changed = self.changes.prepare((ctx.device, ctx.queue), changed, from);
+        let beds = ctx.try_value(self.io.beds);
+        let beds = beds.as_deref().map_or(&[][..], |beds| &beds[..]);
+        let beds = self
+            .beds
+            .prepare((ctx.device, ctx.queue), beds, ctx.world_origin);
         self.places.prepare(
             ctx.queue,
             rounds,
             &changed,
             from,
             (margin_of, reach::waves(&spectrum)),
+            (beds::sea(&spectrum), beds),
         );
         self.reach = self
             .water_in_view
@@ -1528,6 +1537,10 @@ impl RenderPass for WaterSimPass {
                                     resource: self.shore_params.as_entire_binding(),
                                 },
                                 wgpu::BindGroupEntry {
+                                    binding: 26,
+                                    resource: wgpu::BindingResource::TextureView(self.beds.view()),
+                                },
+                                wgpu::BindGroupEntry {
                                     binding: 17,
                                     resource: wgpu::BindingResource::TextureView(&self.foam_view),
                                 },
@@ -1883,6 +1896,12 @@ impl RenderPass for WaterSimPass {
                                         binding: 16,
                                         resource: self.shore_params.as_entire_binding(),
                                     },
+                                    wgpu::BindGroupEntry {
+                                        binding: 26,
+                                        resource: wgpu::BindingResource::TextureView(
+                                            self.beds.view(),
+                                        ),
+                                    },
                                 ],
                             },
                         )
@@ -1972,6 +1991,10 @@ impl RenderPass for WaterSimPass {
                             wgpu::BindGroupEntry {
                                 binding: 16,
                                 resource: self.shore_params.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 26,
+                                resource: wgpu::BindingResource::TextureView(self.beds.view()),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 20,

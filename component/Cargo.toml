@@ -18,6 +18,7 @@ gpu = [
     "dep:helio-feature-api",
     "dep:helio-scene-join",
     "dep:helio-pass-water-sim",
+    "dep:helio-tasks",
     "engine_backend/render",
     "helio-water-api/gpu",
     "helio_component/gpu",
@@ -37,6 +38,8 @@ helio_component = { workspace = true }
 # Where its water is, which on a planet is round that.
 pulsar_liquids = { workspace = true }
 pulsar_gravity = { workspace = true }
+# The ground under its water, which its waves feel.
+pulsar_solids = { workspace = true }
 # The weather and the wind that raise its waves, and where the game is seen from.
 pulsar_air = { workspace = true }
 engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false }
@@ -55,6 +58,8 @@ helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
 helio-water-api = { path = "../api", default-features = false }
 helio-pass-water-sim = { workspace = true, optional = true }
+# The maps of the depth are made beside the frames.
+helio-tasks = { workspace = true, optional = true }
 profiling = { workspace = true }
 
 [lints]

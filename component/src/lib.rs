@@ -7,7 +7,8 @@
 //!   derives from the authored value; the plugin's row join places it at
 //!   the owner, writes the lights' directional light as its sun and the
 //!   level's wind over it (`helio_pass_water_sim::scene_rows`).
-//! - Where its water is, for what floats or swims in it ([`waters`]).
+//! - Where its water is, for what floats or swims in it ([`waters`]), and how
+//!   deep ([`depths`]).
 //! - The surfaces other plugins simulate, each drawn as such a body
 //!   ([`live`]), and what they did to a body's own water
 //!   ([`waters::publish_changes`]).
@@ -29,6 +30,7 @@ mod rows;
 pub use rows::*;
 
 pub mod component;
+pub mod depths;
 #[cfg(feature = "gpu")]
 pub mod live;
 pub mod sea;
