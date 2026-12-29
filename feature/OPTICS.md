@@ -62,7 +62,11 @@ sun below the horizon yields the neutral multiplier 1. The near target is
 512² RGBA16Float with the 1.5 m slice in R. The deep target is 256² RGBA16Float
 with the 4 m slice in R and 10 m slice in G. Each target owns a complete
 repeatable mip chain: 10 levels for near and 9 for deep. Consumers choose LOD
-from projected footprint using the corresponding target's texel scale. The
+from projected footprint using the corresponding target's texel scale
+(`water_caustic.wgsl`). The footprint is worked out from the view and not taken
+from the neighbouring pixels: beside a submerged pixel there may be dry land,
+which a shader leaves early, and a screen-space difference to it is undefined.
+The
 water surface, deferred receivers under the global ocean, and half-resolution
 underwater shafts sample these same textures. Deferred and water consumers use
 the world-origin phase reduced in f64 to the 12 m period; the legacy 270 m

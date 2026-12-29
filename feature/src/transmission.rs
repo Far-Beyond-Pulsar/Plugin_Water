@@ -153,6 +153,7 @@ impl WaterTransmissionPass {
                 crate::WATER_PICK_SNIPPET,
                 SKY_SNIPPET,
                 crate::pipeline::WATER_SKY_SNIPPET,
+                crate::WATER_CAUSTIC_SNIPPET,
             ],
         );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

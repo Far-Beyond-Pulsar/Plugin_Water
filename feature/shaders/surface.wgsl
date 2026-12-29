@@ -5,6 +5,7 @@
 //!use water_crust
 //!use water_place
 //!use water_change
+//!use water_caustic
 //!use water_shore_surface
 //!use helio_hiz
 //!use frame_sky
@@ -292,32 +293,18 @@ fn water_caustics(scene_pos: vec3f, vol: WaterVolume, screen_uv: vec2f) -> vec3f
         return vec3f(0.0);
     }
 
-    let tile_uv = fract((at.xz + water.phase[2]) / OCEAN_PATCH_SIZES[2]);
-    let depth = clamp(depth_below, 1.5, 10.0);
-    let footprint = max(length(dpdx(at.xz)), length(dpdy(at.xz)));
-    let near_lod = caustic_lod(caustics_tex, footprint);
-    let deep_lod = caustic_lod(caustics_deep_tex, footprint);
-    var caustic: f32;
-    if depth <= 4.0 {
-        let shallow = textureSampleLevel(caustics_tex, caustics_samp,
-            tile_uv, near_lod).r;
-        let mid = textureSampleLevel(caustics_deep_tex, caustics_samp,
-            tile_uv, deep_lod).r;
-        caustic = mix(shallow, mid, smoothstep(1.5, 4.0, depth));
-    } else {
-        let mid = textureSampleLevel(caustics_deep_tex, caustics_samp,
-            tile_uv, deep_lod).r;
-        let deep = textureSampleLevel(caustics_deep_tex, caustics_samp,
-            tile_uv, deep_lod).g;
-        caustic = mix(mid, deep, smoothstep(4.0, 10.0, depth));
-    }
-    caustic = max(caustic - 1.0, 0.0) * max(vol.caustics_params.y, 0.0);
+    let away = scene_pos - cameras[0].position_near.xyz;
+    let far = length(away);
+    let footprint = water_caustic_footprint(far, away / max(far, 1e-4), water_up_here, viewport.y,
+        cameras[0].proj[1][1]);
+    let gain = water_caustic_gain(caustics_tex, caustics_deep_tex, caustics_samp,
+        at.xz + water.phase[2], depth_below, footprint) * max(vol.caustics_params.y, 0.0);
 
     let recv_n = helio_gbuffer_normal(
         textureSampleLevel(gbuffer_normal, shared_samp, screen_uv, 0.0).xyz);
     let facing = clamp(dot(recv_n, water_up_here), 0.0, 1.0);
 
-    return vec3f(caustic) * facing * exp(-depth_below * 0.12);
+    return vec3f(gain) * facing * exp(-depth_below * 0.12);
 }
 
 /// Beer-Lambert transmittance over a path.
@@ -1581,11 +1568,4 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
         return water_finite(fs_above(in));
     }
     return water_finite(fs_under(in));
-}
-
-// The mip of caustic tile `tile` (12 m, whatever its resolution) for a
-// footprint of `footprint` metres.
-fn caustic_lod(tile: texture_2d<f32>, footprint: f32) -> f32 {
-    let texels = footprint * f32(textureDimensions(tile).x) / 12.0;
-    return clamp(log2(max(texels, 1.0)), 0.0, f32(textureNumLevels(tile) - 1u));
 }
