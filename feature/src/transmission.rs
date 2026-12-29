@@ -13,14 +13,19 @@ use helio_core::{
     Result as HelioResult,
 };
 use helio_frame_api::gbuffer;
+use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_FRAME_BYTES, SKY_SNIPPET};
 use helio_frame_api::lighting::{
-    TRANSMISSION, TRANSMISSION_FORMAT, VIEW_REMAPS, VIEW_REMAPS_BYTES,
+    SUN_VISIBILITY, TRANSMISSION, TRANSMISSION_FORMAT, VIEW_REMAPS, VIEW_REMAPS_BYTES,
 };
 
 #[derive(Clone, Copy)]
 pub(crate) struct WaterTransmissionPorts {
     depth: Port<Texture>,
     surface: Port<Texture>,
+    albedo: Port<Texture>,
+    normal: Port<Texture>,
+    sun_visibility: Opt<Texture>,
+    sky_frame: Opt<Buffer>,
     caustics: Port<Texture>,
     caustics_deep: Port<Texture>,
     changes: Port<Texture>,
@@ -35,6 +40,10 @@ impl Ports for WaterTransmissionPorts {
         Self {
             depth: io.read("depth", gbuffer::DEPTH),
             surface: io.read("surface", gbuffer::SURFACE),
+            albedo: io.read("albedo", gbuffer::ALBEDO),
+            normal: io.read("normal", gbuffer::NORMAL),
+            sun_visibility: io.maybe("sun_visibility", SUN_VISIBILITY),
+            sky_frame: io.maybe("sky_frame", SKY_FRAME),
             caustics: io.previous("caustics", helio_water_api::CAUSTICS),
             caustics_deep: io.previous("caustics_deep", helio_water_api::CAUSTICS_DEEP),
             changes: io.previous("changes", crate::changes::CHANGES),
@@ -55,8 +64,10 @@ pub struct WaterTransmissionPass {
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     fallback_remaps: wgpu::Buffer,
-    frame_group: Option<([wgpu::Buffer; 4], wgpu::BindGroup)>,
-    texture_group: Option<([wgpu::TextureView; 5], wgpu::BindGroup)>,
+    fallback_sky: wgpu::Buffer,
+    fallback_visibility: wgpu::TextureView,
+    frame_group: Option<([wgpu::Buffer; 5], wgpu::BindGroup)>,
+    texture_group: Option<([wgpu::TextureView; 8], wgpu::BindGroup)>,
 }
 
 fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
@@ -102,17 +113,16 @@ impl WaterTransmissionPass {
                 entry(1, buffer(true)),
                 entry(2, uniform(crate::places::PLACES_BYTES)),
                 entry(3, uniform(VIEW_REMAPS_BYTES)),
+                entry(4, uniform(SKY_FRAME_BYTES)),
             ],
         });
         let filterable = wgpu::TextureSampleType::Float { filterable: true };
+        let loaded = wgpu::TextureSampleType::Float { filterable: false };
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Water transmission textures"),
             entries: &[
                 entry(0, texture(wgpu::TextureSampleType::Depth)),
-                entry(
-                    1,
-                    texture(wgpu::TextureSampleType::Float { filterable: false }),
-                ),
+                entry(1, texture(loaded)),
                 entry(2, texture(filterable)),
                 entry(3, texture(filterable)),
                 entry(
@@ -122,11 +132,14 @@ impl WaterTransmissionPass {
                 entry(
                     5,
                     wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: loaded,
                         view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                 ),
+                entry(6, texture(loaded)),
+                entry(7, texture(loaded)),
+                entry(8, texture(loaded)),
             ],
         });
         let shader = helio_core::shader::module_with(
@@ -138,6 +151,9 @@ impl WaterTransmissionPass {
                 crate::WATER_PLACE_SNIPPET,
                 crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
+                SKY_SNIPPET,
+                crate::pipeline::WATER_SKY_SNIPPET,
+                crate::WATER_CAUSTIC_SNIPPET,
             ],
         );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -180,6 +196,26 @@ impl WaterTransmissionPass {
             usage: wgpu::BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
+        // No sky: a sun of the water's own. No visibility: `a` 0, no term.
+        let fallback_sky = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Water transmission: no sky"),
+            size: SKY_FRAME_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let fallback_visibility = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Water transmission: no sun visibility"),
+                size: wgpu::Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Water transmission caustics"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -199,6 +235,8 @@ impl WaterTransmissionPass {
             texture_layout,
             sampler,
             fallback_remaps,
+            fallback_sky,
+            fallback_visibility,
             frame_group: None,
             texture_group: None,
         }
@@ -256,7 +294,10 @@ impl RenderPass for WaterTransmissionPass {
         let remaps = ctx
             .try_buffer(self.io.remaps)
             .unwrap_or_else(|| self.fallback_remaps.clone());
-        let frame_key = [ctx.camera.clone(), volumes, places, remaps];
+        let sky = ctx
+            .try_buffer(self.io.sky_frame)
+            .unwrap_or_else(|| self.fallback_sky.clone());
+        let frame_key = [ctx.camera.clone(), volumes, places, remaps, sky];
         if self
             .frame_group
             .as_ref()
@@ -265,29 +306,27 @@ impl RenderPass for WaterTransmissionPass {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Water transmission frame"),
                 layout: &self.frame_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: frame_key[0].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: frame_key[1].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: frame_key[2].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: frame_key[3].as_entire_binding(),
-                    },
-                ],
+                entries: &std::array::from_fn::<_, 5, _>(|i| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: frame_key[i].as_entire_binding(),
+                }),
             });
             self.frame_group = Some((frame_key, group));
         }
         let changes = ctx.view(self.io.changes);
-        let texture_key = [depth, surface_tag, near, deep, changes];
+        let visibility = ctx
+            .try_view(self.io.sun_visibility)
+            .unwrap_or_else(|| self.fallback_visibility.clone());
+        let texture_key = [
+            depth,
+            surface_tag,
+            near,
+            deep,
+            changes,
+            ctx.view(self.io.albedo),
+            ctx.view(self.io.normal),
+            visibility,
+        ];
         if self
             .texture_group
             .as_ref()
@@ -306,6 +345,9 @@ impl RenderPass for WaterTransmissionPass {
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
                     view(5, &texture_key[4]),
+                    view(6, &texture_key[5]),
+                    view(7, &texture_key[6]),
+                    view(8, &texture_key[7]),
                 ],
             });
             self.texture_group = Some((texture_key, group));

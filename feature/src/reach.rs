@@ -76,6 +76,18 @@ pub fn displacement_reach(spectrum: &OceanSpectrum, wave_amplitude: f32) -> f64 
     f64::from(heights * (1.0 + spectrum.choppiness) + 2.0 * wave_amplitude.abs() + SWASH)
 }
 
+/// What the surface asks of the waves (`WaterPlaces::waves`): how far they lean
+/// over where they are the wind's, or 0, and how high above its rest the water
+/// runs up a shore: the highest of a few dozen waves.
+pub fn waves(spectrum: &OceanSpectrum) -> [f32; 2] {
+    /// The same of the authored sea.
+    const AUTHORED: f32 = 1.5;
+    match spectrum.trains {
+        Some([wind, swell]) => [spectrum.choppiness, wind.height.hypot(swell.height)],
+        None => [0.0, AUTHORED],
+    }
+}
+
 /// What of a placed volume's row decides where it can show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReachRow {
@@ -129,6 +141,9 @@ pub struct Reach {
     /// The underwater medium and its shafts: the eye may be inside a volume
     /// (both are pass-throughs everywhere else).
     pub underwater: bool,
+    /// Caustics may show on what is not seen through a surface: the floor of
+    /// a tank, through its side.
+    pub aside: bool,
 }
 
 impl Reach {
@@ -137,12 +152,14 @@ impl Reach {
         surface: true,
         caustics: true,
         underwater: true,
+        aside: true,
     };
     /// No water, or none that shows.
     pub const NONE: Self = Self {
         surface: false,
         caustics: false,
         underwater: false,
+        aside: false,
     };
 
     pub fn or(self, other: Self) -> Self {
@@ -150,6 +167,7 @@ impl Reach {
             surface: self.surface || other.surface,
             caustics: self.caustics || other.caustics,
             underwater: self.underwater || other.underwater,
+            aside: self.aside || other.aside,
         }
     }
 }
@@ -196,12 +214,14 @@ pub fn judge(
             if row.mesh_reach <= 0.0 {
                 reach.surface = true;
                 reach.caustics = true;
+                reach.aside = true;
                 continue;
             }
             let center = 0.5 * (min + max);
             if sphere_in_frustum(planes, center, row.mesh_reach + slack) {
                 reach.surface = true;
                 reach.caustics |= row.caustics;
+                reach.aside |= row.caustics;
             }
             continue;
         }
@@ -229,6 +249,7 @@ pub fn judge(
         );
         reach.surface |= near;
         if near && row.caustics {
+            reach.aside = true;
             // Receivers are the points of the box under the surface.
             reach.caustics |= box_in_frustum(
                 planes,
@@ -301,11 +322,13 @@ mod tests {
 
     const NONE: Reach = Reach::NONE;
 
-    /// Seen from outside: surface and caustics, no medium around the eye.
+    /// Seen from outside: surface and caustics, which its sides may show too,
+    /// and no medium around the eye.
     const SEEN: Reach = Reach {
         surface: true,
         caustics: true,
         underwater: false,
+        aside: true,
     };
 
     #[test]
@@ -350,7 +373,13 @@ mod tests {
     fn an_ocean_reaches_everywhere_and_a_river_by_its_published_reach() {
         let mut ocean = pool_row(Vec3::new(0.0, 0.0, 400.0), 5.0);
         ocean.shape[2] = 0.0;
-        assert_eq!(judged(&[ocean], 0.0), Reach::ALL);
+        // An ocean has no sides to look in through.
+        let aside = false;
+        let everywhere = Reach {
+            aside,
+            ..Reach::ALL
+        };
+        assert_eq!(judged(&[ocean], 0.0), everywhere);
 
         let behind = river_row(Vec3::new(0.0, 0.0, 100.0), 30.0);
         assert_eq!(judged(&[behind], 0.0), NONE);
@@ -367,7 +396,8 @@ mod tests {
         // An ocean below the eye's margin: seen, but the eye is out of it.
         let mut below = pool_row(Vec3::new(0.0, -50.0, 0.0), 5.0);
         below.shape[2] = 0.0;
-        assert_eq!(judged(&[below], 0.0), SEEN);
+        let aside = false;
+        assert_eq!(judged(&[below], 0.0), Reach { aside, ..SEEN });
         // A pool around the eye.
         let around = pool_row(Vec3::ZERO, 5.0);
         assert!(judged(&[around], 0.0).underwater);

@@ -1,6 +1,7 @@
 use crate::sun_reach::SunReach;
 use crate::{make_caustics_grid, make_top_grid, vec4_vbl, WaterSimPass, BLIT_WGSL};
 use bytemuck::Zeroable;
+use helio_frame_api::lighting::InputsOrder;
 use wgpu::util::DeviceExt;
 
 pub const WATER_SHORE_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
@@ -31,7 +32,7 @@ fn storage_read_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The surface's render pipeline from `vertex_entry`: the shared `fs_main`,
+/// The surface's render pipeline from a vertex entry and its buffers: the shared `fs_main`,
 /// no culling (the camera's side is decided per fragment), and its own depth
 /// so near swells hide far ones.
 fn surface_pipeline_for(
@@ -40,8 +41,8 @@ fn surface_pipeline_for(
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     label: &'static str,
-    vertex_entry: &'static str,
-    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    (vertex_entry, buffers): (&'static str, &[Option<wgpu::VertexBufferLayout<'_>>]),
+    constants: &[(&str, f64)],
 ) -> helio_core::shader::DeferredRender {
     helio_core::shader::create_render_pipeline_deferred(
         device,
@@ -57,7 +58,10 @@ fn surface_pipeline_for(
             fragment: Some(wgpu::FragmentState {
                 module: shader,
                 entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: None,
@@ -356,12 +360,16 @@ impl WaterSimPass {
             internal_height,
             surface_format,
             &crate::WaterSettings::default(),
+            InputsOrder::default(),
         )
     }
 
     /// The pass with the host's water settings ([`crate::WaterSettings`]):
     /// its caustic tiles' size, its underwater shafts and its wave update rate
     /// are fixed when it is built. The frame's shadow maps cut the sun.
+    /// `inputs`: whether the lighting of what lies under the water can read
+    /// its caustics ([`crate::WaterTransmissionPass`]); the surface adds them
+    /// where it cannot.
     pub fn new_for(
         device: &wgpu::Device,
         camera_buf: &wgpu::Buffer,
@@ -369,10 +377,19 @@ impl WaterSimPass {
         internal_height: u32,
         surface_format: wgpu::TextureFormat,
         settings: &crate::WaterSettings,
+        inputs: InputsOrder,
     ) -> Self {
         let size = [internal_width, internal_height];
         let sun = SunReach::maps(device);
-        Self::with_sun(device, camera_buf, size, surface_format, settings, sun)
+        Self::with_sun(
+            device,
+            camera_buf,
+            size,
+            surface_format,
+            settings,
+            inputs,
+            sun,
+        )
     }
 
     /// [`Self::new_for`] for a graph that draws no shadow maps
@@ -385,9 +402,18 @@ impl WaterSimPass {
         size: [u32; 2],
         surface_format: wgpu::TextureFormat,
         settings: &crate::WaterSettings,
+        inputs: InputsOrder,
     ) -> Self {
         let sun = SunReach::rays(device, queue);
-        Self::with_sun(device, camera_buf, size, surface_format, settings, sun)
+        Self::with_sun(
+            device,
+            camera_buf,
+            size,
+            surface_format,
+            settings,
+            inputs,
+            sun,
+        )
     }
 
     fn with_sun(
@@ -396,9 +422,18 @@ impl WaterSimPass {
         size: [u32; 2],
         surface_format: wgpu::TextureFormat,
         settings: &crate::WaterSettings,
+        inputs: InputsOrder,
         sun: SunReach,
     ) -> Self {
-        let mut pass = Self::build(device, camera_buf, size, surface_format, settings, sun);
+        let mut pass = Self::build(
+            device,
+            camera_buf,
+            size,
+            surface_format,
+            settings,
+            inputs,
+            sun,
+        );
         pass.reflection_scale = settings.reflection_scale.clamp(0.25, 1.0);
         pass.wave_update_interval =
             (settings.wave_update_rate > 0).then(|| 1.0 / settings.wave_update_rate as f32);
@@ -413,6 +448,7 @@ impl WaterSimPass {
         [internal_width, internal_height]: [u32; 2],
         surface_format: wgpu::TextureFormat,
         settings: &crate::WaterSettings,
+        inputs: InputsOrder,
         sun: SunReach,
     ) -> Self {
         // The near caustic tile's side; the deep one's is half.
@@ -1303,14 +1339,19 @@ impl WaterSimPass {
             },
         );
 
+        // A lighting that reads the frame's `transmission` has the caustics.
+        let surface_constants = [(
+            "ADD_CAUSTICS",
+            f64::from(u8::from(inputs == InputsOrder::AfterLighting)),
+        )];
         let surface_pipeline = surface_pipeline_for(
             &device,
             &render_pl_layout,
             &surface_shader,
             surface_format,
             "Water Surface Pipeline",
-            "vs_main",
-            &crate::surface_draws::vertex_buffers(),
+            ("vs_main", &crate::surface_draws::vertex_buffers()),
+            &surface_constants,
         );
         // The surfaces given as meshes: the same fragment stage and depth,
         // the vertices pulled from the surface pools (no vertex buffer).
@@ -1320,8 +1361,8 @@ impl WaterSimPass {
             &surface_shader,
             surface_format,
             "Water Surface Mesh Pipeline",
-            "vs_mesh",
-            &[],
+            ("vs_mesh", &[]),
+            &surface_constants,
         );
 
         let spray_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1674,6 +1715,7 @@ impl WaterSimPass {
             reflection_capture: None,
             reflection_scale: crate::WaterSettings::default().reflection_scale,
             water_in_view: crate::capture_schedule::WaterInView::new(),
+            seen: crate::surface_seen::SurfaceSeen::new(device),
             reach: crate::reach::Reach::ALL,
             wave_update_interval: None,
             skip_flat_ocean: true,

@@ -40,7 +40,7 @@ struct WaterPlaces {
     changes: array<vec4f, 4>,
     // x = how far the waves lean over (`OceanSpectrum::choppiness`) where they
     // are those of the wind that blows, and break as it makes them; 0 where they
-    // are an authored sea's.
+    // are an authored sea's. y = how high above the rest they run up a shore, m.
     waves:   vec4f,
 }
 

@@ -23,6 +23,11 @@ pub const WATER_CRUST_SNIPPET: helio_core::shader::ShaderSnippet =
 pub const WATER_PICK_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use water_pick", "../shaders/water_volume_pick.wgsl");
 
+/// The light that waves focus on the ground under them, read from its field:
+/// the surface and the transmission shaders share it.
+pub const WATER_CAUSTIC_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use water_caustic", "../shaders/water_caustic.wgsl");
+
 /// GPU water volume descriptor (256 bytes, 16-byte aligned).
 ///
 /// Defines a water volume's bounds, wave parameters, visual properties,

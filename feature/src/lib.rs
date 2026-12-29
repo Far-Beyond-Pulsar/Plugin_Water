@@ -28,6 +28,7 @@ mod reflection_capture;
 pub mod settings;
 mod sun_reach;
 mod surface_draws;
+mod surface_seen;
 pub use settings::{water_settings, WaterSettings};
 
 /// Changes a host makes to the built pass (`graph.offered(WATER_CONTROL)`): its
@@ -267,6 +268,8 @@ pub struct WaterSimPass {
     /// `prepare`: the spectrum and surface, the caustics and the medium
     /// around the eye.
     pub(crate) reach: reach::Reach,
+    /// Whether anybody sees the surface, and so whether its waves rest.
+    pub(crate) seen: surface_seen::SurfaceSeen,
     /// Seconds between wave field updates
     /// ([`WaterSettings::wave_update_rate`]); `None`: every frame.
     pub(crate) wave_update_interval: Option<f32>,
@@ -781,7 +784,6 @@ impl RenderPass for WaterSimPass {
         self.ocean_fft
             .set_trains(waves.map(|waves| self.places.trains(&waves, rounds)));
         let spectrum = self.ocean_fft.spectrum();
-        let leans = spectrum.trains.map_or(0.0, |_| spectrum.choppiness);
         let eye = ctx.camera_data.position_near;
         let near = glam::Vec3::new(eye[0], eye[1], eye[2]);
         let from = places::From {
@@ -792,8 +794,13 @@ impl RenderPass for WaterSimPass {
         let changed = ctx.try_value(self.io.changed);
         let changed = changed.as_deref().map_or(&[][..], |changed| &changed[..]);
         let changed = self.changes.prepare((ctx.device, ctx.queue), changed, from);
-        self.places
-            .prepare(ctx.queue, rounds, &changed, from, (margin_of, leans));
+        self.places.prepare(
+            ctx.queue,
+            rounds,
+            &changed,
+            from,
+            (margin_of, reach::waves(&spectrum)),
+        );
         self.reach = self
             .water_in_view
             .reach(rounds, &planes, ctx.world_origin, near, margin_of)
@@ -812,7 +819,18 @@ impl RenderPass for WaterSimPass {
         // Flat water (`WaterSettings::skip_flat_ocean`): the surface
         // scales every sample by the amplitude, so nothing reads it.
         let flat = self.skip_flat_ocean && !spray_live && self.water_in_view.still();
+        // Nor does anything while the land hides all of its surface, and it is
+        // the only way to what is under it (`surface_seen`).
+        let rests = self.seen.rests(
+            self.reach.surface
+                && !self.reach.underwater
+                && !self.reach.aside
+                && !spray_live
+                && !self.ocean_fft.needs_update(),
+        );
+        self.reach.caustics &= !rests;
         let ocean_read = !flat
+            && !rests
             && (self.reach.surface || self.reach.caustics || self.reach.underwater || spray_live);
         // With a wave update rate set, the fields hold between updates; a
         // frame that reads them again after nothing did updates them at once.
@@ -1641,6 +1659,7 @@ impl RenderPass for WaterSimPass {
                             self.places.buffer(),
                         );
                     }
+                    let queries = self.reach.surface.then(|| self.seen.queries()).flatten();
                     let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Water Surface"),
                         color_attachments: &color_attachments,
@@ -1655,7 +1674,7 @@ impl RenderPass for WaterSimPass {
                             stencil_ops: None,
                         }),
                         timestamp_writes: None,
-                        occlusion_query_set: None,
+                        occlusion_query_set: queries,
                         multiview_mask: None,
                     });
                     // The pass itself stays (it clears the surface depth the
@@ -1667,6 +1686,7 @@ impl RenderPass for WaterSimPass {
                         pass.set_bind_group(sun_reach::GROUP, &sun_bg, &[]);
                         pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
                         pass.set_index_buffer(self.top_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        self.seen.begin(&mut pass);
                         self.surface_draws.draw(&mut pass);
                         // Every volume whose surface is a mesh, in one draw: a
                         // vertex a pool index, each finding its volume by range.
@@ -1674,8 +1694,10 @@ impl RenderPass for WaterSimPass {
                             pass.set_pipeline(&self.surface_mesh_pipeline);
                             pass.draw(0..surface_index_count, 0..1);
                         }
+                        self.seen.end(&mut pass);
                     }
                     drop(pass);
+                    self.seen.ask(ctx.device, &mut cmds);
                     ctx.end_gpu_scope(&mut cmds, "Water: surface");
                 }
 

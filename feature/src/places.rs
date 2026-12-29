@@ -217,18 +217,18 @@ impl WaterPlaces {
 
     /// Writes the frame's places, and where the maps lie of the waters something
     /// was done to (`changed`). `margin_of` is how far the waves move the
-    /// surface of a volume with the given amplitude, and `leans` how far the
-    /// waves lean over where they are the wind's, or 0.
+    /// surface of a volume with the given amplitude, and `waves` what
+    /// [`reach::waves`](crate::reach::waves) says of them.
     pub fn prepare(
         &mut self,
         queue: &wgpu::Queue,
         rounds: &[RoundWater],
         changed: &[Mapped],
         from: From,
-        (margin_of, leans): (impl Fn(f32) -> f64, f32),
+        (margin_of, waves): (impl Fn(f32) -> f64, [f32; 2]),
     ) {
         let mut places = self.places(rounds, changed, from, margin_of);
-        places.waves[0] = leans;
+        places.waves[..2].copy_from_slice(&waves);
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&places));
     }
 

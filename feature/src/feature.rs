@@ -55,14 +55,23 @@ impl Feature for WaterFeature {
                     helio_frame_api::wind::request(build)?;
                     let traced = helio_light_api::shadows_traced(build.env);
                     let settings = crate::water_settings(build.env);
+                    let inputs = inputs_order(build.env);
                     let env = &*build.env;
                     let (device, camera, format) =
                         (env.device, env.camera_buffer, env.scene_format());
                     let (iw, ih) = env.internal_size();
                     let pass = if traced {
-                        WaterSimPass::traced(device, env.queue, camera, [iw, ih], format, &settings)
+                        WaterSimPass::traced(
+                            device,
+                            env.queue,
+                            camera,
+                            [iw, ih],
+                            format,
+                            &settings,
+                            inputs,
+                        )
                     } else {
-                        WaterSimPass::new_for(device, camera, iw, ih, format, &settings)
+                        WaterSimPass::new_for(device, camera, iw, ih, format, &settings, inputs)
                     };
                     build.graph.add_pass(Box::new(pass));
                     // Drawn over the lit scene and not in its depth: fog ends at it,

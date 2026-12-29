@@ -19,6 +19,15 @@ samples back to the unshifted scene. Water-column transmission uses
 Beer-Lambert extinction with view/sun inscatter. Crest scattering and shoreline
 travel-time waves contribute to the surface shading and breaking foam.
 
+Where the water ends it gives way to the scene behind it. A mesh surface does
+over the last 5 cm of its depth. A flat or round one does with distance
+(`water_shown`): waves run up and down ground no higher than they reach, and
+where a pixel is wider than that reach, which of its pixels lie under a crest
+is chance. There the ground shows as it is until the water is deeper than the
+waves reach, so low land behind a far beach, or a far terrain level that rounds
+it down to the sea's height, has no white specks. Near water is untouched, and
+so is any lake deeper than its waves, at any distance.
+
 Foam coverage combines Ultra-Water's three-band, depth-damped FFT Jacobian
 source with independent shoreline contact and authored shoreline-break sources;
 there is no extra normal-steepness crest source. The volume maps
@@ -46,6 +55,13 @@ fixed-point steps to undo horizontal chop. Half-resolution shafts also use LOD
 receiver points per pixel. Their depth/caustic boundary therefore keeps the
 same vertical field while accepting the small horizontal-chop approximation.
 
+The waves and their caustics rest while nobody sees them. `reach.rs` drops them
+where no water is in the view's frustum; where it is but land hides all of it
+(inland on a planet with a sea, nearly always), the surface draw's occlusion
+query says so two or three frames later (`surface_seen.rs`), and they are then
+updated in one frame of eight. A tank whose floor shows through its side is
+never rested.
+
 The 12 m FFT slope band generates repeatable area-ratio caustics from
 refracted triangle splats. A cubic B-spline samples the slope field, 4x MSAA
 preserves thin fold coverage, and additive splatting sums overlapping light;
@@ -53,13 +69,24 @@ sun below the horizon yields the neutral multiplier 1. The near target is
 512² RGBA16Float with the 1.5 m slice in R. The deep target is 256² RGBA16Float
 with the 4 m slice in R and 10 m slice in G. Each target owns a complete
 repeatable mip chain: 10 levels for near and 9 for deep. Consumers choose LOD
-from projected footprint using the corresponding target's texel scale. The
+from projected footprint using the corresponding target's texel scale
+(`water_caustic.wgsl`). The footprint is worked out from the view and not taken
+from the neighbouring pixels: beside a submerged pixel there may be dry land,
+which a shader leaves early, and a screen-space difference to it is undefined.
+The
 water surface, deferred receivers under the global ocean, and half-resolution
 underwater shafts sample these same textures. Deferred and water consumers use
 the world-origin phase reduced in f64 to the 12 m period; the legacy 270 m
 volume phase is not reused. Underwater shafts march depth at half resolution,
 include the caustics field for submerged samples, and use a four-tap
 depth-aware upsample in the full-resolution medium composite.
+
+What the field adds to the ground is sunlight, counted once. The frame's
+`transmission` (`transmission.wgsl`) holds the sun's radiance in the water
+times the field's gain over 1, the ground's colour, the way it faces and the
+sun's visibility, and the deferred lighting adds it. The surface adds caustics
+itself (`ADD_CAUSTICS`) only where lighting runs before the frame's inputs
+(forward), so no pipeline has them twice.
 
 Breaker spray uses a deterministic packed set of up to 150,000 emitters sampled
 uniformly from authored shore-map texels where water depth is 0.3–3.2 m and
