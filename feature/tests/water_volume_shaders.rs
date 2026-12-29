@@ -36,16 +36,19 @@ fn the_water_shaders_validate_with_the_volume_row() {
         ),
         ("spray.wgsl", include_str!("../shaders/spray.wgsl")),
         (
-            "transmission.wgsl",
-            include_str!("../shaders/transmission.wgsl"),
-        ),
-        (
             "surface_draws.wgsl",
             include_str!("../shaders/surface_draws.wgsl"),
         ),
     ] {
         validate(name, text, &volume_only);
     }
+    let mut with_sun = volume_only.to_vec();
+    with_sun.extend([atmosphere, WATER_SKY_SNIPPET]);
+    validate(
+        "transmission.wgsl",
+        include_str!("../shaders/transmission.wgsl"),
+        &with_sun,
+    );
     validate(
         "underwater_fog.wgsl",
         include_str!("../shaders/underwater_fog.wgsl"),

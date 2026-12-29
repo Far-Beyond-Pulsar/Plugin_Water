@@ -272,6 +272,10 @@ fn water_surface_at(world_xz: vec2f) -> f32 {
     return water_surface_height_at(world_xz, 1.0, false, 4u);
 }
 
+/// Whether the surface adds the caustics: where what lies under it was lit
+/// before the frame's `transmission` was there to read (forward).
+override ADD_CAUSTICS: bool = false;
+
 /// Caustic light landing on a submerged point.
 ///
 /// Sample the shared 12 m FFT caustics fields at the receiver's world position.
@@ -1329,7 +1333,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // half strength: the field is a direct-light multiplier in Ultra-Water
     // (mean 1), and added on top of the already fully lit seabed it reads as a
     // bright web far harder than the reference does.
-    if !helio_is_sky(scene_depth) {
+    if ADD_CAUSTICS && !helio_is_sky(scene_depth) {
         let scene_pos = helio_world_from_depth(cameras[0].view_proj_inv, refract_uv, scene_depth);
         refracted += water_caustics(scene_pos, vol, refract_uv) * 0.5;
     }

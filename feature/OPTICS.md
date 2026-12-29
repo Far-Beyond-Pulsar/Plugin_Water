@@ -70,6 +70,13 @@ volume phase is not reused. Underwater shafts march depth at half resolution,
 include the caustics field for submerged samples, and use a four-tap
 depth-aware upsample in the full-resolution medium composite.
 
+What the field adds to the ground is sunlight, counted once. The frame's
+`transmission` (`transmission.wgsl`) holds the sun's radiance in the water
+times the field's gain over 1, the ground's colour, the way it faces and the
+sun's visibility, and the deferred lighting adds it. The surface adds caustics
+itself (`ADD_CAUSTICS`) only where lighting runs before the frame's inputs
+(forward), so no pipeline has them twice.
+
 Breaker spray uses a deterministic packed set of up to 150,000 emitters sampled
 uniformly from authored shore-map texels where water depth is 0.3–3.2 m and
 signed coast distance is at most 150 m, matching Ultra-Water's surf-zone

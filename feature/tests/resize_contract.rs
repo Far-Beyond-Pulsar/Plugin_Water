@@ -217,6 +217,7 @@ fn the_water_graph_runs_across_a_resize() {
                 24,
                 wgpu::TextureFormat::Rgba8Unorm,
                 &settings,
+                helio_frame_api::lighting::InputsOrder::default(),
             )));
             graph.add_pass(Box::new(PreAaDepthConsumer::new()));
             graph.lock(32, 24);
