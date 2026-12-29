@@ -52,6 +52,7 @@ impl Feature for WaterFeature {
                 "Passes: Overlays",
                 "Simulates and draws water volumes.",
                 |build| {
+                    helio_frame_api::wind::request(build)?;
                     let traced = helio_light_api::shadows_traced(build.env);
                     let settings = crate::water_settings(build.env);
                     let inputs = inputs_order(build.env);

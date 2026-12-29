@@ -67,6 +67,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         settling: |_| false,
     });
 
+    // The waves that the weather's wind raises.
+    p.add(ScenePayloadRegistration {
+        origin: p.origin(),
+        key: helio_pass_water_sim::WATER_WAVES.key(),
+        publish: water_component::sea::publish_waves,
+        settling: |_| false,
+    });
+
     // What other plugins did to their water.
     p.add(ScenePayloadRegistration {
         origin: p.origin(),

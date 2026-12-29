@@ -8,9 +8,8 @@
 //! volumes into the leading rows of `"water_volumes"`, which the water
 //! simulation, surface and caustics read (Pulsar-Native#1035, Phase 4).
 //!
-//! The wind on a volume is the level's global wind (the foliage plugin's
-//! `WindComponent`, placed over the row by the join) unless it opts out
-//! (`use_global_wind` off). Waves move on the renderer's frame clock, so water
+//! The wind on a volume is the level's, with its gusts (`pulsar_air`; the pass
+//! reads the frame's), unless it opts out (`use_global_wind` off). Waves move on the renderer's frame clock, so water
 //! freezes with a paused game or a viewport whose Realtime is off
 //! (Pulsar-Native#1065). The sun that lights the water is the lights' primary
 //! sun (the first of `helio_light_api::DIRECTIONAL_LIGHTS`), which the join
@@ -30,6 +29,10 @@ use std::sync::Arc;
 pub const WATER_VOLUME_CLASS_NAME: &str = "WaterVolumeComponent";
 /// The SceneDB asset kind of a `.watersurface` file (`helio_water_api::surface`).
 pub const WATER_SURFACE_ASSET_KIND: &str = "pulsar.water.surface";
+
+/// The `wave_amplitude` that is the whole of the waves
+/// (`water_surface_shared.wgsl`'s `OCEAN_REFERENCE_AMPLITUDE`).
+const ALL_WAVES: f32 = 0.5;
 
 /// Which loaded surface file a volume's surface pools hold: the content id
 /// SceneDB interns their GPU copy under (zero without one).
@@ -116,10 +119,19 @@ pub struct WaterVolumeComponent {
     pub surface_behind: f32,
 
     // ── Waves ───────────────────────────────────────────────────────────
-    /// How high the waves stand. A bounded volume's rise and fall this many
-    /// metres, held to the headroom within `size` so that they never leave
-    /// it. An unbounded one is a share of the open sea's spectrum: 0.5 is that
-    /// sea whole, its largest waves several metres high, and 0.05 a calm one.
+    /// Where the sky's weather is simulated, the waves are those that its wind
+    /// raises on this water: higher the longer it blows and the wider the water
+    /// is, with a swell when it drops. `wave_amplitude` is then how much of
+    /// them there is, 0.5 being all.
+    #[property(category = "Waves")]
+    pub follows_weather: bool,
+    /// How high this water's waves are of the level's highest while they follow
+    /// the weather ([`crate::sea`]). No level has it.
+    #[serde(skip)]
+    pub share: Option<f32>,
+    /// How much of the waves there are: 0.5 or more is all of them, 0.05 a
+    /// tenth and 0 a flat surface. Without a weather to follow they are those
+    /// of a sea in a fresh breeze, the largest several metres high.
     #[property(min = 0.0, max = 20.0, step = 0.05, category = "Waves")]
     pub wave_amplitude: f32,
     #[property(min = 0.0, max = 10.0, step = 0.01, category = "Waves")]
@@ -142,11 +154,13 @@ pub struct WaterVolumeComponent {
     pub wave_steepness: f32,
 
     // ── Wind ────────────────────────────────────────────────────────────
-    /// Blow in the level's global wind (World Settings). Off: this volume's
-    /// own wind (below) applies instead. A level without a global wind uses
-    /// each volume's own wind.
+    /// The level's wind blows on it, whose gusts cross the water. Off, or in a
+    /// level without a wind, this volume's own does (below), which has none.
     #[property(category = "Wind")]
     pub use_global_wind: bool,
+    /// Whether the level has no wind ([`crate::sea`] says so). No level has it.
+    #[serde(skip)]
+    pub is_windless: bool,
     /// Wind direction X, world XZ space. `[0, 0]` (both X and Z) = calm
     /// water. Same `[f32; 2]`-isn't-`Reflectable` reasoning as
     /// `wave_direction_x`/`_z` above.
@@ -155,8 +169,9 @@ pub struct WaterVolumeComponent {
     /// Wind direction Z, world XZ space.
     #[property(category = "Wind")]
     pub wind_direction_z: f32,
-    /// 0 = calm, ~1 = gentle ripples, ~5 = choppy.
-    #[property(min = 0.0, max = 10.0, step = 0.05, category = "Wind")]
+    /// Its speed, m/s: 0 is calm, 2 makes gentle ripples and 10 a choppy
+    /// surface.
+    #[property(min = 0.0, max = 40.0, step = 0.05, category = "Wind")]
     pub wind_strength: f32,
 
     // ── Visual ──────────────────────────────────────────────────────────
@@ -253,6 +268,8 @@ impl Default for WaterVolumeComponent {
             surface_indices: Arc::from([]),
             surface_reach: 0.0,
             surface_behind: 0.0,
+            follows_weather: true,
+            share: None,
             wave_amplitude: 0.5,
             wave_frequency: 0.3,
             wave_speed: 1.5,
@@ -263,6 +280,7 @@ impl Default for WaterVolumeComponent {
             // with no global wind): whitecaps and sun glitter assume a real
             // wind, so a calm default reads as glass.
             use_global_wind: true,
+            is_windless: false,
             wind_direction_x: 0.939_692_6,
             wind_direction_z: 0.342_020_15,
             wind_strength: 9.0,
@@ -297,6 +315,19 @@ impl Default for WaterVolumeComponent {
 }
 
 impl WaterVolumeComponent {
+    /// Whether its own wind blows on it.
+    pub fn has_own_wind(&self) -> bool {
+        !self.use_global_wind || self.is_windless
+    }
+
+    /// The wave amplitude that it is drawn with.
+    pub fn waves(&self) -> f32 {
+        match self.share {
+            None => self.wave_amplitude,
+            Some(share) => self.wave_amplitude.min(ALL_WAVES) * share,
+        }
+    }
+
     /// Draws a mesh as the surface; `key` names what it holds.
     pub fn set_surface(
         &mut self,

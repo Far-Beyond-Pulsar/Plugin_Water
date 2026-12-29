@@ -14,7 +14,6 @@ host-rows = ["dep:helio-components", "dep:pulsar_scenedb_derive", "dep:serde_jso
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-helio-foliage-api = { workspace = true }
 helio-scene-join = { workspace = true }
 helio-light-api = { workspace = true }
 helio-mats = { workspace = true }

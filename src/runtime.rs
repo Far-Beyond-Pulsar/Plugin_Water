@@ -2,14 +2,21 @@
 //! runtime contribution, grouped by the engine seam it plugs into.
 
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
+use pulsar_world_registry::{System, systems::COMPONENTS};
 use water_component::WaterVolumeComponent;
+
+/// The waves go on with the weather.
+const SEA: System =
+    System::new("pulsar.water.sea", water_component::sea::step).after(&[COMPONENTS]);
 
 /// Everything the water plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
-    p.components()
-        .class::<WaterVolumeComponent>(ClassSpec::default());
+    p.components().class::<WaterVolumeComponent>(ClassSpec {
+        systems: &[SEA],
+        ..ClassSpec::default()
+    });
 
     // ── Where water is ──────────────────────────────────────────────────────
 

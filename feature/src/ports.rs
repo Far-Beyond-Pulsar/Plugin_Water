@@ -2,7 +2,7 @@
 
 use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, Ports, Texture, Value};
 use helio_frame_api::lighting::sky::{SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_VIEW};
-use helio_frame_api::{color, depth, gbuffer, media};
+use helio_frame_api::{color, depth, gbuffer, media, wind};
 
 use crate::changes::{ChangedWater, CHANGED_WATERS, CHANGES};
 use crate::places::{PLACES, ROUND_WATERS};
@@ -27,6 +27,9 @@ pub(crate) struct WaterSimPorts {
     pub rounds: Opt<Value<Vec<RoundWater>>>,
     /// What was done to them.
     pub changed: Opt<Value<Vec<ChangedWater>>>,
+    pub waves: Opt<Value<crate::WaterWaves>>,
+    /// Zeros without one: still air.
+    pub wind: Port<Buffer>,
     pub lights: Port<Buffer>,
     pub surface_vertices: Port<Buffer>,
     pub surface_indices: Port<Buffer>,
@@ -66,6 +69,8 @@ impl Ports for WaterSimPorts {
         let volumes = io.scene(WATER_VOLUMES);
         let rounds = io.payload(ROUND_WATERS);
         let changed = io.payload(CHANGED_WATERS);
+        let waves = io.payload(crate::WATER_WAVES);
+        let wind = io.optional(wind::FRAME.name, wind::FRAME);
         let lights = io.scene(helio_light_api::SCENE_LIGHTS);
         let surface_vertices = io.scene(helio_water_api::SURFACE_VERTICES);
         let surface_indices = io.scene(helio_water_api::SURFACE_INDICES);
@@ -95,6 +100,8 @@ impl Ports for WaterSimPorts {
             volumes,
             rounds,
             changed,
+            waves,
+            wind,
             lights,
             surface_vertices,
             surface_indices,

@@ -1,7 +1,7 @@
-//! The water plugin's join over the engine's rows: water volumes, the
-//! lights' directional light and the foliage plugin's global wind reach the
-//! rows the water passes read. Placement and gating are read back from the join's outputs. Needs
-//! a GPU adapter (lavapipe works); skips without one.
+//! The water plugin's join over the engine's rows: water volumes and the
+//! lights' directional light reach the rows the water passes read. Placement
+//! and gating are read back from the join's outputs. Needs a GPU adapter
+//! (lavapipe works); skips without one.
 
 // The join harness is the engine's; not every test here uses every helper.
 #![allow(dead_code)]
@@ -12,7 +12,7 @@ use water_plugin as _;
 use std::sync::Arc;
 
 use engine_backend::scene::{
-    attachments, SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility,
+    SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments,
 };
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
@@ -23,7 +23,6 @@ use water_plugin::water_component::WaterVolumeComponent;
 
 // The kinds whose rows the water reads register their classes and joins
 // through their roots.
-use foliage_plugin as _;
 use lights_plugin as _;
 use meshes_plugin as _;
 
@@ -261,11 +260,10 @@ fn water_volumes_are_packed_into_the_leading_rows() {
 }
 
 /// Water (#1065): every placed volume takes the lights' directional light
-/// (oriented by its owner) as its sun, in place of an authored one,
-/// and the level's global wind unless it opts out.
+/// (oriented by its owner) as its sun, in place of an authored one, and says
+/// whether its own wind blows on it or the level's.
 #[test]
-fn water_takes_the_scenes_sun_and_the_global_wind() {
-    use foliage_component::WindComponent;
+fn water_takes_the_scenes_sun_and_says_whose_wind_it_has() {
     use lights_component::{LightComponent, LightType};
     let Some((device, queue)) = device() else {
         eprintln!("skipping: no GPU adapter available");
@@ -309,7 +307,7 @@ fn water_takes_the_scenes_sun_and_the_global_wind() {
     assert_eq!(
         rows[0].wind_params,
         [0.0, 1.0, 3.0, 0.0],
-        "no global wind: its own"
+        "the level's wind"
     );
     assert_eq!(rows[1].wind_params, [0.0, 1.0, 3.0, 1.0]);
 
@@ -342,39 +340,6 @@ fn water_takes_the_scenes_sun_and_the_global_wind() {
             row.sun_direction
         );
     }
-
-    // The global wind blows over the lake, not over the pond that opts out.
-    let breeze = place(&mut scene, "wind", at([0.0; 3]));
-    let wind = WindComponent {
-        direction: [3.0, 0.0, 0.0],
-        speed: 6.0,
-        ..Default::default()
-    };
-    let wind = pulsar_world_registry::attach_value(&mut scene.world, breeze, wind).unwrap();
-    let (rows, _) = water_rows(&mut join, &mut scene, &mut scene_join);
-    let strength = 6.0 * helio_pass_water_sim::scene_rows::WATER_WIND_STRENGTH_PER_SPEED;
-    assert_eq!(
-        rows[0].wind_params,
-        [1.0, 0.0, strength, 0.0],
-        "the global wind"
-    );
-    assert_eq!(rows[1].wind_params, [0.0, 1.0, 3.0, 1.0], "its own wind");
-    assert!(
-        rows[2..].iter().all(|row| row.wind_params == [0.0; 4]),
-        "unplaced rows stay zero"
-    );
-
-    // A calm global wind calms the lake; without one it has its own again.
-    scene.world.get_mut::<WindComponent>(wind).unwrap().speed = 0.0;
-    let (rows, _) = water_rows(&mut join, &mut scene, &mut scene_join);
-    assert_eq!(rows[0].wind_params[2], 0.0, "a calm global wind");
-    attachments::set_enabled(&mut scene.world, wind, false);
-    let (rows, _) = water_rows(&mut join, &mut scene, &mut scene_join);
-    assert_eq!(
-        rows[0].wind_params,
-        [0.0, 1.0, 3.0, 0.0],
-        "a disabled global wind"
-    );
 
     // The pond's own wind follows its edits; switching the light off leaves
     // the water without a sun.

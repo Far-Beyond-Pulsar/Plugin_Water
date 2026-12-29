@@ -58,8 +58,11 @@ pub use changes::{ChangedWater, CHANGED_WATERS, WATER_CHANGE_SNIPPET};
 pub use components::WaterVolumeRow;
 pub use components::WATER_VOLUMES;
 pub use gpu_types::*;
-pub use ocean_fft::{OceanSpectrum, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
-pub use places::{Extent, Lake, RoundWater, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET};
+pub use ocean_fft::{OceanSpectrum, WaveTrain, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
+pub use places::{
+    Extent, Lake, RoundWater, WaterWaves, WavesOf, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET,
+    WATER_WAVES,
+};
 pub use reactivity::WaterReactivityPass;
 pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
 pub use transmission::WaterTransmissionPass;
@@ -775,6 +778,11 @@ impl RenderPass for WaterSimPass {
         // (floating bodies' queries, the breaker and impact spray), skips them
         // (`reach`). The phase advances regardless.
         let planes = helio_core::depth::frustum_planes(ctx.camera_data.view_proj);
+        let rounds = ctx.try_value(self.io.rounds);
+        let rounds = rounds.as_deref().map_or(&[][..], |rounds| &rounds[..]);
+        let waves = ctx.try_value(self.io.waves);
+        self.ocean_fft
+            .set_trains(waves.map(|waves| self.places.trains(&waves, rounds)));
         let spectrum = self.ocean_fft.spectrum();
         let eye = ctx.camera_data.position_near;
         let near = glam::Vec3::new(eye[0], eye[1], eye[2]);
@@ -783,13 +791,16 @@ impl RenderPass for WaterSimPass {
             eye: ctx.world_origin + near.as_dvec3(),
         };
         let margin_of = |amplitude| reach::displacement_reach(&spectrum, amplitude);
-        let rounds = ctx.try_value(self.io.rounds);
-        let rounds = rounds.as_deref().map_or(&[][..], |rounds| &rounds[..]);
         let changed = ctx.try_value(self.io.changed);
         let changed = changed.as_deref().map_or(&[][..], |changed| &changed[..]);
         let changed = self.changes.prepare((ctx.device, ctx.queue), changed, from);
-        self.places
-            .prepare(ctx.queue, rounds, &changed, from, margin_of);
+        self.places.prepare(
+            ctx.queue,
+            rounds,
+            &changed,
+            from,
+            (margin_of, reach::waves(&spectrum)),
+        );
         self.reach = self
             .water_in_view
             .reach(rounds, &planes, ctx.world_origin, near, margin_of)
@@ -1386,6 +1397,7 @@ impl RenderPass for WaterSimPass {
                 let lights_buf = light_rows
                     .as_ref()
                     .map_or(&self.fallback_lights, |handle| &handle.buffer);
+                let wind = ctx.buffer(self.io.wind);
                 let zbin_buf = ctx.try_buffer(self.io.zbin_data);
                 let zbin_buf = zbin_buf.as_ref().unwrap_or(&self.fallback_zbin_data);
                 let sun = (
@@ -1614,6 +1626,10 @@ impl RenderPass for WaterSimPass {
                                 wgpu::BindGroupEntry {
                                     binding: 36,
                                     resource: sun_frame.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 37,
+                                    resource: wind.as_entire_binding(),
                                 },
                             ],
                         },
@@ -2033,6 +2049,9 @@ impl RenderPass for WaterSimPass {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod wind_on_water_tests;
 
 #[cfg(test)]
 mod surface_mesh_tests {

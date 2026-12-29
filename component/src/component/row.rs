@@ -7,16 +7,15 @@ use helio_pass_water_sim::GpuWaterVolume;
 impl WaterVolumeComponent {
     /// The water volume row for an unrotated, unscaled owner at the origin.
     /// The renderer places it with the owner's transform and writes the
-    /// scene's sun into `sun_direction` (zero here) and, unless the volume
-    /// opts out, the global wind into `wind_params` (whose `w` is 1 when
-    /// it does), and which row it came from into `source`.
+    /// scene's sun into `sun_direction` (zero here), and which row it came
+    /// from into `source`.
     pub fn local_gpu(&self) -> GpuWaterVolume {
         let [sx, sy, sz] = self.size;
         GpuWaterVolume {
             bounds_min: [-sx * 0.5, -sy * 0.5, -sz * 0.5, 0.0],
             bounds_max: [sx * 0.5, sy * 0.5, sz * 0.5, self.surface_height_offset],
             wave_params: [
-                self.wave_amplitude,
+                self.waves(),
                 self.wave_frequency,
                 self.wave_speed,
                 self.wave_steepness,
@@ -77,7 +76,7 @@ impl WaterVolumeComponent {
                 self.wind_direction_x,
                 self.wind_direction_z,
                 self.wind_strength,
-                if self.use_global_wind { 0.0 } else { 1.0 },
+                if self.has_own_wind() { 1.0 } else { 0.0 },
             ],
             // z: bounded (`water_volume_covers`); w: the surface is a mesh
             // (the join replaces the 1 with the volume's row + 1, where its
@@ -138,9 +137,14 @@ mod tests {
         assert_eq!(row.sun_direction, [0.0; 4], "the join writes the sun");
         let own = WaterVolumeComponent {
             use_global_wind: false,
-            ..component
+            ..component.clone()
         };
         assert_eq!(own.local_gpu().wind_params[3], 1.0);
+        let windless = WaterVolumeComponent {
+            is_windless: true,
+            ..component
+        };
+        assert_eq!(windless.local_gpu().wind_params[3], 1.0);
     }
 
     #[test]
