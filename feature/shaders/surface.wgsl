@@ -39,7 +39,7 @@
 //   7  viewport         uniform vec4f    (xy=px size, zw=1/size)
 //   8  depth_texture    texture_depth_2d (copy of the scene depth buffer)
 //   9  depth_sampler    sampler          (nearest, clamp)
-//   10 gbuffer_normal   texture_2d<f32>  (unused here)
+//   10 gbuffer_normal   texture_2d<u32>  (the surface under the water, for its caustics)
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<storage, read> volumes:        array<WaterVolume>;
@@ -51,7 +51,7 @@
 @group(0) @binding(7) var<uniform>        viewport:      vec4f;
 @group(0) @binding(8) var depth_texture:  texture_depth_2d;
 @group(0) @binding(9) var depth_sampler:  sampler;
-@group(0) @binding(10) var gbuffer_normal: texture_2d<f32>;
+@group(0) @binding(10) var gbuffer_normal: texture_2d<u32>;
 @group(0) @binding(11) var hiz_nearest:    texture_2d<f32>;
 @group(0) @binding(12) var ocean_slope_moments: texture_2d_array<f32>;
 @group(0) @binding(13) var water_changes: texture_2d_array<f32>;
@@ -339,7 +339,7 @@ fn water_caustics(scene_pos: vec3f, vol: WaterVolume, screen_uv: vec2f) -> vec3f
         at.xz + water.phase[2], depth_below, footprint) * max(vol.caustics_params.y, 0.0);
 
     let recv_n = helio_gbuffer_normal(
-        textureSampleLevel(gbuffer_normal, shared_samp, screen_uv, 0.0).xyz);
+        textureLoad(gbuffer_normal, vec2i(screen_uv * vec2f(textureDimensions(gbuffer_normal))), 0));
     let facing = clamp(dot(recv_n, water_up_here), 0.0, 1.0);
 
     return vec3f(gain) * facing * exp(-depth_below * 0.12);

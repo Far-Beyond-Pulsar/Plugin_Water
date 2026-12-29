@@ -138,7 +138,7 @@ impl WaterTransmissionPass {
                     },
                 ),
                 entry(6, texture(loaded)),
-                entry(7, texture(loaded)),
+                entry(7, texture(wgpu::TextureSampleType::Uint)),
                 entry(8, texture(loaded)),
             ],
         });
