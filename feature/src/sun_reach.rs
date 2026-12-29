@@ -164,6 +164,7 @@ fn surface_shader(rays: Option<helio_mats::MaterialBindingConfig>) -> (String, V
         helio_pass_hiz::HIZ_SNIPPET,
         crate::pipeline::WATER_SHORE_SNIPPET,
         helio_frame_api::lighting::sky::SKY_SNIPPET,
+        helio_frame_api::wind::SNIPPET,
         crate::pipeline::WATER_SKY_SNIPPET,
         helio_light_api::LIGHT_LIST_SNIPPET,
         helio_light_api::LIGHT_ZBINS_SNIPPET,

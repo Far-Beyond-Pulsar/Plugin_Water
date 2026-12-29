@@ -38,6 +38,10 @@ struct WaterPlaces {
     // row + 1 (0: no more), y = its first layer in the maps of that, zw = the
     // middle of those maps, on the water's.
     changes: array<vec4f, 4>,
+    // x = how far the waves lean over (`OceanSpectrum::choppiness`) where they
+    // are those of the wind that blows, and break as it makes them; 0 where they
+    // are an authored sea's.
+    waves:   vec4f,
 }
 
 struct WaterPlace {

@@ -17,8 +17,8 @@ gpu = [
     "dep:helio",
     "dep:helio-feature-api",
     "dep:helio-scene-join",
-    "dep:helio-foliage-api",
     "dep:helio-pass-water-sim",
+    "engine_backend/render",
     "helio-water-api/gpu",
     "helio_component/gpu",
     "pulsar_scenedb/gpu",
@@ -37,6 +37,9 @@ helio_component = { workspace = true }
 # Where its water is, which on a planet is round that.
 pulsar_liquids = { workspace = true }
 pulsar_gravity = { workspace = true }
+# The weather and the wind that raise its waves, and where the game is seen from.
+pulsar_air = { workspace = true }
+engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false }
 glam = { workspace = true }
 # The project root a volume's surface file is relative to, and the file's read.
 engine_state = { workspace = true }
@@ -50,7 +53,6 @@ wgpu = { workspace = true, optional = true }
 helio = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
-helio-foliage-api = { workspace = true, optional = true }
 helio-water-api = { path = "../api", default-features = false }
 helio-pass-water-sim = { workspace = true, optional = true }
 profiling = { workspace = true }

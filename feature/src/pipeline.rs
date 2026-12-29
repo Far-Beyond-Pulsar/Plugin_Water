@@ -703,6 +703,7 @@ impl WaterSimPass {
                 ),
                 storage_read_entry(35),
                 uniform_buffer_entry(36, helio_light_api::SUN_OCCLUSION_FRAME_BYTES),
+                uniform_buffer_entry(37, helio_frame_api::wind::FRAME_BYTES),
             ],
         });
         let fallback_sky_view_tex = device.create_texture(&wgpu::TextureDescriptor {

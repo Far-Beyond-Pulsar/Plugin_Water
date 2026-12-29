@@ -35,7 +35,7 @@ draw phases and api crates.
 - **Requires**: nothing. A project enables or disables the plugin in its
   `Pulsar.toml` (`[plugins]`); disabled, the kind is absent and the frame
   draws without it.
-- **Reads other kinds through**: `helio-foliage-api` (foliage); `helio-light-api` (lights); `helio-mesh-api` and `helio-mats` (the meshes and materials a traced sun ray meets, optional); the frame's sky contracts (`helio_frame_api::lighting::sky`: sky frame, sky view, aerial perspective). Its planar reflection is a mirrored capture view of the frame (`helio_core::view`): every feature the frame places at the capture's slots and phases draws in it, and water names none of them.
+- **Reads other kinds through**: `helio-light-api` (lights); `helio-mesh-api` and `helio-mats` (the meshes and materials a traced sun ray meets, optional); the frame's sky contracts (`helio_frame_api::lighting::sky`: sky frame, sky view, aerial perspective). Its planar reflection is a mirrored capture view of the frame (`helio_core::view`): every feature the frame places at the capture's slots and phases draws in it, and water names none of them.
 - **Its standalone hosts also compose**: `helio-pass-volumetric-fog` (fog); `helio-pass-gi` (gi); `helio-pass-flare, helio-pass-lens` (lens); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-asset-compat, helio-mesh-api, helio-mesh-host, helio-pass-forward-lit, helio-pass-vg, helio-vg-build, helio-vg-format, helio-vg-stream` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
@@ -48,6 +48,21 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.water_transmission` | Water: Caustics | Lighting-inputs slot, order 20 (builds nothing where lighting runs before the inputs) |
 | `helio.pass.water_sim` | Water: Simulate + Draw | Overlay phase drawer, order 30 |
 | `helio.pass.water_reactivity` | Water: TSR Reactivity | Transparent phase drawer, order 50 (builds only when the frame resolves temporally; runs only while the scene holds water) |
+
+## Waves and wind
+
+`water_component::sea` keeps the waves of every volume: a wind sea that grows with
+how fast, how long and over how much water the wind blows (JONSWAP, the Coastal
+Engineering Manual), and the swell of the winds before. The system `pulsar.water.sea`
+moves them on wherever the sky's weather is simulated, on a server too. The renderer
+has one field of waves (`ocean_fft.rs`), made of the two trains of the water where
+they are highest (`WATER_WAVES`); each volume shows its share of that height.
+
+The surface reads the frame's wind (`helio_frame_api::wind`): a gust steepens the
+ripples that no wave of the field shows (`water_blow`), and the wave field's own
+fold says what breaks (`water_breaking`), cut so that the white share is what is
+measured at that wind (Monahan and Muircheartaigh, 1980) from any distance. The guide
+is `rendering/waves` in the engine documentation.
 
 ## Sunlight on the surface
 

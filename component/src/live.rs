@@ -24,6 +24,7 @@ fn volume(look: &SurfaceLook) -> WaterVolumeComponent {
     WaterVolumeComponent {
         size: [1.0; 3],
         bounded: true,
+        follows_weather: false,
         wave_amplitude: look.ripples,
         water_color: look.color,
         extinction: look.extinction,

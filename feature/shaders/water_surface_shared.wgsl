@@ -86,6 +86,10 @@ fn shore_swell_scale() -> f32 {
 const OCEAN_REFERENCE_AMPLITUDE: f32 = 0.5;
 var<private> water_calm: f32 = 1.0;
 
+/// How high the ripples of the shortest cascade are of what they are in the
+/// mean wind: a gust raises them.
+var<private> water_ripple: f32 = 1.0;
+
 /// Makes `vol` the volume at hand: its place (`water`) and its waves.
 fn water_take(vol: WaterVolume) {
     water = water_place(vol);
@@ -93,11 +97,12 @@ fn water_take(vol: WaterVolume) {
 }
 
 fn shore_ocean_damp(world_xz: vec2f) -> vec4f {
-    if !water_has_shore() { return vec4f(water_calm); }
+    let calm = water_calm * vec4f(1.0, 1.0, 1.0, water_ripple);
+    if !water_has_shore() { return calm; }
     let depth = max(-shore_field(world_xz, 0).x, 0.0);
     let swell = smoothstep(2.0, 26.0, depth);
     let chop = smoothstep(0.0, 2.0, depth) * mix(0.55, 1.0, smoothstep(0.0, 10.0, depth));
-    return vec4f(swell, chop, chop, chop) * water_calm;
+    return vec4f(swell, chop, chop, chop) * calm;
 }
 
 /// Authored shallow-water trains on the shore map's travel-time and depth fields.

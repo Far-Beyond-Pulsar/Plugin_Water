@@ -17,7 +17,7 @@ use helio_core::graph::ports::{Buffer, Contract, Layout};
 use wgpu::util::DeviceExt;
 
 use crate::changes::{Mapped, MOST_WATERS};
-use crate::ocean_fft::CASCADE_LENGTHS;
+use crate::ocean_fft::{WaveTrain, CASCADE_LENGTHS};
 use crate::reach::Reach;
 use crate::MAX_SIM_VOLUMES;
 
@@ -79,6 +79,33 @@ pub struct Lake {
     pub half: DVec2,
 }
 
+/// The frame's waves, published by the host where it reckons them (from its
+/// weather). Without them the sea is the authored spectrum's. The fields are
+/// one for all the waters: these are the highest of them, and each volume's
+/// amplitude says what share of them it has.
+pub const WATER_WAVES: helio_core::PayloadContract<WaterWaves> =
+    helio_core::PayloadContract::new("helio.water.waves");
+
+/// The waves of one water.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterWaves {
+    /// Its volume's source row: which map they go over.
+    pub row: u32,
+    /// Those of the wind that blows, and the swell of the winds before it.
+    pub wind: WavesOf,
+    pub swell: WavesOf,
+}
+
+/// Waves of one origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WavesOf {
+    /// Significant height, m, and seconds from one to the next.
+    pub height: f32,
+    pub period: f32,
+    /// Which way they go, in the world.
+    pub toward: DVec3,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuRound {
@@ -96,6 +123,7 @@ struct GpuPlaces {
     patches: [[f32; 4]; CASCADE_LENGTHS.len()],
     rounds: [GpuRound; MAX_SIM_VOLUMES as usize],
     changes: [[f32; 4]; MOST_WATERS],
+    waves: [f32; 4],
 }
 
 /// Bytes of the buffer the snippet's `ocean_phase` is bound to. Zeroed, every
@@ -189,16 +217,18 @@ impl WaterPlaces {
 
     /// Writes the frame's places, and where the maps lie of the waters something
     /// was done to (`changed`). `margin_of` is how far the waves move the
-    /// surface of a volume with the given amplitude.
+    /// surface of a volume with the given amplitude, and `leans` how far the
+    /// waves lean over where they are the wind's, or 0.
     pub fn prepare(
         &mut self,
         queue: &wgpu::Queue,
         rounds: &[RoundWater],
         changed: &[Mapped],
         from: From,
-        margin_of: impl Fn(f32) -> f64,
+        (margin_of, leans): (impl Fn(f32) -> f64, f32),
     ) {
-        let places = self.places(rounds, changed, from, margin_of);
+        let mut places = self.places(rounds, changed, from, margin_of);
+        places.waves[0] = leans;
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&places));
     }
 
@@ -240,6 +270,29 @@ impl WaterPlaces {
             ];
         }
         places
+    }
+
+    /// `waves` as they go over the map of their water.
+    pub fn trains(&self, waves: &WaterWaves, rounds: &[RoundWater]) -> [WaveTrain; 2] {
+        let map = match rounds.iter().find(|round| round.row == waves.row) {
+            None => DQuat::IDENTITY,
+            Some(round) => match round.extent {
+                Extent::Lake(lake) => lake.rotation,
+                Extent::Mesh(rotation) => rotation,
+                Extent::Sea => {
+                    let sea = self.seas.iter().find(|sea| sea.row == waves.row);
+                    sea.map_or(DQuat::IDENTITY, |sea| sea.rotation)
+                }
+            },
+        };
+        [waves.wind, waves.swell].map(|waves| {
+            let on_map = map.inverse() * waves.toward;
+            WaveTrain {
+                height: waves.height,
+                period: waves.period,
+                toward_degrees: on_map.z.atan2(on_map.x).to_degrees() as f32,
+            }
+        })
     }
 
     /// Where the maps of what was done to a round water lie on its own map.
