@@ -643,6 +643,22 @@ fn water_shore_factor(path: f32, vol: WaterVolume) -> f32 {
     return smoothstep(0.0, fade, path);
 }
 
+/// How much of the water is there to see at a pixel `pixel` metres wide, over
+/// ground `depth` metres under it: 1 up close.
+///
+/// Waves run up and down whatever ground lies no higher than they reach. Up
+/// close that is the wet edge of a beach. Where a pixel is wider than their
+/// reach it holds all of it, wet and dry, and the ground there is drawn no
+/// finer than the pixel either: which of its pixels lie under a crest is
+/// chance, and each would be a white speck on dry land. So with distance the
+/// ground is shown as it is until the water is deeper than the waves reach.
+/// A lake deeper than that keeps its water at any distance.
+fn water_shown(depth: f32, pixel: f32, vol: WaterVolume) -> f32 {
+    let reach = max(water_wave_amplitude(vol) * 3.0, 0.5);
+    let deep = smoothstep(0.5 * reach, 1.5 * reach, depth);
+    return mix(1.0, deep, smoothstep(0.25, 1.0, pixel / reach));
+}
+
 /// The depth (m) of water a shore's contact foam reaches, and how steeply a
 /// shore usually goes down.
 const WATER_CONTACT_FOAM: f32 = 0.35;
@@ -1382,8 +1398,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     // ── Foam ─────────────────────────────────────────────────────────────────
     let shore = shore_wave(in.surface_xz);
-    var foam_source = water_foam(max(refr_z - view_z, 0.0),
-        2.0 * view_z * viewport.w / cameras[0].proj[1][1], in.surface_xz, vol);
+    let pixel = 2.0 * view_z * viewport.w / cameras[0].proj[1][1];
+    var foam_source = water_foam(max(refr_z - view_z, 0.0), pixel, in.surface_xz, vol);
     let shallow_depth = vol.shadow_params.w;
     // A mesh surface's depth at this pixel: straight down to the scene behind
     // it (the bed or the bank), so shallows and the edge follow the ground at
@@ -1446,21 +1462,25 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let foam_brightness = select(0.85, vol.reflection_refraction.w, vol.reflection_refraction.w > 0.0);
     let foam_color = foam_albedo * foam_brightness * foam_light * (0.94 + foam.billow * 0.12);
     color = mix(color, foam_color, foam.coverage * mix(0.8, 1.0, foam_solid));
-    // A mesh surface dissolves into the bank: over its last few centimetres
-    // of depth it gives way to the scene behind it, unrefracted and unlit by
-    // the water, so the shoreline is where the ground meets it, with no edge.
-    if water_volume_is_mesh(vol) {
-        let behind = textureSampleLevel(scene_color, shared_samp, screen_uv, 0.0).rgb;
-        color = mix(behind, color, smoothstep(0.0, WATER_MESH_EDGE_FADE, mesh_depth));
-    }
-
-
     // The air between the eye and the surface, as the ground beside it has.
     if sky_frame.planet.w >= 0.5 {
         let km = distance(in.world_pos, cameras[0].position_near.xyz) * 0.001;
         let air = aerial_perspective_at(sky_aerial, shared_samp, screen_uv, km, sky_aerial_reach(sky_frame));
         let through = aerial_transmittance_at(sky_aerial_transmittance, shared_samp, screen_uv, km, sky_aerial_reach(sky_frame));
         color = color * through + air.rgb;
+    }
+
+    // Where the water ends it gives way to the scene behind it, unrefracted and
+    // unlit by the water (that has its own air already): a mesh surface over
+    // the last few centimetres of its depth, so the shoreline is where the
+    // ground meets it, with no edge, and any other as `water_shown` says.
+    var shown = smoothstep(0.0, WATER_MESH_EDGE_FADE, mesh_depth);
+    if !water_volume_is_mesh(vol) {
+        shown = water_shown(path_direct * max(-dot(view_dir, water_up_here), 0.0), pixel, vol);
+    }
+    if shown < 1.0 {
+        let behind = textureSampleLevel(scene_color, shared_samp, screen_uv, 0.0).rgb;
+        color = mix(behind, color, shown);
     }
 
     return vec4f(color, 1.0);

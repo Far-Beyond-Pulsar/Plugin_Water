@@ -19,6 +19,15 @@ samples back to the unshifted scene. Water-column transmission uses
 Beer-Lambert extinction with view/sun inscatter. Crest scattering and shoreline
 travel-time waves contribute to the surface shading and breaking foam.
 
+Where the water ends it gives way to the scene behind it. A mesh surface does
+over the last 5 cm of its depth. A flat or round one does with distance
+(`water_shown`): waves run up and down ground no higher than they reach, and
+where a pixel is wider than that reach, which of its pixels lie under a crest
+is chance. There the ground shows as it is until the water is deeper than the
+waves reach, so low land behind a far beach, or a far terrain level that rounds
+it down to the sea's height, has no white specks. Near water is untouched, and
+so is any lake deeper than its waves, at any distance.
+
 Foam coverage combines Ultra-Water's three-band, depth-damped FFT Jacobian
 source with independent shoreline contact and authored shoreline-break sources;
 there is no extra normal-steepness crest source. The volume maps
