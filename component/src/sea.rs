@@ -264,10 +264,13 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         }
     }
     let seconds = f64::from(ctx.delta_seconds).max(0.0);
-    go_on(&mut *ctx.world, seconds);
+    // The editor steps it only when something changed.
+    let asks = !ctx.runtime.kind().is_playing();
+    go_on(&mut *ctx.world, seconds, asks);
 }
 
-fn go_on(world: &mut World, seconds: f64) {
+/// `seconds` later. It `asks` for the weather at once, or when it is time.
+fn go_on(world: &mut World, seconds: f64, asks: bool) {
     let follow: Vec<(Entity, Place)> = placed(world)
         .filter(|placed| placed.volume.follows_weather && !placed.mesh)
         .map(|placed| (placed.instance, placed.place))
@@ -284,7 +287,7 @@ fn go_on(world: &mut World, seconds: f64) {
     let mut seas: Vec<(Entity, Raised)> = Vec::new();
     for (instance, place) in follow {
         let was = world.get::<Raised>(instance).map(|raised| *raised);
-        let is_time = was.is_none_or(|was| was.since + seconds >= ASKED_EVERY);
+        let is_time = asks || was.is_none_or(|was| was.since + seconds >= ASKED_EVERY);
         let mut raised = match (was, is_time) {
             (Some(was), false) => Raised {
                 since: was.since + seconds,
