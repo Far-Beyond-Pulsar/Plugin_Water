@@ -115,8 +115,13 @@ fn water_sea(world_xz: vec2f) -> WaterSea {
         let crest = water_bed_depth(vec4f(water_out(world_xz + wave.direction * behind, 0.0), 1.0));
         let begins = 0.2 + 0.1 * wave.early;
         wave.curl = max((wave.first_train.x / max(crest, 0.05) - begins) / SHORE_CURL_TAKES, 0.0);
-        // The lip is clear water until it falls in.
-        wave.foam *= 1.0 - 0.7 * smoothstep(0.0, 0.3, wave.curl) * (1.0 - smoothstep(0.7, 1.1, wave.curl));
+        // The lip is clear water until it falls in. Then the water before the crest
+        // is white where it fell, and stays so as the rest of the wave breaks.
+        wave.foam *= 1.0 - 0.7 * smoothstep(0.0, 0.3, wave.curl) * (1.0 - smoothstep(0.7, 1.0, wave.curl));
+        let fell = smoothstep(0.75, 1.0, wave.curl) * exp(-0.8 * max(wave.curl - 1.0, 0.0))
+            * smoothstep(SHORE_CURLS_FROM, SHORE_CURLS_WHOLE, wave.first_train.x);
+        let phase = shore_phase(wave);
+        wave.foam = max(wave.foam, fell * smoothstep(-1.5, -0.9, phase) * (1.0 - smoothstep(0.1, 0.8, phase)));
     }
     return WaterSea(depth, calm * kept, wave);
 }
@@ -202,6 +207,9 @@ fn shore_wave(surf: Surf) -> ShoreWave {
 const SHORE_CURL_TAKES: f32 = 0.12;
 /// The least amplitude, m, of a wave that curls.
 const SHORE_CURLS_FROM: f32 = 0.2;
+/// The amplitude, m, from which on it curls in full: along a crest that gets lower
+/// the lip thins out.
+const SHORE_CURLS_WHOLE: f32 = 0.65;
 /// The phase where the lip ends, those where it begins behind and before it, and
 /// how far (of the amplitude) it is thrown, falls, and the face under it is
 /// hollowed.
@@ -215,9 +223,18 @@ const SHORE_FACE_HOLLOW: f32 = 2.4;
 /// none of a small wave, of one whose lip has fallen in, or too far off.
 fn shore_curls(wave: ShoreWave, cell_size: f32) -> f32 {
     if wave.curl <= 0.0 { return 0.0; }
-    return smoothstep(SHORE_CURLS_FROM, 0.4, wave.first_train.x)
-        * (1.0 - smoothstep(1.0, 1.3, wave.curl))
-        * (1.0 - smoothstep(0.1, 0.2, cell_size * wave.first_train.y));
+    return smoothstep(SHORE_CURLS_FROM, SHORE_CURLS_WHOLE, wave.first_train.x)
+        * (1.0 - smoothstep(1.0, 1.9, wave.curl))
+        * (1.0 - smoothstep(0.07, 0.15, cell_size * wave.first_train.y));
+}
+
+/// How much of what is seen at a place is the lip, 0 to 1.
+fn shore_lip(wave: ShoreWave, cell_size: f32) -> f32 {
+    let curls = shore_curls(wave, cell_size);
+    if curls <= 0.0 { return 0.0; }
+    let phase = shore_phase(wave);
+    return curls * smoothstep(0.0, 0.3, wave.curl)
+        * smoothstep(-1.2, SHORE_LIP_BEGINS.y, phase) * (1.0 - smoothstep(0.3, SHORE_LIP_BEGINS.x, phase));
 }
 
 /// How far the curl of a crest moves the surface at `phase` of the wave, along its

@@ -1350,6 +1350,9 @@ fn water_refracted_uv(uv: vec2f, offset: vec2f, lens: vec2f) -> vec2f {
     return clamp(uv + clamp(offset, -limit, limit) * lens, vec2f(0.001), vec2f(0.999));
 }
 
+/// How much water there is to look through at the lip of a wave, of its amplitude.
+const WATER_LIP_BODY: f32 = 6.0;
+
 fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
@@ -1447,7 +1450,13 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let path_offset = water_path_length(refract_uv, in.world_pos, vol);
     // Through a falling sheet the light passes its thickness, not all that is
     // between it and the wall.
-    let path = mix(mix(path_direct, path_offset, valid_refract), in.depth, falling);
+    var path = mix(mix(path_direct, path_offset, valid_refract), in.depth, falling);
+    // A lip is water over the wave's own face, not over the sand that the frame has
+    // behind it: what comes through it is the light of a wave's body.
+    let lip = shore_lip(sea.wave, in.cell_size);
+    path = max(path, lip * WATER_LIP_BODY * sea.wave.first_train.x);
+    // How far its underside looks down, where the sky does not light it.
+    let hangs = lip * smoothstep(0.1, -0.4, dot(normal, water_up_here));
 
     var refracted = textureSampleLevel(scene_color, shared_samp, refract_uv, 0.0).rgb;
 
@@ -1519,8 +1528,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // sunlight.
     let inscatter     = vol.water_color.rgb * (water_sky_ambient(light_dir) + suns.in_water) + own_light;
     let sss = vol.water_color.rgb * suns.crests;
-    let through_water = refracted * transmittance
-        + (inscatter + sss) * (1.0 - transmittance);
+    let body = (inscatter * (1.0 - 0.6 * hangs) + sss * (1.0 - 0.5 * hangs)) * (1.0 - transmittance);
+    let through_water = refracted * transmittance * (1.0 - hangs) + body;
 
     // ── Reflection ───────────────────────────────────────────────────────────
     var reflected_ray = reflect(view_dir, normal);
@@ -1530,7 +1539,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
         let under = max(0.02 - dot(reflected_ray, water_up_here), 0.0);
         reflected_ray = normalize(reflected_ray + water_up_here * under);
     }
-    let reflected     = water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol);
+    // (From under the lip it is the wave's face that is mirrored.)
+    let reflected     = mix(water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol), body, hangs);
 
     // Fade the reflection into the shoreline, otherwise the contact with
     // geometry reads as a hard analytic line.
@@ -1538,7 +1548,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let mirrors = 1.0 - crust;
     let fresnel = water_fresnel(normal, view_dir, alpha) * water_shore_factor(path, vol) * mirrors;
     var color   = mix(through_water, reflected, fresnel)
-                + mirrors * suns.glare;
+                + mirrors * (1.0 - hangs) * suns.glare;
 
     // ── Foam ─────────────────────────────────────────────────────────────────
     let local_lighting = water_local_lighting(
