@@ -210,18 +210,17 @@ fn water_wave_variance() -> f32 {
 /// Fragment-stage slope sampling follows the true screen-space footprint, as
 /// in Ultra-Water's implicit texture() lookups. The displaced mesh cell size
 /// only controls geometric displacement; using it here overfilters fine waves
-/// across large triangles.
-fn water_total_normal_fragment(world_xz: vec2f) -> vec3f {
+/// across large triangles. `sea`: what `water_sea` says of that place.
+fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea) -> vec3f {
     var total_slope = vec2f(0.0);
-    let shore_damp = shore_ocean_damp(world_xz);
     for (var i = 0u; i < 4u; i++) {
         let patch_size = OCEAN_PATCH_SIZES[i];
         let uv = water_tiling_xz(world_xz, i) / patch_size;
         total_slope += textureSample(ocean_slope_moments, water_samp, uv, i).xy
-            * shore_damp[i];
+            * sea.damp[i];
     }
     total_slope += water_change_slope(world_xz);
-    total_slope += shore_wave(world_xz).slope;
+    total_slope += sea.wave.slope;
     return water_turn(world_xz) * normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
 }
 
@@ -710,7 +709,7 @@ fn water_shore_factor(path: f32, vol: WaterVolume) -> f32 {
 /// chance, and each would be a white speck on dry land. So with distance the
 /// ground is shown as it is until the water is deeper than the waves reach.
 /// A lake deeper than that keeps its water at any distance. `kept`: the share of
-/// their height that the waves have there (`shore_ocean_damp`).
+/// their height that the waves have there (`WaterSea::damp`).
 fn water_shown(depth: f32, pixel: f32, kept: f32) -> f32 {
     let reach = max(ocean_phase.waves.y * kept, 0.5);
     let deep = smoothstep(0.5 * reach, 1.5 * reach, depth);
@@ -729,12 +728,13 @@ fn water_foam(
     view_depth_difference: f32,
     pixel: f32,
     world_xz: vec2f,
+    sea: WaterSea,
     vol: WaterVolume,
 ) -> f32 {
     // Match OceanSurface's uFoam.z (.35 m) contact film. Use view-depth
     // separation rather than slant ray length, and gate it to the bathymetric
     // shallows so props and deep water do not acquire a white frill.
-    let depth_below = max(water_depth_told(world_xz), 0.0);
+    let depth_below = max(sea.depth, 0.0);
     let shallow = 1.0 - smoothstep(2.0, 6.0, depth_below);
     // Far off a pixel is wider than the film. It then holds the film's share
     // of all the depths it covers, spread over them: one pixel in several, as
@@ -745,7 +745,6 @@ fn water_foam(
 
     if ocean_phase.waves.x > 0.0 { return contact; }
     var jacobian = 0.0;
-    let cascade_damp = shore_ocean_damp(world_xz);
     // Ultra-Water aggregates each cascade around the neutral Jacobian value
     // 1.0, weighting it by the same depth damping as its geometric spectrum.
     // Cascade 3 is capillary-only: retain it in the normal/roughness path,
@@ -754,7 +753,7 @@ fn water_foam(
         let patch_size = OCEAN_PATCH_SIZES[cascade];
         let uv = water_tiling_xz(world_xz, cascade) / patch_size;
         let band_jacobian = textureSample(ocean_displacement, water_samp, uv, cascade).w;
-        jacobian += mix(1.0, band_jacobian, cascade_damp[cascade]);
+        jacobian += mix(1.0, band_jacobian, sea.damp[cascade]);
     }
     jacobian -= 2.0;
     let spectral_foam = clamp((vol.water_color.w - jacobian) * vol.extinction.w, 0.0, 1.0);
@@ -1341,7 +1340,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let light_dir = normalize(vol.sun_direction.xyz);
 
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
-    var normal    = water_total_normal_fragment(in.surface_xz);
+    let sea       = water_sea(in.surface_xz);
+    var normal    = water_total_normal_fragment(in.surface_xz, sea);
     var falling   = 0.0;
     // Where the foam's pattern and the sun's glints are read: on the sheet,
     // where the water falls. (From above it is a line, all in one cell.)
@@ -1379,7 +1379,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     }
     let footprint = max(length(dpdx(pattern_xz)), length(dpdy(pattern_xz)));
     let screen_uv = in.position.xy * viewport.zw;
-    let cascade_damp = shore_ocean_damp(in.surface_xz);
+    let cascade_damp = sea.damp;
     let slope_variance = ocean_slope_variance(in.surface_xz, cascade_damp);
     let normal_dx = dpdx(normal);
     let normal_dy = dpdy(normal);
@@ -1447,9 +1447,9 @@ fn fs_above(in: VertexOutput) -> vec4f {
     }
 
     // ── Where there is foam ──────────────────────────────────────────────────
-    let shore = shore_wave(in.surface_xz);
+    let shore = sea.wave;
     let pixel = 2.0 * view_z * viewport.w / cameras[0].proj[1][1];
-    var foam_source = water_foam(max(refr_z - view_z, 0.0), pixel, in.surface_xz, vol);
+    var foam_source = water_foam(max(refr_z - view_z, 0.0), pixel, in.surface_xz, sea, vol);
     // The wind's own whitecaps. Far off they are a share of each pixel.
     var far_white = 0.0;
     if ocean_phase.waves.x > 0.0 && !water_volume_is_mesh(vol) {
@@ -1573,10 +1573,11 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let light_dir = normalize(vol.sun_direction.xyz);
     let ior_water = max(vol.sim_params.x, 1.0);
 
-    let normal    = -water_total_normal_fragment(in.surface_xz);
+    let sea       = water_sea(in.surface_xz);
+    let normal    = -water_total_normal_fragment(in.surface_xz, sea);
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
 
-    let cascade_damp = shore_ocean_damp(in.surface_xz);
+    let cascade_damp = sea.damp;
     let slope_variance = ocean_slope_variance(in.surface_xz, cascade_damp);
     let normal_dx = dpdx(normal);
     let normal_dy = dpdy(normal);
