@@ -59,6 +59,12 @@ moves them on wherever the sky's weather is simulated, on a server too. The rend
 has one field of waves (`ocean_fft.rs`), made of the two trains of the water where
 they are highest (`WATER_WAVES`); each volume shows its share of that height.
 
+`helio_water_api::waves` makes the two larger patches of that field without a graphics card, at the
+time that `water_component::clock` keeps, and `water_component::swell` gives them to what floats
+(`pulsar_liquids::Waves`). The renderer follows the same clock (`OceanFft::follow`). In an online game the server
+tells its players the time and the trains (`water_component::online`), and every machine makes the same surface.
+`feature/tests/ocean_waves_gpu.rs` holds the two against each other.
+
 The surface reads the frame's wind (`helio_frame_api::wind`): a gust steepens the
 ripples that no wave of the field shows (`water_blow`), and the wave field's own
 fold says what breaks (`water_breaking`), cut so that the white share is what is
@@ -128,9 +134,10 @@ the ground there, and it is headed as its object is.
 The component says where the water is twice, from one place: to whatever floats or
 swims in it (`pulsar_liquids`), and to the feature (`helio_pass_water_sim::ROUND_WATERS`, a
 payload with the centre in `f64`). Waves, foam and caustics are made on a flat map, for
-round water as for flat; `water_place.wgsl` lays the map on the sphere. The map rolls
-with the eye and is moved on after 64 m or 1% of the radius, its waves
-with it, so nothing is stretched near the eye on any side of the planet. Flat water has a curve of zero, so
+round water as for flat; `water_place.wgsl` lays the map on the sphere. The map begins
+under the eye and is moved on after 64 m or 1% of the radius, so nothing is stretched near the
+eye on any side of the planet. Where its waves begin follows from the place alone
+(`helio_water_api::chart`: the nearest of points about 300 km apart), so every machine has the same ones there. Flat water has a curve of zero, so
 one path draws both. The rings of the grid reach to the horizon seen from the eye's height.
 
 A surface given as a mesh (below) is not laid on the sphere: it keeps its shape, stands on the

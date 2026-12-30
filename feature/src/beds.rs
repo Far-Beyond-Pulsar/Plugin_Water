@@ -12,7 +12,7 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::DVec3;
 
-use crate::ocean_fft::{OceanSpectrum, CASCADE_LENGTHS};
+use crate::ocean_fft::OceanSpectrum;
 use crate::surf::Breakers;
 
 /// Points along each side of a map (`WATER_BED_SIDE`).
@@ -79,17 +79,10 @@ pub(crate) struct GpuBed {
 /// than their own longest wave.
 pub(crate) fn sea(spectrum: &OceanSpectrum) -> [[f32; 4]; 2] {
     let [wind, swell] = spectrum.peaks();
-    let shortest = |cascade: usize| {
-        // The length that divides it from the one before (`ocean_init.wgsl`).
-        let length = CASCADE_LENGTHS[cascade] / 6.0;
-        let begins = (std::f32::consts::TAU / length * 9.81).sqrt();
-        // Past its peak a wind's energy falls with the fifth power of the
-        // frequency: half of what is over one is within 2^(1/4) of it.
-        (2.0f32.powf(0.25) * begins).max(wind.0)
-    };
+    let [second, third, last] = spectrum.shorter_peaks();
     [
         [wind.0, swell.0, wind.1, swell.1],
-        [shortest(1), shortest(2), shortest(3), 0.0],
+        [second, third, last, 0.0],
     ]
 }
 
