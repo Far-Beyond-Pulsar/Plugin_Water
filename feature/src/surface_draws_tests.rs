@@ -1272,7 +1272,10 @@ fn waves_break_on_a_round_shore() {
             "{wet:?} {height} m up is not damp"
         );
         assert!(height < 0.6 || wet[2] == 0.0, "{wet:?} {height} m up");
-        assert!(!(0.0..0.1).contains(&height) || wet[2] > 0.9, "{wet:?} at {height}");
+        assert!(
+            !(0.0..0.1).contains(&height) || wet[2] > 0.9,
+            "{wet:?} at {height}"
+        );
     }
     let moved = wet([-48, -72], 20.0, 0.6);
     for (was, is) in times[0].iter().zip(&moved) {

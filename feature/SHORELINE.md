@@ -48,19 +48,6 @@ count is reduced when the device's storage-binding or buffer-size limits
 require it; `WaterSimPass::effective_spray_emitter_count()` returns the bound
 count. An empty surf zone binds one inert dummy row and draws no breakers.
 
-The water pass publishes `water_shore_fields` and `water_shore_params` for the
-voxel terrain material bridge. `ChunkPass` declares both as graph reads, so its
-terrain draw is ordered after the field producer. The bridge samples the same
-shore elevation, coast direction, and eikonal travel direction to animate a
-land-side run-up film, foam edge, wet darkening, and roughness change. Swash
-uses the same clock and travel-time/front fields as the water; its spatial
-phase noise is anchored relative to the authored map center so world-origin
-rebases do not move the wet line. The terrain evaluates it where the scene's
-material table is bound (devices with texture binding arrays); without that,
-the water resources remain available but voxel shading does not evaluate the
-swash yet. The swash currently uses Ultra-Water's default 0.55 m amplitude,
-30 m wavelength, and 1.0 speed.
-
 `WaterShoreMap::from_terrain` samples every texel from the heights its caller
 gives and fails if any elevation is unavailable. It computes
 an exact separable Euclidean coast-distance transform with light blur, floods
@@ -122,4 +109,21 @@ map's edge may be nearer than the one that the map has.
 Spray of both kinds asks `water_sea` what the wave does at its place. It leaves the
 top of the crest as that comes by, and is lit by the sky and the suns.
 
-The terrain's swash is for the authored map only.
+## Wet ground
+
+`WetShorePass` (`wet.rs`, `wet_shore.wgsl`) wets the ground where waves run up it,
+for both kinds of water. It draws over the G-buffer after every surface and decal,
+so sand, rocks and whatever stands there get wet alike, whoever drew them; the
+lighting does the rest. It changes the colour and the roughness, and leaves out what
+takes no overlays.
+
+- **How high they run up** is by Stockdon's formula (2006), of the waves' height and
+  length in deep water, for a beach that rises 1 in 20: `0.06 * sqrt(H * L)`.
+- **When** is the first train's time at the coast: the water runs up for three tenths
+  of its period, and drains for the rest.
+- **What it leaves** is a film with foam along its ragged front and lace behind it,
+  then ground that keeps its shine for some seconds and stays dark until the next
+  wave. Half as high again as the waves run up it is a little damp.
+
+A pixel's height is that of the ground it shows, not of a map. More than 60 m inland
+of the coast nothing gets wet, however low it lies.
