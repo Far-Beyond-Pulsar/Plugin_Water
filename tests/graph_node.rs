@@ -19,6 +19,7 @@ const PLUGIN: &str = "pulsar.water";
 /// Every pass node of the plugin: kind, owning feature, a fragment of the
 /// type name of the pass it builds.
 const NODES: &[(&str, &str, &str)] = &[
+    ("helio.pass.wet_shore", "helio.water", "WetShorePass"),
     (
         "helio.pass.water_transmission",
         "helio.water",
@@ -47,13 +48,14 @@ const CASES: &[Case] = &[Case {
     name: "deferred",
     preset: |_| Preset::Deferred,
     kinds: &[
+        "helio.pass.wet_shore",
         "helio.pass.water_transmission",
         "helio.pass.water_sim",
         "helio.pass.water_reactivity",
     ],
     // The reactivity pass builds only when the frame resolves temporally,
     // which the default config does not.
-    passes: &["WaterTransmissionPass", "WaterSimPass"],
+    passes: &["WetShorePass", "WaterTransmissionPass", "WaterSimPass"],
 }];
 
 /// The plugin gate is process-wide state and a wgpu device is one at a time

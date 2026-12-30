@@ -124,8 +124,8 @@ impl Ports for WaterSimPorts {
             surface_depth: io.publish("surface_depth", media::SURFACE),
             caustics: io.publish("caustics", helio_water_api::CAUSTICS),
             caustics_deep: io.publish("caustics_deep", helio_water_api::CAUSTICS_DEEP),
-            shore_fields: io.publish("shore_fields", helio_water_api::SHORE_FIELDS),
-            shore_params: io.publish("shore_params", helio_water_api::SHORE_PARAMS),
+            shore_fields: io.publish("shore_fields", crate::shoreline::SHORE_FIELDS),
+            shore_params: io.publish("shore_params", crate::shoreline::SHORE_PARAMS),
             places: io.publish("places", PLACES),
             changes: io.publish("changes", CHANGES),
         }

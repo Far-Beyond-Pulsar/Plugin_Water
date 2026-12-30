@@ -4,6 +4,12 @@ use bytemuck::Zeroable;
 use helio_frame_api::lighting::InputsOrder;
 use wgpu::util::DeviceExt;
 
+/// Where waves break and how they come there (`//!use water_surf`).
+pub const WATER_SURF_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use water_surf", "../shaders/water_surf.wgsl");
+
+/// What the breakers and the spectrum make of the surface, with
+/// [`WATER_SURF_SNIPPET`].
 pub const WATER_SHORE_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use water_shore_surface",
     "../shaders/water_surface_shared.wgsl"
@@ -1054,6 +1060,7 @@ impl WaterSimPass {
                 crate::WATER_PLACE_SNIPPET,
                 crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
+                WATER_SURF_SNIPPET,
                 WATER_SHORE_SNIPPET,
                 WATER_EYE_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
@@ -1159,6 +1166,7 @@ impl WaterSimPass {
                 crate::WATER_PLACE_SNIPPET,
                 crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
+                WATER_SURF_SNIPPET,
                 WATER_SHORE_SNIPPET,
                 WATER_EYE_SNIPPET,
             ],
@@ -1545,6 +1553,7 @@ impl WaterSimPass {
                 crate::WATER_PLACE_SNIPPET,
                 crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
+                WATER_SURF_SNIPPET,
                 WATER_SHORE_SNIPPET,
                 helio_frame_api::lighting::sky::SKY_SNIPPET,
                 WATER_SKY_SNIPPET,

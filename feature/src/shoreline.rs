@@ -3,6 +3,7 @@
 //! A map is baked from the heights the caller gives, never inferred from water
 //! volume bounds. Water names no terrain (the voxel terrain's heights are
 //! `helio_pass_voxel_planet::ground_height`).
+use helio_core::graph::ports::{Buffer, Contract, Extent, Layout, Texture, TextureType};
 use rayon::prelude::*;
 
 pub const SHORE_MAP_SIZE: u32 = 512;
@@ -171,6 +172,24 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+/// The fields of the breakers, for the pass that wets the ground by them
+/// ([`crate::wet`]).
+pub(crate) const SHORE_FIELDS: Contract<Texture> = {
+    let mut ty = TextureType::internal(wgpu::TextureFormat::Rgba32Float);
+    ty.extent = Extent::Owned("water_shore_fields");
+    ty.dim = wgpu::TextureViewDimension::D2Array;
+    Contract::texture("water_shore_fields", ty)
+};
+/// Where the authored of [`SHORE_FIELDS`] lie (`ShoreParams` in
+/// `water_surf.wgsl`).
+pub(crate) const SHORE_PARAMS: Contract<Buffer> = Contract::buffer(
+    "water_shore_params",
+    Layout {
+        id: "helio.water.shore_params",
+        stride: 32,
+    },
+);
 
 /// The layers of [`ShoreTexture`] that an authored map has: `shore` and `travel`.
 pub(crate) const AUTHORED_LAYERS: u32 = 2;

@@ -57,6 +57,7 @@ pub mod shoreline;
 mod spray;
 pub mod surf;
 pub mod transmission;
+mod wet;
 pub use beds::{BedMap, WaterBed, WATER_BEDS};
 pub use changes::{ChangedWater, CHANGED_WATERS, WATER_CHANGE_SNIPPET};
 pub use components::WaterVolumeRow;
@@ -71,6 +72,7 @@ pub use reactivity::WaterReactivityPass;
 pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
 pub use surf::Breakers;
 pub use transmission::WaterTransmissionPass;
+pub use wet::WetShorePass;
 
 /// Simple fullscreen blit: copies a texture to the render target as-is.
 const BLIT_WGSL: &str = "
@@ -995,16 +997,6 @@ impl RenderPass for WaterSimPass {
         } else {
             ([0.0; 2], [1.0; 2], 0.0f32)
         };
-        let center_eye = self.shore_map.as_ref().map_or([0.0; 2], |map| {
-            [
-                (map.center_xz[0]
-                    - ctx.world_origin.x
-                    - f64::from(ctx.camera_data.position_near[0])) as f32,
-                (map.center_xz[1]
-                    - ctx.world_origin.z
-                    - f64::from(ctx.camera_data.position_near[2])) as f32,
-            ]
-        });
         let shore_params = [
             center[0],
             center[1],
@@ -1012,11 +1004,8 @@ impl RenderPass for WaterSimPass {
             extent[1],
             enabled,
             self.ocean_fft.time(),
-            // Terrain hit positions are eye-relative, while surface shading
-            // uses frame-relative coordinates. This spare pair carries the
-            // same map center relative to the current eye for terrain swash.
-            center_eye[0],
-            center_eye[1],
+            0.0,
+            0.0,
         ];
         ctx.write_buffer(&self.shore_params, 0, bytemuck::cast_slice(&shore_params));
         Ok(())

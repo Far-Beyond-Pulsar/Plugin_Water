@@ -58,6 +58,19 @@ fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
 }
 "#;
 
+/// The ground of `waves_break_on_a_round_shore` from above, four pixels a metre,
+/// as [`crate::wet`] wets it: its film, foam, damp and shine. The first row of
+/// pixels is 56 m ahead of the eye.
+const WET_PROBE: &str = r#"
+@fragment
+fn fs_probe_wet(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+    let xz = vec2f((pixel.x - 128.0) * 0.25, -56.0 - pixel.y * 0.25);
+    let rest = -dot(xz, xz) / 4000.0;
+    let wet = wet_at(vec3f(xz.x, rest - (xz.y + 60.0) / 20.0, xz.y), 1.0);
+    return vec4f(wet.film, wet.foam, wet.damp, wet.shine);
+}
+"#;
+
 /// What is drawn of the rows.
 enum Draw<'a> {
     /// Flat surfaces, by the written indirect draws.
@@ -70,6 +83,8 @@ enum Draw<'a> {
     Mesh(&'a [SurfaceVertex], &'a [u32]),
     /// The spray of the breakers, by [`SPRAY_PROBE`].
     Spray,
+    /// The wet ground, by [`WET_PROBE`].
+    Wet,
 }
 
 fn lake(x: [f32; 2], z: [f32; 2], rest: f32, color: f32) -> GpuWaterVolume {
@@ -231,7 +246,11 @@ fn render_told(
     let device = &gpu.device;
     let (surface, mut snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
     snippets.push(crate::WATER_PICK_SNIPPET);
+    if matches!(what, Draw::Wet) {
+        snippets = crate::wet::SNIPPETS.to_vec();
+    }
     let source = match what {
+        Draw::Wet => format!("{}\n{WET_PROBE}", include_str!("../shaders/wet_shore.wgsl")),
         Draw::Spray => format!("{}\n{SPRAY_PROBE}", include_str!("../shaders/spray.wgsl")),
         _ => format!("{surface}\n{PROBE}"),
     };
@@ -240,6 +259,7 @@ fn render_told(
     let (vertex_stage, probe, buffers) = match what {
         Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
         Draw::Spray => ("vs_breaker", "fs_probe_spray", &[][..]),
+        Draw::Wet => ("vs_main", "fs_probe_wet", &[][..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
     };
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -261,7 +281,10 @@ fn render_told(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
-            depth_compare: Some(helio_core::depth::NEARER),
+            depth_compare: Some(match what {
+                Draw::Wet => wgpu::CompareFunction::Always,
+                _ => helio_core::depth::NEARER,
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -463,6 +486,12 @@ fn render_told(
             view(21, &sky_view),
             view(26, beds.view()),
         ],
+        Draw::Wet => vec![
+            buffer(1, &volumes),
+            buffer(2, places),
+            view(15, shore.view()),
+            buffer(16, &shore_params),
+        ],
         _ => [&both[..], &its_own].concat(),
     };
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -543,6 +572,7 @@ fn render_told(
                 }
             }
             Draw::Mesh(_, indices) => pass.draw(0..indices.len() as u32, 0..1),
+            Draw::Wet => pass.draw(0..3, 0..1),
             Draw::Spray => near.iter().for_each(|near| pass.draw(0..6, near.clone())),
         }
     }
@@ -1208,6 +1238,59 @@ fn waves_break_on_a_round_shore() {
     // (Two droplets in one pixel are one, or not, by the last bit of a place.)
     assert!(was > 10 && was.abs_diff(is) <= 2, "{was} and {is}");
     assert!(spray([-64, -64], 0.0).is_empty());
+
+    // The waves run up the sand, which rises 1 in 20, and leave it wet.
+    let wet = |first, seconds: f32, high| drawn(first, seconds, high, Draw::Wet);
+    let height = |index: usize| ((index as u32 / SIZE) as f32 * 0.25 - 4.0 + 0.125) / 20.0;
+    let times: Vec<_> = (0..12)
+        .map(|step| wet([-64, -64], 20.0 + 0.4 * step as f32, 0.6))
+        .collect();
+    let reach = |image: &[[f32; 4]]| {
+        let film = image.iter().enumerate().filter(|(_, wet)| wet[0] > 0.0);
+        film.map(|(index, _)| height(index)).fold(-1.0, f32::max)
+    };
+    let highest = times.iter().map(|image| reach(image)).fold(-1.0, f32::max);
+    assert!((0.2..0.45).contains(&highest), "{highest}");
+    let at = |index: usize| times.iter().map(move |image| image[index]);
+    let sand: Vec<_> = (0..(SIZE * SIZE) as usize)
+        .filter(|index| (0.06..0.1).contains(&height(*index)))
+        .collect();
+    let comes_and_goes = sand.iter().filter(|index| {
+        at(**index).any(|wet| wet[0] > 0.3) && at(**index).any(|wet| wet[0] == 0.0 && wet[3] < 1.0)
+    });
+    let comes_and_goes = comes_and_goes.count();
+    assert!(
+        comes_and_goes * 10 > sand.len() * 9,
+        "{comes_and_goes} of {}",
+        sand.len()
+    );
+    assert!(times.iter().flatten().any(|wet| wet[1] > 0.5), "no foam");
+    for (index, wet) in times.iter().flat_map(|image| image.iter().enumerate()) {
+        let height = height(index);
+        assert!(
+            wet[2] > 0.0 || wet == &[0.0; 4],
+            "{wet:?} {height} m up is not damp"
+        );
+        assert!(height < 0.6 || wet[2] == 0.0, "{wet:?} {height} m up");
+        assert!(!(0.0..0.1).contains(&height) || wet[2] > 0.9, "{wet:?} at {height}");
+    }
+    let moved = wet([-48, -72], 20.0, 0.6);
+    for (was, is) in times[0].iter().zip(&moved) {
+        for (was, is) in was.iter().zip(is) {
+            assert!((was - is).abs() < 0.05, "{was} {is}");
+        }
+    }
+    let calm = wet([-64, -64], 20.0, 0.0);
+    assert!(calm.iter().all(|wet| wet == &[0.0; 4]));
+}
+
+#[test]
+fn the_wet_shore_pass_builds() {
+    let Some(gpu) = gpu() else { return };
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _pass = crate::WetShorePass::new(&gpu.device);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
 }
 
 /// The draws are indirect, so on DX12 `vs_main` would find 0 in

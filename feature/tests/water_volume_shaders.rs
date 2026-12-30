@@ -2,7 +2,7 @@
 //! one declaration (`WATER_VOLUME_SNIPPET`) and the snippets its pass
 //! composes it with, as the passes build them (the surface's: `sun_reach.rs`).
 
-use helio_pass_water_sim::pipeline::{WATER_EYE_SNIPPET, WATER_SHORE_SNIPPET, WATER_SKY_SNIPPET};
+use helio_pass_water_sim::pipeline::{WATER_EYE_SNIPPET, WATER_SHORE_SNIPPET, WATER_SKY_SNIPPET, WATER_SURF_SNIPPET};
 use helio_pass_water_sim::{
     WATER_CAUSTIC_SNIPPET, WATER_CHANGE_SNIPPET, WATER_PICK_SNIPPET, WATER_PLACE_SNIPPET,
     WATER_VOLUME_SNIPPET,
@@ -43,11 +43,21 @@ fn the_water_shaders_validate_with_the_volume_row() {
         validate(name, text, &volume_only);
     }
     let mut with_waves = volume_only.to_vec();
-    with_waves.extend([WATER_SHORE_SNIPPET, atmosphere, WATER_SKY_SNIPPET]);
+    with_waves.extend([WATER_SURF_SNIPPET, WATER_SHORE_SNIPPET, atmosphere, WATER_SKY_SNIPPET]);
     validate(
         "spray.wgsl",
         include_str!("../shaders/spray.wgsl"),
         &with_waves,
+    );
+    validate(
+        "wet_shore.wgsl",
+        include_str!("../shaders/wet_shore.wgsl"),
+        &[
+            helio_frame_api::gbuffer::SURFACE_SNIPPET,
+            WATER_VOLUME_SNIPPET,
+            WATER_PLACE_SNIPPET,
+            WATER_SURF_SNIPPET,
+        ],
     );
     let mut with_sun = volume_only.to_vec();
     with_sun.extend([atmosphere, WATER_SKY_SNIPPET, WATER_CAUSTIC_SNIPPET]);
@@ -64,6 +74,7 @@ fn the_water_shaders_validate_with_the_volume_row() {
             WATER_PLACE_SNIPPET,
             WATER_CHANGE_SNIPPET,
             WATER_PICK_SNIPPET,
+            WATER_SURF_SNIPPET,
             WATER_SHORE_SNIPPET,
             WATER_EYE_SNIPPET,
             atmosphere,
@@ -78,6 +89,7 @@ fn the_water_shaders_validate_with_the_volume_row() {
             WATER_PLACE_SNIPPET,
             WATER_CHANGE_SNIPPET,
             WATER_PICK_SNIPPET,
+            WATER_SURF_SNIPPET,
             WATER_SHORE_SNIPPET,
             WATER_EYE_SNIPPET,
         ],

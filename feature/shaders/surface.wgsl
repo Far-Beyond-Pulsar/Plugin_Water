@@ -6,6 +6,7 @@
 //!use water_place
 //!use water_change
 //!use water_caustic
+//!use water_surf
 //!use water_shore_surface
 //!use helio_hiz
 //!use frame_sky

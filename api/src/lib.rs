@@ -14,7 +14,7 @@ pub mod shallow;
 pub mod surface;
 #[cfg(feature = "gpu")]
 pub use frame::{
-    CAUSTICS, CAUSTICS_DEEP, CAUSTICS_FORMAT, SHORE_FIELDS, SHORE_PARAMS, SURFACE_INDEX_HANDLES,
+    CAUSTICS, CAUSTICS_DEEP, CAUSTICS_FORMAT, SURFACE_INDEX_HANDLES,
     SURFACE_INDICES, SURFACE_VERTEX_HANDLES, SURFACE_VERTICES,
 };
 pub use live::{ChangePoint, ChangedSquare, LiveSurface, SurfaceChange, SurfaceLook};
