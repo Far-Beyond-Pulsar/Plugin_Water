@@ -1,15 +1,18 @@
 //! A water volume as scripts see it, beside its properties.
 //!
-//! The questions are about the water at rest: the waves are made on the GPU and
-//! are not part of the answers. A volume whose surface is a mesh (a river) has
-//! no water to ask about.
+//! While a game plays, a simulation may have taken the water over
+//! ([`pulsar_liquids::LiveLiquid::has`]). Then it answers, as it does for what
+//! swims and floats: a dry cave under the sea has no water, and one that ran
+//! full has. Otherwise the answers are about the water at rest. The waves of the
+//! wind are made on the GPU and are part of neither. A volume whose surface is a
+//! mesh (a river) has no water to ask about.
 
-use glam::{DVec3, Vec3};
-use pulsar_liquids::{Pool, Wet};
+use glam::Vec3;
+use pulsar_liquids::{Liquids, Wet};
 use pulsar_scenedb::{Entity, World, component_methods};
 
 use crate::WaterVolumeComponent;
-use crate::waters::{WATER, placed};
+use crate::waters::placed;
 
 /// The water under, at or over `point`; none beside it.
 fn over(world: &World, instance: Entity, point: Vec3) -> Result<Option<Wet>, String> {
@@ -19,15 +22,18 @@ fn over(world: &World, instance: Entity, point: Vec3) -> Result<Option<Wet>, Str
     if placed.mesh {
         return Err("a water surface given as a mesh has no depth to ask about".into());
     }
-    let pool = Pool {
-        object: instance,
-        liquid: WATER,
-        surface: placed.place.surface,
-        basin: placed.place.basin,
-        flow: DVec3::ZERO,
-        density: 1000.0,
+    let (pool, point) = (placed.pool(), point.as_dvec3());
+    let still = pool.at(point);
+    let liquids = Liquids::placed(world);
+    let Some(live) = liquids.live.iter().find(|live| live.has(&pool)) else {
+        return Ok(still);
     };
-    Ok(pool.at(point.as_dvec3()))
+    // What ran out of its box is no longer this volume's.
+    let mut wet = [None];
+    if still.is_some() {
+        live.read(&[point], &mut wet);
+    }
+    Ok(wet[0].filter(|wet| wet.liquid == pool.liquid))
 }
 
 #[component_methods]

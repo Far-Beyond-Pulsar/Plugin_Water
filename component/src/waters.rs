@@ -126,18 +126,25 @@ pub(crate) fn placed(world: &World) -> impl Iterator<Item = Placed<'_>> {
     })
 }
 
+impl Placed<'_> {
+    /// Its water, lying still.
+    pub fn pool(&self) -> Pool {
+        Pool {
+            object: self.object,
+            liquid: WATER,
+            surface: self.place.surface,
+            basin: self.place.basin,
+            flow: DVec3::ZERO,
+            density: FRESH,
+        }
+    }
+}
+
 /// The water of every volume in `world`. One whose surface is a mesh has none:
 /// the mesh says how it looks, not what is under it.
 pub fn waters(world: &World, waters: &mut Liquids) {
     let still = placed(world).filter(|placed| !placed.mesh);
-    waters.still.extend(still.map(|placed| Pool {
-        object: placed.object,
-        liquid: WATER,
-        surface: placed.place.surface,
-        basin: placed.place.basin,
-        flow: DVec3::ZERO,
-        density: FRESH,
-    }));
+    waters.still.extend(still.map(|placed| placed.pool()));
 }
 
 /// The volumes whose water is round, for the pass that draws them. The sea and
