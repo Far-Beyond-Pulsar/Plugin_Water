@@ -6,6 +6,7 @@ use helio_core::CommandRecorder;
 use wgpu::util::DeviceExt;
 
 use crate::ocean_fft::{OceanFft, OceanSpectrum, WaveTrain};
+use crate::places::WAVES_AT;
 use crate::PLACES_BYTES;
 
 const SIZE: u32 = 512;
@@ -120,8 +121,7 @@ impl Probe {
             })
         };
         let mut places = vec![0u8; PLACES_BYTES as usize];
-        let waves = PLACES_BYTES as usize - 16;
-        places[waves..waves + 4].copy_from_slice(&self.leans.to_ne_bytes());
+        places[WAVES_AT..WAVES_AT + 4].copy_from_slice(&self.leans.to_ne_bytes());
         let places = uniform(&places);
         let wind = uniform(bytemuck::cast_slice(&wind));
         let told = uniform(bytemuck::cast_slice(&[wide, own, 0.0, 0.0]));

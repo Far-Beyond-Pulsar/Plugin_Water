@@ -5,10 +5,12 @@
 //! - A simulation publishes a surface that moves as a [`LiveSurface`]
 //!   ([`live`]), and what it did to a volume's own water, which is drawn
 //!   already, as a [`SurfaceChange`].
+//! - What shallow ground leaves of a sea's waves ([`shallow`]).
 
 #[cfg(feature = "gpu")]
 mod frame;
 pub mod live;
+pub mod shallow;
 pub mod surface;
 #[cfg(feature = "gpu")]
 pub use frame::{

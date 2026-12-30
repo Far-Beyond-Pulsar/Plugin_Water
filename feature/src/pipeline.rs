@@ -649,6 +649,16 @@ impl WaterSimPass {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
+                    binding: 26,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
                     binding: 17,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
@@ -1018,6 +1028,11 @@ impl WaterSimPass {
                         wgpu::TextureSampleType::Float { filterable: false },
                         wgpu::TextureViewDimension::D2Array,
                     ),
+                    texture_entry(
+                        26,
+                        wgpu::TextureSampleType::Float { filterable: true },
+                        wgpu::TextureViewDimension::D2Array,
+                    ),
                     uniform_buffer_entry(16, 32),
                     // The atmosphere frame and sky-view LUT: the medium is
                     // lit by the same sky as the surface underside.
@@ -1124,6 +1139,11 @@ impl WaterSimPass {
                 texture_entry(
                     15,
                     wgpu::TextureSampleType::Float { filterable: false },
+                    wgpu::TextureViewDimension::D2Array,
+                ),
+                texture_entry(
+                    26,
+                    wgpu::TextureSampleType::Float { filterable: true },
                     wgpu::TextureViewDimension::D2Array,
                 ),
                 uniform_buffer_entry(16, 32),
@@ -1729,6 +1749,7 @@ impl WaterSimPass {
             shore_view,
             shore_params,
             changes: crate::changes::ChangeMaps::new(device),
+            beds: crate::beds::Beds::new(device),
             sampler,
             output_sampler,
             depth_sampler,
