@@ -8,6 +8,7 @@
 //! is as high as its object, and its box stands on the ground.
 
 use glam::{DMat4, DQuat, DVec3};
+use helio_water_api::chart::Chart;
 use pulsar_gravity::{Gravity, Well};
 use pulsar_liquids::{Basin, Liquid, Liquids, Pool, Surface};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
@@ -87,6 +88,18 @@ pub fn place(volume: &WaterVolumeComponent, at: DMat4, gravity: &Gravity) -> Pla
         basin,
         below: half.y + rise,
         above: half.y - rise,
+    }
+}
+
+/// How the waves lie on the water of `place`, round `at`: over the world's x and z
+/// where it is flat.
+pub fn chart(place: &Place, at: DVec3) -> Chart {
+    match (place.surface, place.basin) {
+        (Surface::Flat(_), _) => Chart::laid(DQuat::IDENTITY),
+        (Surface::Round { .. }, Some(basin)) => Chart::laid(basin.rotation),
+        (Surface::Round { centre, radius }, None) => {
+            Chart::of_sea((at - centre).try_normalize().unwrap_or(DVec3::Y), radius)
+        }
     }
 }
 

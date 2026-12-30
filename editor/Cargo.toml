@@ -13,6 +13,19 @@ water_component = { workspace = true }
 # The level editor UI the root registers through its extension points
 # (`ui_level_editor::extend`).
 ui_level_editor = { workspace = true }
+# The Water tool mode: the curve a river follows, the surface file it writes
+# and the viewport's overlay and handles.
+splines_api = { workspace = true }
+helio-water-api = { workspace = true }
+engine_backend = { workspace = true }
+engine_fs = { workspace = true }
+engine_state = { workspace = true }
+pulsar_scenedb = { workspace = true }
+pulsar_world_registry = { workspace = true }
+glam = { workspace = true }
+gpui-ce = { workspace = true }
+ui = { workspace = true }
+tracing = { workspace = true }
 # The editor's text (`locales/`).
 rust-i18n = { workspace = true }
 

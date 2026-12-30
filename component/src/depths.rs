@@ -41,7 +41,7 @@ fn land_of(surface: &Surface) -> (Land, f64) {
 }
 
 /// What the water of `surface` can have under it.
-struct Ground {
+pub(crate) struct Ground {
     land: Land,
     /// How high the water is, as `land` measures heights from.
     water: f64,
@@ -51,7 +51,7 @@ struct Ground {
 }
 
 impl Ground {
-    fn under(world: &World, surface: &Surface) -> Self {
+    pub(crate) fn under(world: &World, surface: &Surface) -> Self {
         let (land, water) = land_of(surface);
         let (land, own) = land.ground(world);
         let mut others = Vec::new();
@@ -96,7 +96,7 @@ impl Ground {
 }
 
 impl Ground {
-    fn depth_at(&self, place: DVec3) -> Option<f64> {
+    pub(crate) fn depth_at(&self, place: DVec3) -> Option<f64> {
         let area = match &self.land {
             Land::Flat => Area::Flat(ColumnArea {
                 min: [place.x, place.z].map(|at| at - 0.5 * NARROW),

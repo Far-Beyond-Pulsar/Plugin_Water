@@ -22,7 +22,7 @@ draw phases and api crates.
 | `water_plugin` | `./` | Water (`pulsar.water`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`) |
 | `helio-water-api` | `api/` | The water feature's public contract: the terrain elevation seam its shoreline bakes from, and the `.watersurface` file and pools of a surface given as a mesh, and the surfaces other plugins simulate. |
 | `water_component` | `component/` | Water (pulsar.water): the water volume component, its rows, its row join and the plugin's Helio feature set (the water simulation and draw); the plugin's root crate registers them |
-| `water_editor` | `editor/` | Water (pulsar.water): the editor crate -- the level editor's water entries, over the plugin's component crate |
+| `water_editor` | `editor/` | Water (pulsar.water): the editor crate -- the level editor's water entries and the Water tool mode, over the plugin's component crate |
 | `water-examples` | `examples/` | The water plugin's standalone hosts on Helio: the cathedral water and the oil rig at night |
 | `helio-pass-water-sim` | `feature/` | Helio feature: water simulation, lighting, caustics (the frame's transmission) and drawing |
 
@@ -49,6 +49,15 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.water_sim` | Water: Simulate + Draw | Overlay phase drawer, order 30 |
 | `helio.pass.water_reactivity` | Water: TSR Reactivity | Transparent phase drawer, order 50 (builds only when the frame resolves temporally; runs only while the scene holds water) |
 
+## Editing: rivers and boxes
+
+The **Water** tool mode works on the selected object. With a spline, it previews a river along the curve: the toolbar
+or the handles set its width and depth, and **Make River** writes `water/rivers/<object>_a.watersurface` (the next
+build writes `_b`, then `_a`) and gives the object a volume that draws it. After moving the spline's points, press
+**Rebuild River**. The surface is in the object's space by translation only, so rotating the object does not turn a
+river until it is rebuilt. With a bounded flat volume, handles on its box size it about its middle and one on the
+surface raises or lowers the water.
+
 ## Waves and wind
 
 `water_component::sea` keeps the waves of every volume: a wind sea that grows with
@@ -57,6 +66,12 @@ Engineering Manual), and the swell of the winds before. The system `pulsar.water
 moves them on wherever the sky's weather is simulated, on a server too. The renderer
 has one field of waves (`ocean_fft.rs`), made of the two trains of the water where
 they are highest (`WATER_WAVES`); each volume shows its share of that height.
+
+`helio_water_api::waves` makes the two larger patches of that field without a graphics card, at the
+time that `water_component::clock` keeps, and `water_component::swell` gives them to what floats
+(`pulsar_liquids::Waves`). The renderer follows the same clock (`OceanFft::follow`). In an online game the server
+tells its players the time and the trains (`water_component::online`), and every machine makes the same surface.
+`feature/tests/ocean_waves_gpu.rs` holds the two against each other.
 
 The surface reads the frame's wind (`helio_frame_api::wind`): a gust steepens the
 ripples that no wave of the field shows (`water_blow`), and the wave field's own
@@ -116,9 +131,10 @@ the ground there, and it is headed as its object is.
 The component says where the water is twice, from one place: to whatever floats or
 swims in it (`pulsar_liquids`), and to the feature (`helio_pass_water_sim::ROUND_WATERS`, a
 payload with the centre in `f64`). Waves, foam and caustics are made on a flat map, for
-round water as for flat; `water_place.wgsl` lays the map on the sphere. The map rolls
-with the eye and is moved on after 64 m or 1% of the radius, its waves
-with it, so nothing is stretched near the eye on any side of the planet. Flat water has a curve of zero, so
+round water as for flat; `water_place.wgsl` lays the map on the sphere. The map begins
+under the eye and is moved on after 64 m or 1% of the radius, so nothing is stretched near the
+eye on any side of the planet. Where its waves begin follows from the place alone
+(`helio_water_api::chart`: the nearest of points about 300 km apart), so every machine has the same ones there. Flat water has a curve of zero, so
 one path draws both. The rings of the grid reach to the horizon seen from the eye's height.
 
 A surface given as a mesh (below) is not laid on the sphere: it keeps its shape, stands on the

@@ -6,10 +6,10 @@ use pulsar_world_registry::{System, systems::COMPONENTS};
 use water_component::WaterVolumeComponent;
 
 /// The waves go on with the weather. In the editor they are those that its wind
-/// has raised for ever.
+/// has raised for ever. After a game the editor asks once more, which stops their time.
 const SEA: System = System::new("pulsar.water.sea", water_component::sea::step)
     .after(&[COMPONENTS, "pulsar.sky.weather", "pulsar.foliage.wind"])
-    .while_editing(|_| false);
+    .while_editing(water_component::clock::is_running);
 
 /// Everything the water plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -28,19 +28,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         liquids: water_component::waters::waters,
     });
 
-    // ── Records ─────────────────────────────────────────────────────────────
-
-    // A water volume takes its sun from the level's directional light
-    // (#1065): the `sun_direction` levels saved before that is dropped on
-    // load.
-    p.add(pulsar_class::records::RecordMigrationRegistration {
+    p.add(pulsar_liquids::WavesRegistration {
         origin: p.origin(),
-        name: "water.retired_fields",
-        description: "removed the water volume's retired sun_direction",
-        entries: None,
-        from_props: None,
-        stale_props: &[],
-        retired_fields: &[("WaterVolumeComponent", "sun_direction")],
+        name: "water.waves",
+        waves: water_component::swell::waves,
+    });
+    // Players have the server's waves, at the same time.
+    p.add(pulsar_class::replication::ReplicatedStateRegistration {
+        origin: p.origin(),
+        name: "water.waves",
+        news: water_component::online::news,
+        hear: water_component::online::hear,
     });
 
     #[cfg(feature = "gpu")]
