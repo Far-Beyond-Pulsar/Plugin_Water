@@ -48,13 +48,14 @@ fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
 }
 "#;
 
-/// The middles of the spray's droplets: how far each is before the eye, how white
-/// it is, and by which light.
+/// The middles of the spray's droplets: how near its very middle a pixel is (1 on
+/// it), how far each is before the eye, how white it is, and by which light.
 const SPRAY_PROBE: &str = r#"
 @fragment
 fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
-    if in.alpha <= 0.02 || length(in.uv) > 0.1 { discard; }
-    return vec4f(1.0, in.view_z, in.alpha, in.light.y);
+    let off = length(in.uv);
+    if in.alpha <= 0.02 || off > 0.2 { discard; }
+    return vec4f(1.0 - off, in.view_z, in.alpha, in.light.y);
 }
 "#;
 
@@ -1185,9 +1186,10 @@ fn waves_break_on_a_round_shore() {
     // Spray leaves the crests, and falls where they break.
     let camera = camera();
     let [view, proj] = [camera.view, camera.proj].map(|m| Mat4::from_cols_array(&m));
-    let spray = |first: [i64; 2], high: f32| -> Vec<Vec3> {
+    let seen = |first: [i64; 2], high: f32, middle: f32| -> Vec<Vec3> {
         let image = drawn(first, 20.0, high, Draw::Spray);
-        let seen = image.iter().enumerate().filter(|(_, pixel)| pixel[0] > 0.0);
+        let seen = image.iter().enumerate();
+        let seen = seen.filter(|(_, pixel)| pixel[0] > middle);
         seen.map(|(index, pixel)| {
             let [x, y] = [index as u32 % SIZE, index as u32 / SIZE];
             let at = [x, y].map(|at| (at as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0);
@@ -1202,6 +1204,7 @@ fn waves_break_on_a_round_shore() {
         })
         .collect()
     };
+    let spray = |first, high| seen(first, high, 0.0);
     let droplets = spray([-64, -64], 0.6);
     assert!(droplets.len() > 40, "{}", droplets.len());
     for at in &droplets {
@@ -1213,6 +1216,9 @@ fn waves_break_on_a_round_shore() {
         );
     }
     // Its places are the land's too.
+    // (What a pixel hardly touches it may miss by the last bit of a place: only
+    // what is about its middle is looked for.)
+    let droplets = seen([-64, -64], 0.6, 0.9);
     let moved = spray([-48, -72], 0.6);
     let near = |at: &&Vec3| at.z < -20.0 && at.x.abs() < 10.0;
     let far: Vec<_> = droplets
