@@ -28,21 +28,6 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         liquids: water_component::waters::waters,
     });
 
-    // ── Records ─────────────────────────────────────────────────────────────
-
-    // A water volume takes its sun from the level's directional light
-    // (#1065): the `sun_direction` levels saved before that is dropped on
-    // load.
-    p.add(pulsar_class::records::RecordMigrationRegistration {
-        origin: p.origin(),
-        name: "water.retired_fields",
-        description: "removed the water volume's retired sun_direction",
-        entries: None,
-        from_props: None,
-        stale_props: &[],
-        retired_fields: &[("WaterVolumeComponent", "sun_direction")],
-    });
-
     #[cfg(feature = "gpu")]
     crate::rendering::build(p);
 }
