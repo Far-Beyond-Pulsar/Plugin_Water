@@ -31,6 +31,7 @@ pub use rows::*;
 
 pub mod component;
 pub mod depths;
+mod script;
 #[cfg(feature = "gpu")]
 pub mod live;
 pub mod sea;
