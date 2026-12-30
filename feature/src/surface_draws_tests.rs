@@ -1285,7 +1285,8 @@ fn waves_break(is_round: bool) {
     assert!(stay > 10 && stay + 2 >= far.len(), "{far:?}");
     assert!(spray([-64, -64], 0.0).is_empty());
 
-    // The waves run up the sand, which rises 1 in 20, and leave it wet.
+    // The waves run up the sand, which rises 1 in 20, and leave it wet: a few metres
+    // in the 2 s that they have.
     let wet = |first, seconds: f32, high| drawn(first, seconds, high, Draw::Wet);
     let height = |index: usize| ((index as u32 / SIZE) as f32 * 0.25 - 4.0 + 0.125) / 20.0;
     let times: Vec<_> = (0..12)
@@ -1296,10 +1297,10 @@ fn waves_break(is_round: bool) {
         film.map(|(index, _)| height(index)).fold(-1.0, f32::max)
     };
     let highest = times.iter().map(|image| reach(image)).fold(-1.0, f32::max);
-    assert!((0.2..0.45).contains(&highest), "{highest}");
+    assert!((0.05..0.15).contains(&highest), "{highest}");
     let at = |index: usize| times.iter().map(move |image| image[index]);
     let sand: Vec<_> = (0..(SIZE * SIZE) as usize)
-        .filter(|index| (0.06..0.1).contains(&height(*index)))
+        .filter(|index| (0.01..0.04).contains(&height(*index)))
         .collect();
     let comes_and_goes = sand.iter().filter(|index| {
         at(**index).any(|wet| wet[0] > 0.3) && at(**index).any(|wet| wet[0] == 0.0 && wet[3] < 1.0)
@@ -1317,9 +1318,9 @@ fn waves_break(is_round: bool) {
             wet[2] > 0.0 || wet == &[0.0; 4],
             "{wet:?} {height} m up is not damp"
         );
-        assert!(height < 0.6 || wet[2] == 0.0, "{wet:?} {height} m up");
+        assert!(height < 0.25 || wet[2] == 0.0, "{wet:?} {height} m up");
         assert!(
-            !(0.0..0.1).contains(&height) || wet[2] > 0.9,
+            !(0.0..0.05).contains(&height) || wet[2] > 0.9,
             "{wet:?} at {height}"
         );
     }
