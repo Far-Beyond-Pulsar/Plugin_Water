@@ -7,13 +7,14 @@
 //! from the point under the eye, so that near the eye it is exact, and the
 //! phase of the waves on it.
 //!
-//! No flat map fits a whole planet, so this one goes along with the eye
-//! ([`Rolled`]): it rolls over the water as a sheet of paper would over a ball,
-//! and the waves stay where they are. Coming back another way finds them
-//! turned, which nobody can tell of a sea.
+//! No flat map fits a whole planet, so this one goes along with the eye. Where
+//! the waves lie on it follows from the place under the eye
+//! ([`helio_water_api::chart`]), so what floats, and everybody else in a game,
+//! has the same.
 
 use glam::{DQuat, DVec2, DVec3};
 use helio_core::graph::ports::{Buffer, Contract, Layout};
+use helio_water_api::chart::Chart;
 use wgpu::util::DeviceExt;
 
 use crate::beds::{GpuBed, MOST_BEDS};
@@ -88,24 +89,14 @@ pub struct Lake {
 pub const WATER_WAVES: helio_core::PayloadContract<WaterWaves> =
     helio_core::PayloadContract::new("helio.water.waves");
 
-/// The waves of one water.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What the host says of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WaterWaves {
-    /// Its volume's source row: which map they go over.
-    pub row: u32,
-    /// Those of the wind that blows, and the swell of the winds before it.
-    pub wind: WavesOf,
-    pub swell: WavesOf,
-}
-
-/// Waves of one origin.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WavesOf {
-    /// Significant height, m, and seconds from one to the next.
-    pub height: f32,
-    pub period: f32,
-    /// Which way they go, in the world.
-    pub toward: DVec3,
+    /// Those of the wind that blows and the swell of the winds before it, as they go
+    /// over the map of their water. None: the authored spectrum's.
+    pub trains: Option<[WaveTrain; 2]>,
+    /// The time they go by, s. None: the renderer's own, as in the editor.
+    pub seconds: Option<f64>,
 }
 
 #[repr(C)]
@@ -140,49 +131,16 @@ pub const PLACES_BYTES: u64 = std::mem::size_of::<GpuPlaces>() as u64;
 #[cfg(test)]
 pub(crate) const WAVES_AT: usize = std::mem::offset_of!(GpuPlaces, waves);
 
-/// A sea's map.
+/// A sea's map: it begins under the eye. Where the waves lie on it follows from
+/// that place alone, so everybody in a game sees the same ([`Chart`]).
 #[derive(Clone, Copy, Debug)]
-struct Rolled {
+struct SeaMap {
     row: u32,
-    /// From the map's axes to the world's.
-    rotation: DQuat,
-    /// Where on the waves the map begins, metres.
-    waves: DVec2,
+    chart: Chart,
 }
-
-/// The map moves on when the eye is this far from where it begins, metres, or
-/// this share of the radius: near enough for `f32`, and no farther than a map
-/// of a ball stays true.
-const ROLLS_AFTER: f64 = 64.0;
-const ROLLS_AFTER_SHARE: f64 = 0.01;
 
 /// How far from under it an eye in the water sees the surface, metres.
 const SEEN_FROM_BELOW: f64 = 20_000.0;
-
-impl Rolled {
-    fn at(row: u32, up: DVec3) -> Self {
-        Self {
-            row,
-            rotation: DQuat::from_rotation_arc(DVec3::Y, up),
-            waves: DVec2::ZERO,
-        }
-    }
-
-    /// Rolls the map of water with this radius on until it begins under `up`.
-    fn roll(&mut self, up: DVec3, radius: f64) {
-        let to = self.rotation.inverse() * up;
-        let across = DVec2::new(to.x, to.z);
-        let sine = across.length();
-        let far = radius * sine.atan2(to.y);
-        if far < ROLLS_AFTER.min(ROLLS_AFTER_SHARE * radius) {
-            return;
-        }
-        // (Where the eye is right across the planet, any way there will do.)
-        self.waves += across / sine.max(f64::MIN_POSITIVE) * far;
-        let was = self.rotation * DVec3::Y;
-        self.rotation = (DQuat::from_rotation_arc(was, up) * self.rotation).normalize();
-    }
-}
 
 /// How far along the water the farthest of it lies that an eye `height` above
 /// it sees, waves of `waves` metres included.
@@ -194,10 +152,10 @@ fn horizon(radius: f64, height: f64, waves: f64) -> f64 {
         .min(0.999 * std::f64::consts::PI * radius)
 }
 
-/// The frame's places, and what they keep from one to the next.
+/// The frame's places.
 pub(crate) struct WaterPlaces {
     buffer: wgpu::Buffer,
-    seas: Vec<Rolled>,
+    seas: Vec<SeaMap>,
 }
 
 /// The view the places are for: the frame's world origin, and the eye in the
@@ -270,8 +228,7 @@ impl WaterPlaces {
             let [x, z] = phase(DVec2::new(from.origin.x, from.origin.z), length);
             *patch = [x, z, 0.0, 0.0];
         }
-        self.seas
-            .retain(|sea| rounds.iter().any(|round| round.row == sea.row));
+        self.seas.clear();
         for (gpu, round) in places.rounds.iter_mut().zip(rounds) {
             *gpu = self.round(round, from, margin_of(round.waves));
         }
@@ -296,29 +253,6 @@ impl WaterPlaces {
         places
     }
 
-    /// `waves` as they go over the map of their water.
-    pub fn trains(&self, waves: &WaterWaves, rounds: &[RoundWater]) -> [WaveTrain; 2] {
-        let map = match rounds.iter().find(|round| round.row == waves.row) {
-            None => DQuat::IDENTITY,
-            Some(round) => match round.extent {
-                Extent::Lake(lake) => lake.rotation,
-                Extent::Mesh(rotation) => rotation,
-                Extent::Sea => {
-                    let sea = self.seas.iter().find(|sea| sea.row == waves.row);
-                    sea.map_or(DQuat::IDENTITY, |sea| sea.rotation)
-                }
-            },
-        };
-        [waves.wind, waves.swell].map(|waves| {
-            let on_map = map.inverse() * waves.toward;
-            WaveTrain {
-                height: waves.height,
-                period: waves.period,
-                toward_degrees: on_map.z.atan2(on_map.x).to_degrees() as f32,
-            }
-        })
-    }
-
     /// Where the maps of what was done to a round water lie on its own map.
     fn changes_about(&self, round: &GpuRound, row: u32, from: From) -> DVec2 {
         let axis = |axis: [f32; 4]| DVec3::new(axis[0].into(), axis[1].into(), axis[2].into());
@@ -331,7 +265,7 @@ impl WaterPlaces {
         let far = across.length();
         let eye = across / far.max(f64::MIN_POSITIVE) * radius * far.atan2(out.dot(up));
         let begins = self.seas.iter().find(|sea| sea.row == row);
-        crate::changes::about(eye, begins.map_or(DVec2::ZERO, |sea| sea.waves))
+        crate::changes::about(eye, begins.map_or(DVec2::ZERO, |sea| sea.chart.waves))
     }
 
     fn round(&mut self, round: &RoundWater, from: From, waves: f64) -> GpuRound {
@@ -341,17 +275,14 @@ impl WaterPlaces {
             Extent::Lake(lake) => (lake.rotation, DVec2::ZERO, lake.half, 0.0),
             Extent::Mesh(rotation) => (rotation, DVec2::ZERO, DVec2::ZERO, 0.0),
             Extent::Sea => {
-                let sea = match self.seas.iter_mut().find(|sea| sea.row == round.row) {
-                    Some(sea) => sea,
-                    None => {
-                        self.seas.push(Rolled::at(round.row, up));
-                        self.seas.last_mut().expect("just added")
-                    }
-                };
-                sea.roll(up, round.radius);
+                let chart = Chart::of_sea(up, round.radius);
+                self.seas.push(SeaMap {
+                    row: round.row,
+                    chart,
+                });
                 let height = out.length() - round.radius;
                 let reach = horizon(round.radius, height, waves);
-                (sea.rotation, sea.waves, DVec2::ZERO, reach)
+                (chart.rotation, chart.waves, DVec2::ZERO, reach)
             }
         };
         let axis = |axis: DVec3, w: f64| (rotation * axis).as_vec3().extend(w as f32).to_array();
