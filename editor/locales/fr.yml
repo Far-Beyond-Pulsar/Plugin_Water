@@ -11,3 +11,13 @@
 "Wind": "Vent"
 
 Water.Label.WaterVolume: "Volume d'eau"
+
+# The Water tool mode
+Water.Mode.Name: "Eau"
+Water.Mode.Description: "Créer des rivières le long de splines et ajuster les volumes d’eau"
+Water.Mode.Hint: "Sélectionnez une spline pour créer une rivière le long, ou un volume d’eau pour faire glisser sa boîte et sa surface."
+Water.Mode.Width: "Largeur"
+Water.Mode.Depth: "Profondeur"
+Water.Mode.MakeRiver: "Créer la rivière"
+Water.Mode.RebuildRiver: "Reconstruire la rivière"
+Water.Mode.Resize: "Ajuster l’eau"
