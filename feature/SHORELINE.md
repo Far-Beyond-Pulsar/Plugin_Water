@@ -5,16 +5,16 @@ Two inputs tell that, and one set of trains (`shore_wave`) is drawn for both:
 
 | Water | Input | Who makes it |
 |---|---|---|
-| Flat | An authored shore map (`set_shore_map`), below | The scene's author, once |
-| Round | The depths round the eye (`WATER_BEDS`), see [Round water](#round-water) | The host, as the eye goes on |
+| Flat, with an authored shore map (`set_shore_map`) | That map, below | The scene's author, once |
+| Round, and flat without that map | The depths round the eye (`WATER_BEDS`), see [Coasts that the depths tell](#coasts-that-the-depths-tell) | The host, as the eye goes on |
 
-A flat water without the map calms down over the depths that the host tells and
-has no breakers. The pass never infers coastlines from water-volume AABBs.
+One authored map is for all flat waters: with it, none of them has breakers of its
+depths. The pass never infers coastlines from water-volume AABBs.
 
 ## The authored map
 
 The water pass draws every flat volume's surface from one camera-centered grid.
-Shore waves are opt-in, from one map shared by the volumes. Each `WaterVolumeComponent` row supplies its
+One map is shared by the volumes. Each `WaterVolumeComponent` row supplies its
 own rest height and optical settings; `wave_params.x` scales how much of the
 four shared FFT spectra it takes (0.5 m and above: all of it). Breaker spray, caustics, transmission and
 shafts take the volume at their own place (`water_volume_pick.wgsl`); an emitter
@@ -62,9 +62,9 @@ including terrain edits. Install the result with
 `WaterSimPass::set_shore_map`. The scene author chooses the ocean rest
 height and map domain; baking is a one-time CPU authoring operation.
 
-## Round water
+## Coasts that the depths tell
 
-No flat map fits a planet, and nobody authors one for each of its beaches. The
+No flat map fits a planet, and nobody authors one for each beach. The
 host keeps a map of the depths 1 km wide round the eye (`WaterBed::maps`, a point
 every 8 m). With it come the `Breakers` of its coasts, made on the same task from
 the same depths by the code of the authored map (`shoreline::breakers`): 512×512

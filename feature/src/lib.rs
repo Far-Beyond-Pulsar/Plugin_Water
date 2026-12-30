@@ -870,10 +870,14 @@ impl RenderPass for WaterSimPass {
         let beds = ctx.try_value(self.io.beds);
         let beds = beds.as_deref().map_or(&[][..], |beds| &beds[..]);
         let seconds = ctx.time_delta.max(0.0);
+        // An authored shore map tells of every flat water's breakers.
+        let is_round = |bed: &&WaterBed| rounds.iter().any(|round| round.row == bed.row);
+        let is_told = |bed: &&WaterBed| self.shore_map.is_none() || is_round(bed);
+        let coasts: Vec<WaterBed> = beds.iter().filter(is_told).cloned().collect();
         let (surf, is_new) = self.surf.prepare(
             (ctx.device, ctx.queue),
             &mut self.shore_texture,
-            beds,
+            &coasts,
             (ctx.world_origin, from.eye),
             seconds,
         );

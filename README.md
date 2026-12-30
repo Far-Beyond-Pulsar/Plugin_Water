@@ -72,12 +72,15 @@ four nearest waters (`DepthMaps`, made on a task; `WATER_BEDS`). The shader damp
 of the spectrum by its own peak (`water_waves_kept`). A water with an authored shore map
 ([`feature/SHORELINE.md`](feature/SHORELINE.md)) keeps that map's curves instead.
 
-Round water also breaks on its shores. The task that makes the narrower map works out from
+Water also breaks on its shores, round or flat, unless an authored map tells flat water's. The task that makes the narrower map works out from
 it how the waves run to the coast (`helio_pass_water_sim::Breakers`), so there is one source
 of depth, and they follow the ground when somebody digs. `surf.rs` has their time, and lets
 them come and go slowly where a map begins anew. They are as high and as frequent as the sea
 is, and the longest waves of the spectrum lose what they take. They are there in full up to
 240 m from the eye, and gone at 370 m.
+
+Their crests throw spray (`spray.rs`), and `WetShorePass` (`wet.rs`) wets the ground that
+they run up, over the G-buffer. Both ask the shader code that the surface draws them by.
 
 ## Sunlight on the surface
 

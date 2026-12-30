@@ -58,14 +58,15 @@ fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
 }
 "#;
 
-/// The ground of `waves_break_on_a_round_shore` from above, four pixels a metre,
+/// The ground of `waves_break` from above, four pixels a metre,
 /// as [`crate::wet`] wets it: its film, foam, damp and shine. The first row of
 /// pixels is 56 m ahead of the eye.
 const WET_PROBE: &str = r#"
 @fragment
 fn fs_probe_wet(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let xz = vec2f((pixel.x - 128.0) * 0.25, -56.0 - pixel.y * 0.25);
-    let rest = -dot(xz, xz) / 4000.0;
+    water_take(volumes[0]);
+    let rest = -0.5 * water.curve * dot(xz, xz);
     let wet = wet_at(vec3f(xz.x, rest - (xz.y + 60.0) / 20.0, xz.y), 1.0);
     return vec4f(wet.film, wet.foam, wet.damp, wet.shine);
 }
@@ -1090,6 +1091,16 @@ fn waves_calm_down_over_shallow_ground() {
 /// the land and not onto it, and stay where they are as the map goes on.
 #[test]
 fn waves_break_on_a_round_shore() {
+    waves_break(true);
+}
+
+/// And on that of flat water that nobody gave a shore map.
+#[test]
+fn waves_break_on_a_flat_shore() {
+    waves_break(false);
+}
+
+fn waves_break(is_round: bool) {
     let Some(gpu) = gpu() else { return };
     let mut row = lake([-1.0e4, 1.0e4], [-1.0e4, 1.0e4], 0.0, 0.5);
     row.shape[2] = 0.0;
@@ -1140,7 +1151,8 @@ fn waves_break_on_a_round_shore() {
             ],
             ..Told::default()
         };
-        render_told(&gpu, &[row], &[round], told, 0.0, what).0
+        let rounds = if is_round { &[round][..] } else { &[] };
+        render_told(&gpu, &[row], rounds, told, 0.0, what).0
     };
     let image = |first, seconds, high| drawn(first, seconds, high, Draw::Written);
     // How high the surface is at places along the middle of the image.
@@ -1156,7 +1168,8 @@ fn waves_break_on_a_round_shore() {
             })
             .collect()
     };
-    let rest = |z: f32| -z * z / (2.0 * RADIUS as f32);
+    let curve = if is_round { 1.0 / RADIUS as f32 } else { 0.0 };
+    let rest = |z: f32| -0.5 * curve * z * z;
     let highest = |heights: &[(f32, f32)], from: f32, to: f32| {
         let there = heights.iter().filter(|(z, _)| (from..to).contains(z));
         let over = there.map(|(z, height)| height - rest(*z));
@@ -1176,8 +1189,15 @@ fn waves_break_on_a_round_shore() {
     assert!(shoreward >= 2, "{crests:?}");
     // The map goes on with the eye, and nothing moves.
     let [was, is] = [[-64, -64], [-48, -72]].map(|first| image(first, 20.0, 0.6));
-    let near = |pixel: &[f32; 4]| pixel[0] > 0.0 && pixel[1] > rest(-60.0);
-    let pairs: Vec<_> = was.iter().zip(&is).filter(|(was, _)| near(was)).collect();
+    // (What is less than 60 m from the eye, and in the middle of both maps.)
+    let ground = Vec3::new(0.0, rest(60.0), -60.0);
+    let below = pixel(ground) / SIZE as usize;
+    let near = |index: usize, shown: &[f32; 4]| shown[0] > 0.0 && index / SIZE as usize >= below;
+    let pairs = was.iter().zip(&is).enumerate();
+    let pairs: Vec<_> = pairs
+        .filter(|(index, (was, _))| near(*index, was))
+        .map(|(_, pair)| pair)
+        .collect();
     assert!(pairs.len() > 10_000, "{}", pairs.len());
     for (was, is) in pairs {
         assert!((was[1] - is[1]).abs() < 0.02, "{was:?} {is:?}");
@@ -1221,7 +1241,8 @@ fn waves_break_on_a_round_shore() {
     assert!(droplets.len() > 40, "{}", droplets.len());
     for at in &droplets {
         let over = at.y - rest(at.truncate().extend(0.0).x.hypot(at.z));
-        assert!((-0.5..4.0).contains(&over), "{at} is {over} above the sea");
+        // (A droplet goes 0.3 m under the water that it left, which can be a trough.)
+        assert!((-0.6..4.0).contains(&over), "{at} is {over} above the sea");
         assert!(
             (-62.0..0.0).contains(&at.z),
             "{at} is not where waves break"
@@ -1229,14 +1250,18 @@ fn waves_break_on_a_round_shore() {
     }
     // Its places are the land's too.
     let moved = spray([-48, -72], 0.6);
-    let [was, is] = [&droplets, &moved].map(|droplets| {
-        let near = droplets
-            .iter()
-            .filter(|at| at.z < -20.0 && at.x.abs() < 10.0);
-        near.count()
-    });
+    let near = |at: &&Vec3| at.z < -20.0 && at.x.abs() < 10.0;
+    let far: Vec<_> = droplets
+        .iter()
+        .filter(near)
+        .map(|at| {
+            let far = moved.iter().map(|is| is.distance(*at));
+            (at, far.fold(f32::MAX, f32::min))
+        })
+        .collect();
+    let stay = far.iter().filter(|(_, far)| *far < 0.2).count();
     // (Two droplets in one pixel are one, or not, by the last bit of a place.)
-    assert!(was > 10 && was.abs_diff(is) <= 2, "{was} and {is}");
+    assert!(stay > 10 && stay + 2 >= far.len(), "{far:?}");
     assert!(spray([-64, -64], 0.0).is_empty());
 
     // The waves run up the sand, which rises 1 in 20, and leave it wet.

@@ -245,12 +245,11 @@ impl Asked {
         Some(all.into())
     }
 
-    /// The breakers on its coasts, which the narrowest maps of round water tell.
-    /// (Flat water has those of an authored shore map.)
+    /// The breakers on its coasts, which the narrowest maps tell.
     fn breakers(&self, depths: &[f32], line: u64) -> Option<Breakers> {
         let cell = self.land.metres(&self.grid);
         // (A small planet's wide map is no wider than its narrow one.)
-        if matches!(self.land, Land::Flat) || cell > 1.5 * CELLS[0] {
+        if cell > 1.5 * CELLS[0] {
             return None;
         }
         profiling::profile_scope!("Water::Breakers");
@@ -613,8 +612,8 @@ mod tests {
             let first = go_on(&mut beds, place(0.0, 0.0), 0.0);
             is_right(&first, 0.0);
             assert_eq!(asked(), all);
-            // The narrow map of round water has the breakers of its coast.
-            let breaks = round && cell < 60.0;
+            // The narrow map has the breakers of its coast.
+            let breaks = cell < 60.0;
             assert_eq!(first.breakers.is_some(), breaks);
             // A little further nothing is asked, and past an eighth only what is new.
             let bed = go_on(&mut beds, place(10.0 * cell, 0.0), 1.0);
