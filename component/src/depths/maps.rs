@@ -249,7 +249,8 @@ impl Asked {
     /// (Flat water has those of an authored shore map.)
     fn breakers(&self, depths: &[f32], line: u64) -> Option<Breakers> {
         let cell = self.land.metres(&self.grid);
-        if matches!(self.land, Land::Flat) || cell > CELLS[0] {
+        // (A small planet's wide map is no wider than its narrow one.)
+        if matches!(self.land, Land::Flat) || cell > 1.5 * CELLS[0] {
             return None;
         }
         profiling::profile_scope!("Water::Breakers");
@@ -612,8 +613,12 @@ mod tests {
                     );
                 }
             };
-            is_right(&go_on(&mut beds, place(0.0, 0.0), 0.0), 0.0);
+            let first = go_on(&mut beds, place(0.0, 0.0), 0.0);
+            is_right(&first, 0.0);
             assert_eq!(asked(), all);
+            // The narrow map of round water has the breakers of its coast.
+            let breaks = round && cell < 60.0;
+            assert_eq!(first.breakers.is_some(), breaks);
             // A little further nothing is asked, and past an eighth only what is new.
             let bed = go_on(&mut beds, place(10.0 * cell, 0.0), 1.0);
             is_right(&bed, 0.0);
@@ -624,17 +629,32 @@ mod tests {
             }
             let new = asked();
             assert!(new > 0 && new <= all / 2, "{new} of {all}");
+            // They lie on the same points, and those are further on.
+            assert_eq!(bed.line, first.line);
+            let before = bed.breakers.clone();
+            if let (Some(was), Some(is)) = (&first.breakers, &before) {
+                assert_eq!(was.line, is.line);
+                assert_ne!(was.begins, is.begins);
+            }
             // Someone dug: not at once, but soon, and only there.
             coast.dug.store(1, Ordering::Relaxed);
             let eye = place(20.0 * cell, 0.0);
             go_on(&mut beds, eye, 0.5 * AGAIN);
             assert_eq!(asked(), 0);
-            go_on(&mut beds, eye, AGAIN);
+            let dug = go_on(&mut beds, eye, AGAIN);
+            if let (Some(was), Some(is)) = (&before, &dug.breakers) {
+                assert_eq!((was.line, was.begins), (is.line, is.begins));
+                assert_ne!(was.fields, is.fields, "they do not feel what was dug");
+            }
+            assert_eq!(dug.breakers.is_some(), breaks);
             let again = asked();
             assert!(again > 0 && again <= all / 16, "{again} of {all}");
             // And then it rests.
             go_on(&mut beds, eye, AGAIN);
             assert_eq!(asked(), 0);
+            // Somewhere else no point is one of these.
+            let far = go_on(&mut beds, place(300.0 * cell, 0.0), AGAIN);
+            assert_eq!(far.line, bed.line + 1);
         }
     }
 }
