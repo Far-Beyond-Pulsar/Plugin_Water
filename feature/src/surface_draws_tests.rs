@@ -12,7 +12,9 @@ use wgpu::util::DeviceExt;
 use super::SurfaceDraws;
 use crate::beds::{BedMap, Beds, WaterBed, SIDE};
 use crate::changes::{ChangeMaps, ChangedWater};
-use crate::places::{Extent, From, RoundWater, WaterPlaces};
+use crate::places::{Extent, From, RoundWater, Shores, WaterPlaces};
+use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
+use crate::surf::{Breakers, GpuClock, Surf};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
 const SIZE: u32 = 256;
@@ -195,6 +197,8 @@ struct Told<'a> {
     beds: &'a [WaterBed],
     sea: [[f32; 4]; 2],
     high: f32,
+    /// The time of their breakers.
+    clock: GpuClock,
 }
 
 fn done(changed: &[ChangedWater]) -> Told<'_> {
@@ -272,10 +276,42 @@ fn render_told(
     };
     let mut maps = ChangeMaps::new(device);
     let mapped = maps.prepare((device, &gpu.queue), told.changed, from);
+    let mut shore = ShoreTexture::new(device, AUTHORED_LAYERS);
+    let mut surf = Surf::default();
+    let eye = from.eye;
+    // The second time all of them have come.
+    for seconds in [0.0, 60.0] {
+        surf.prepare(
+            (device, &gpu.queue),
+            &mut shore,
+            told.beds,
+            (origin, eye),
+            seconds,
+        );
+    }
+    let (its, _) = surf.prepare(
+        (device, &gpu.queue),
+        &mut shore,
+        told.beds,
+        (origin, eye),
+        0.0,
+    );
     let mut beds = Beds::new(device);
     let deep = beds.prepare((device, &gpu.queue), told.beds, origin);
     let waves = (|_| 0.0, [0.0; 2]);
-    places.prepare(&gpu.queue, rounds, &mapped, from, waves, (told.sea, deep));
+    places.prepare(
+        &gpu.queue,
+        rounds,
+        &mapped,
+        from,
+        waves,
+        Shores {
+            sea: told.sea,
+            beds: deep,
+            surf: its,
+            surf_clock: told.clock,
+        },
+    );
     let places = places.buffer();
     let shore_params = storage(&[0u8; 32]);
     let view_of = |layers| {
@@ -310,7 +346,6 @@ fn render_told(
         },
     );
     let (_, slopes) = view_of(4);
-    let (_, shore) = view_of(2);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
@@ -362,7 +397,7 @@ fn render_told(
         _ => vec![
             view(2, &displacement),
             view(13, maps.view()),
-            view(15, &shore),
+            view(15, shore.view()),
             buffer(16, &shore_params),
             buffer(19, &reflection),
             view(26, beds.view()),
@@ -900,6 +935,7 @@ fn waves_calm_down_over_shallow_ground() {
         depths: (0..SIDE * SIDE)
             .map(|index| 0.5 * ((index % SIDE) as f32 - 36.0))
             .collect(),
+        breakers: None,
     };
     let depth = |place: DVec3| {
         let points = map.at[0] + map.ways[0].dot(place - map.anchor);
@@ -955,6 +991,121 @@ fn waves_calm_down_over_shallow_ground() {
         }
         assert!(shares[0] == 0.0 && shares[5] > 0.2, "{shares:?}");
     }
+}
+
+/// Waves break on a planet's shore: they stand up where it gets shallow, run to
+/// the land and not onto it, and stay where they are as the map goes on.
+#[test]
+fn waves_break_on_a_round_shore() {
+    let Some(gpu) = gpu() else { return };
+    let mut row = lake([-1.0e4, 1.0e4], [-1.0e4, 1.0e4], 0.0, 0.5);
+    row.shape[2] = 0.0;
+    row.wave_params[0] = 0.5;
+    row.glow_source[3] = 7.0;
+    const RADIUS: f64 = 2000.0;
+    const CELL: f64 = 2.0;
+    let round = RoundWater {
+        row: 6,
+        centre: DVec3::new(0.0, -RADIUS, 0.0),
+        radius: RADIUS,
+        below: 5.0,
+        above: 5.0,
+        extent: Extent::Sea,
+        waves: 0.5,
+        caustics: false,
+    };
+    // The land begins 60 m ahead, and the water gets a metre deeper every 20 m
+    // from there.
+    let bed = |first: [i64; 2]| {
+        let depths: Vec<f32> = (0..SIDE * SIDE)
+            .map(|index| ((index / SIDE) as i64 + first[1]) as f64 * CELL)
+            .map(|z| ((z + 60.0) / 20.0) as f32)
+            .collect();
+        let map = BedMap {
+            anchor: DVec3::ZERO,
+            at: first.map(|first| -first as f64),
+            ways: [DVec3::X, DVec3::Z].map(|way| way / CELL),
+            breakers: Breakers::of(&depths, CELL).map(|fields| Breakers {
+                fields,
+                begins: first.map(|first| first as f64 * CELL),
+                line: 0,
+            }),
+            depths: depths.into(),
+        };
+        [WaterBed {
+            row: 6,
+            maps: [Some(map), None],
+        }]
+    };
+    let often = 1.43f32;
+    let image = |first: [i64; 2], seconds: f32, high: f32| {
+        let beds = bed(first);
+        let phase = often * seconds;
+        let told = Told {
+            beds: &beds,
+            // A sea of the breakers alone.
+            sea: [[often, often, 0.0, 2.0 * high], [often; 4]],
+            clock: [
+                [often, phase, 1.28 * phase, seconds],
+                [0.0, -1.0, high, 0.0],
+            ],
+            ..Told::default()
+        };
+        render_told(&gpu, &[row], &[round], told, 0.0, Draw::Written).0
+    };
+    // How high the surface is at places along the middle of the image.
+    let heights = |image: &[[f32; 4]]| -> Vec<(f32, f32)> {
+        let to_world = Mat4::from_cols_array(&camera().view_proj).inverse();
+        (0..SIZE)
+            .filter_map(|y| {
+                let [row, height, ..] = image[(y * SIZE + SIZE / 2) as usize];
+                let ndc = 1.0 - 2.0 * (y as f32 + 0.5) / SIZE as f32;
+                let along = to_world.project_point3(Vec3::new(0.0, ndc, 0.5)) - EYE;
+                (row > 0.0 && along.y < 0.0)
+                    .then(|| (EYE.z + along.z * (height - EYE.y) / along.y, height))
+            })
+            .collect()
+    };
+    let rest = |z: f32| -z * z / (2.0 * RADIUS as f32);
+    let highest = |heights: &[(f32, f32)], from: f32, to: f32| {
+        let there = heights.iter().filter(|(z, _)| (from..to).contains(z));
+        let over = there.map(|(z, height)| height - rest(*z));
+        over.max_by(f32::total_cmp).expect("it is in view")
+    };
+    let mut crests = Vec::new();
+    for step in 0..4 {
+        let heights = heights(&image([-64, -64], 20.0 + 0.4 * step as f32, 0.6));
+        assert!(highest(&heights, -55.0, -20.0) > 0.25, "{heights:?}");
+        // On land there is only the water at rest, under the sand.
+        assert!(highest(&heights, -90.0, -61.5) < 0.02, "{heights:?}");
+        let there = heights.iter().filter(|(z, _)| (-55.0..-20.0).contains(z));
+        let crest = there.max_by(|a, b| (a.1 - rest(a.0)).total_cmp(&(b.1 - rest(b.0))));
+        crests.push(crest.expect("it is in view").0);
+    }
+    let shoreward = crests.windows(2).filter(|two| two[1] < two[0]).count();
+    assert!(shoreward >= 2, "{crests:?}");
+    // The map goes on with the eye, and nothing moves.
+    let [was, is] = [[-64, -64], [-48, -72]].map(|first| image(first, 20.0, 0.6));
+    let near = |pixel: &[f32; 4]| pixel[0] > 0.0 && pixel[1] > rest(-60.0);
+    let pairs: Vec<_> = was.iter().zip(&is).filter(|(was, _)| near(was)).collect();
+    assert!(pairs.len() > 10_000, "{}", pairs.len());
+    for (was, is) in pairs {
+        assert!((was[1] - is[1]).abs() < 0.02, "{was:?} {is:?}");
+    }
+    // Nor does a storm lay the sand bare behind a crest, which would cut off
+    // the water that ran up the shore.
+    for step in 0..4 {
+        for (z, height) in heights(&image([-64, -64], 20.0 + step as f32, 3.5)) {
+            let depth = (z + 60.0) / 20.0;
+            if (0.1..2.0).contains(&depth) {
+                let over = height - rest(z);
+                assert!(over > -0.9 * depth, "{over} where it is {depth} deep");
+            }
+        }
+    }
+    // Without a sea there is nothing to break.
+    let calm = heights(&image([-64, -64], 20.0, 0.0));
+    assert!(highest(&calm, -90.0, -15.0) < 0.02, "{calm:?}");
 }
 
 /// The draws are indirect, so on DX12 `vs_main` would find 0 in
