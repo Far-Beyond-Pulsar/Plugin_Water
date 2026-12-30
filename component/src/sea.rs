@@ -11,13 +11,15 @@
 //! [`publish_waves`] tells the renderer of the highest.
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
-use glam::DVec3;
+use glam::{DQuat, DVec3};
+use helio_water_api::spectrum::WaveTrain;
 use pulsar_liquids::Surface;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 
 use crate::WaterVolumeComponent;
 use crate::waters::{Place, placed};
+use crate::{clock, waters};
 
 /// What a mass falls with, m/s². (The waves are drawn with it too.)
 const GRAVITY: f64 = 9.81;
@@ -93,6 +95,18 @@ impl Sea {
     /// How high the waves are together, m.
     pub fn height(&self) -> f64 {
         self.wind.height.hypot(self.swell.height)
+    }
+
+    /// Its waves as they go over a map whose axes `map` takes to the world's.
+    fn trains(&self, map: DQuat) -> [WaveTrain; 2] {
+        [self.wind, self.swell].map(|waves| {
+            let on_map = map.inverse() * waves.toward;
+            WaveTrain {
+                height: waves.height as f32,
+                period: waves.period as f32,
+                toward_degrees: on_map.z.atan2(on_map.x).to_degrees() as f32,
+            }
+        })
     }
 
     /// The sea of a `wind` (m/s) that has blown over `width` metres for ever.
@@ -202,6 +216,11 @@ pub struct Raised {
     /// Where that was, and how long ago, s.
     at: DVec3,
     since: f64,
+    /// Its waves as they go over the map of the water, which is what the surface is
+    /// made from. Those that changed by less than shows stay as they were.
+    pub trains: [WaveTrain; 2],
+    /// It is the server's: this machine asks no weather.
+    is_told: bool,
 }
 
 impl Raised {
@@ -213,6 +232,22 @@ impl Raised {
             runs: 0.0,
             at: DVec3::ZERO,
             since: 0.0,
+            trains: sea.trains(DQuat::IDENTITY),
+            is_told: false,
+        }
+    }
+
+    /// The one that the server told of.
+    pub(crate) fn told(trains: [WaveTrain; 2]) -> Self {
+        let [wind, swell] = trains.map(|train| Waves {
+            height: train.height.into(),
+            period: train.period.into(),
+            toward: DVec3::ZERO,
+        });
+        Self {
+            trains,
+            is_told: true,
+            ..Self::new(Sea { wind, swell }, DVec3::ZERO)
         }
     }
 }
@@ -264,8 +299,10 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         }
     }
     let seconds = f64::from(ctx.delta_seconds).max(0.0);
+    let is_playing = ctx.runtime.kind().is_playing();
+    clock::go_on(ctx.world, is_playing.then_some(seconds));
     // The editor steps it only when something changed.
-    let asks = !ctx.runtime.kind().is_playing();
+    let asks = !is_playing;
     go_on(&mut *ctx.world, seconds, asks);
 }
 
@@ -287,6 +324,10 @@ fn go_on(world: &mut World, seconds: f64, asks: bool) {
     let mut seas: Vec<(Entity, Raised)> = Vec::new();
     for (instance, place) in follow {
         let was = world.get::<Raised>(instance).map(|raised| *raised);
+        if let Some(told) = was.filter(|was| was.is_told) {
+            seas.push((instance, told));
+            continue;
+        }
         let is_time = asks || was.is_none_or(|was| was.since + seconds >= ASKED_EVERY);
         let mut raised = match (was, is_time) {
             (Some(was), false) => Raised {
@@ -303,6 +344,8 @@ fn go_on(world: &mut World, seconds: f64, asks: bool) {
                     runs,
                     at: eye,
                     since: 0.0,
+                    trains: was.map_or_else(Default::default, |was| was.trains),
+                    is_told: false,
                 }
             }
         };
@@ -316,6 +359,11 @@ fn go_on(world: &mut World, seconds: f64, asks: bool) {
             let went = was.map_or(0.0, |was| was.at.distance(raised.at)) / COMES_AT;
             let passed = seconds * raised.runs + went;
             raised.sea.go_on(raised.wind, width, passed);
+        }
+        let trains = raised.sea.trains(waters::chart(&place, raised.at).rotation);
+        let is_same = { trains.iter().zip(&raised.trains) }.all(|(is, was)| is.looks_like(was));
+        if !is_same {
+            raised.trains = trains;
         }
         seas.push((instance, raised));
     }
@@ -347,27 +395,26 @@ fn share(world: &mut World, instance: Entity, is: Option<f32>) {
     }
 }
 
-/// The highest waves of the level that follow the weather, for the pass that
-/// draws the water: every volume has its share of them.
+/// The waves of the level, of which each water has its share: the highest of those
+/// that follow the weather. None: those of a level without simulated weather.
+pub fn waves(world: &World) -> Option<[WaveTrain; 2]> {
+    let highest = world
+        .query::<&Raised>()
+        .max_by(|(_, a), (_, b)| a.sea.height().total_cmp(&b.sea.height()));
+    highest.map(|(_, raised)| raised.trains)
+}
+
+/// The waves and their time, for the pass that draws the water.
 #[cfg(feature = "gpu")]
 pub fn publish_waves(
     world: &World,
     _problems: &mut Vec<String>,
 ) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    use helio_pass_water_sim::{WaterWaves, WavesOf};
-    let (instance, raised) = world
-        .query::<&Raised>()
-        .max_by(|(_, a), (_, b)| a.sea.height().total_cmp(&b.sea.height()))?;
-    let of = |waves: Waves| WavesOf {
-        height: waves.height as f32,
-        period: waves.period as f32,
-        toward: waves.toward,
+    let waves = helio_pass_water_sim::WaterWaves {
+        trains: waves(world),
+        seconds: clock::seconds(world),
     };
-    Some(std::sync::Arc::new(WaterWaves {
-        row: instance.index(),
-        wind: of(raised.sea.wind),
-        swell: of(raised.sea.swell),
-    }))
+    (waves != Default::default()).then(|| std::sync::Arc::new(waves) as _)
 }
 
 #[cfg(test)]
