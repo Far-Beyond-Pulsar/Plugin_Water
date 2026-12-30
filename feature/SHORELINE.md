@@ -1,9 +1,20 @@
 # Shoreline input contract
 
+Waves break on a shore by the time that they take to it, over the depths there.
+Two inputs tell that, and one set of trains (`shore_wave`) is drawn for both:
+
+| Water | Input | Who makes it |
+|---|---|---|
+| Flat | An authored shore map (`set_shore_map`), below | The scene's author, once |
+| Round | The depths round the eye (`WATER_BEDS`), see [Round water](#round-water) | The host, as the eye goes on |
+
+A flat water without the map calms down over the depths that the host tells and
+has no breakers. The pass never infers coastlines from water-volume AABBs.
+
+## The authored map
+
 The water pass draws every flat volume's surface from one camera-centered grid.
-Shore waves are opt-in, from one map shared by the volumes. It never infers
-coastlines from water-volume AABBs. A water without the map calms down over the
-depths that the host tells (`WATER_BEDS`, `beds.rs`) and has no breakers. Each `WaterVolumeComponent` row supplies its
+Shore waves are opt-in, from one map shared by the volumes. Each `WaterVolumeComponent` row supplies its
 own rest height and optical settings; `wave_params.x` scales how much of the
 four shared FFT spectra it takes (0.5 m and above: all of it). Breaker spray, caustics, transmission and
 shafts take the volume at their own place (`water_volume_pick.wgsl`); an emitter
@@ -60,9 +71,46 @@ Ultra-Water's `shoreMap.js` pipeline.
 
 Water names no terrain. The voxel terrain's heights are
 `helio_pass_voxel_planet::ground_height`: it samples the voxel world's canonical `Matter::Ground` column query,
-including terrain edits. For sphere-shaped planets, it follows the planet's
-radial ground column under each ocean-plane sample; for voxel planes, this is
-the exact vertical column. Keep spherical-planet maps to a local tangent patch
-because the rendered ocean uses world XZ coordinates. Install the result with
+including terrain edits. Install the result with
 `WaterSimPass::set_shore_map`. The scene author chooses the ocean rest
 height and map domain; baking is a one-time CPU authoring operation.
+
+## Round water
+
+No flat map fits a planet, and nobody authors one for each of its beaches. The
+host keeps a map of the depths 1 km wide round the eye (`WaterBed::maps`, a point
+every 8 m). With it come the `Breakers` of its coasts, made on the same task from
+the same depths by the code of the authored map (`shoreline::breakers`): 512×512
+points, 2 m apart, in one RGBA32F layer of the shore fields for each water.
+
+| R | G, B | A |
+|---|---|---|
+| Signed shallow-water travel time (s) | Way to the shore along the map's two sides, as long as the share of a breaker that there is | Shoaling factor |
+
+The depth is not in it: the trains read that from `water_beds`, as the damping
+does. The share is 0 more than 180 m from the coast, and where a coast past the
+map's edge may be nearer than the one that the map has.
+
+- **They stay in place.** The points of the map keep their places on the planet
+  while it goes on with the eye (`pulsar_solids::map`), and the noise in the
+  trains counts metres along the same points (`Breakers::begins`). Maps on the
+  same points have the same `Breakers::line` and replace each other at once.
+  Where the points are others (another side of the planet's grid, or the eye went
+  far at once), the old breakers fade before the new ones come.
+- **They fade with distance**, from 240 to 370 m from the eye (`SURF_FADES`): the
+  map always reaches as far.
+- **They are as the sea is.** Half its significant height in deep water is what
+  the first train has before it shoals. Its period is the mean of the wind sea
+  and the swell by their energies, and follows it over 20 s. How far the trains
+  have come is counted (`surf_clock`), so a change of period moves no wave far.
+  The longest patch of the spectrum loses the share that the breakers have.
+  Foam and the bends of the crests take as many seconds as those of the authored
+  trains, so slow waves are not white for longer. The white front is ragged, and
+  thick and thin along the crest (`Surf::lump`), and what broke leaves lace that
+  thins out until the next wave comes. The film of water that a wave leaves on
+  flat sand has lace too, not the full foam of a water's edge
+  (`water_film_foam`). By the edge the depth limits
+  them further, so that no trough lays the sand bare behind a crest.
+- **Digging** makes the depths again there, and the breakers with them.
+
+Breaker spray and the terrain's swash are for the authored map only.

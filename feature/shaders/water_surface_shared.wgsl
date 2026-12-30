@@ -55,11 +55,14 @@ fn shore_field(world_xz: vec2f, layer: i32) -> vec4f {
         // water keeps the full swell spectrum and has no nearby wave front.
         return vec4f(-60.0, 1e6, 0.0, 0.0);
     }
-    let size = vec2f(textureDimensions(shore_fields, 0));
-    let p = uv * size - vec2f(0.5);
+    return shore_texel(uv * vec2f(textureDimensions(shore_fields, 0)) - vec2f(0.5), layer);
+}
+
+// The shore fields between their points, `p` counted from the middle of the first.
+fn shore_texel(p: vec2f, layer: i32) -> vec4f {
     let base = vec2i(floor(p));
     let f = fract(p);
-    let hi = vec2i(size) - vec2i(1);
+    let hi = vec2i(textureDimensions(shore_fields, 0)) - vec2i(1);
     let p00 = clamp(base, vec2i(0), hi);
     let p10 = clamp(base + vec2i(1, 0), vec2i(0), hi);
     let p01 = clamp(base + vec2i(0, 1), vec2i(0), hi);
@@ -104,11 +107,9 @@ const WATER_BED_SIDE: f32 = 128.0;
 /// What is highest over a depth, as a share of it (`shallow::BREAKS`).
 const WATER_BREAKS: f32 = 0.6;
 
-/// How deep the water at hand is at the place `world_xz` of its map: 0 or less
-/// on land, `WATER_DEEP` where nothing tells.
-fn water_bed_depth(world_xz: vec2f) -> f32 {
-    if water.bed < 0 { return WATER_DEEP; }
-    let place = vec4f(water_out(world_xz, 0.0), 1.0);
+/// How deep the water at hand, which has a bed, is at `place` in the world: 0 or
+/// less on land, `WATER_DEEP` where nothing tells.
+fn water_bed_depth(place: vec4f) -> f32 {
     var depth = 0.0;
     // What the narrower map leaves to the wider: each fades out at its edge.
     var left = 1.0;
@@ -124,12 +125,6 @@ fn water_bed_depth(world_xz: vec2f) -> f32 {
         left -= share;
     }
     return depth + left * WATER_DEEP;
-}
-
-/// The same of water that has a shore map: that tells it.
-fn water_depth_told(world_xz: vec2f) -> f32 {
-    if water_has_shore() { return -shore_field(world_xz, 0).x; }
-    return water_bed_depth(world_xz);
 }
 
 /// The share of their height that waves with these peaks (radians a second) keep
@@ -154,55 +149,184 @@ fn water_waves_kept(depth: f32) -> vec4f {
     return breaks * vec4f(longest, shorter);
 }
 
-fn shore_ocean_damp(world_xz: vec2f) -> vec4f {
-    let calm = water_calm * vec4f(1.0, 1.0, 1.0, water_ripple);
-    if !water_has_shore() { return calm * water_waves_kept(water_bed_depth(world_xz)); }
-    let depth = max(-shore_field(world_xz, 0).x, 0.0);
-    let swell = smoothstep(2.0, 26.0, depth);
-    let chop = smoothstep(0.0, 2.0, depth) * mix(0.55, 1.0, smoothstep(0.0, 10.0, depth));
-    return vec4f(swell, chop, chop, chop) * calm;
+/// What the breakers of a water are at a place.
+struct Surf {
+    // How deep it is there.
+    depth: f32,
+    // The share of a breaker that there is, by where it is and which way it goes.
+    share: f32,
+    // The way to the shore on the water's map, and seconds until there.
+    way: vec2f,
+    travel: f32,
+    // How much higher a wave is there than in deep water, and how high the first
+    // train is in that, from the rest (m).
+    shoal: f32,
+    high: f32,
+    // Radians a second, how far each train has come, and seconds.
+    often: f32,
+    phases: vec2f,
+    time: f32,
+    // The place as the noise of the waves takes it, m; and in how many metres
+    // they change from high to low along the shore, as 1 / that.
+    place: vec2f,
+    groups: f32,
+    // What is left of the highest wave that a depth can have, by the edge.
+    edge: f32,
+    // How white the water is there of what it is on the whole, 0 to 1; below 0 it
+    // is as white everywhere.
+    lump: f32,
+    // Scales what is left of the waves at last.
+    swell: f32,
 }
 
-/// Authored shallow-water trains on the shore map's travel-time and depth fields.
-fn shore_wave(world_xz: vec2f) -> ShoreWave {
-    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0);
-    if !water_has_shore() { return result; }
-    let field = shore_field(world_xz, 0);
-    let travel = shore_field(world_xz, 1);
+/// No breakers.
+fn surf_none() -> Surf {
+    return Surf(0.0, 0.0, vec2f(1.0, 0.0), 0.0, 1.0, 0.0, 1.0, vec2f(0.0), 0.0, vec2f(0.0), 0.0, 0.0, -1.0, 0.0);
+}
+
+/// How far a wave goes against the sea: a shore in its lee gets a quarter.
+fn surf_exposure(way: vec2f, sea: vec2f) -> f32 {
+    return mix(0.25, 1.0, smoothstep(-0.3, 0.7, dot(way, sea)));
+}
+
+/// How often the second train comes, of the first: it is 0.61 of it long.
+const SURF_SECOND: f32 = 1.2803688;
+/// How often the authored breakers come, radians a second: 30 m long in deep
+/// water. What the others do in a second they do in the same one.
+const SURF_AUTHORED: f32 = 1.4333882;
+
+/// The breakers of the authored shore map; `field`: its first layer there.
+fn surf_authored(world_xz: vec2f, field: vec4f) -> Surf {
     let depth = -field.x;
     let env = water_calm * (1.0 - smoothstep(70.0, 180.0, field.y))
             * smoothstep(0.35, 0.8, length(field.zw))
             * smoothstep(0.0, 0.6, depth);
-    if env <= 1e-4 { return result; }
+    if env <= 1e-4 { return surf_none(); }
+    let travel = shore_field(world_xz, 1);
     let has_front = dot(travel.yz, travel.yz) > 0.25;
     let fallback_dir = -field.zw / max(length(field.zw), 1e-3);
-    let dir = select(fallback_dir, normalize(travel.yz), has_front);
-    let shoal = select(pow(clamp(max(depth, 0.6) / 14.0, 0.04, 1.0), -0.25), max(travel.w, 0.05), has_front);
-    let celerity = sqrt(9.81 * clamp(depth, 0.3, 14.0));
-    let phase_noise = value_noise(world_xz * 0.0042) * 9.0
-                    + value_noise(world_xz * 0.011 + vec2f(7.0)) * 2.5;
-    let group = 0.45 + 0.55 * value_noise(world_xz * 0.004
-        + vec2f(shore_params.state.y * 0.021, -shore_params.state.y * 0.017));
+    var surf: Surf;
+    surf.depth = depth;
+    surf.way = select(fallback_dir, normalize(travel.yz), has_front);
     // defaultOceanParams().swell.direction is -15 degrees. This differs from
     // the wind vector used to orient the FFT spectrum.
-    let swell_dir = vec2f(-0.9659258, 0.2588190);
-    let exposure = mix(0.25, 1.0, smoothstep(-0.3, 0.7, dot(dir, swell_dir)));
-    let wave_env = env * exposure;
+    surf.share = env * surf_exposure(surf.way, vec2f(-0.9659258, 0.2588190));
+    surf.travel = travel.x;
+    surf.shoal = select(pow(clamp(max(depth, 0.6) / 14.0, 0.04, 1.0), -0.25), max(travel.w, 0.05), has_front);
+    surf.high = 0.55;
+    surf.often = SURF_AUTHORED;
+    surf.time = shore_params.state.y;
+    surf.phases = surf.often * surf.time * vec2f(1.0, SURF_SECOND);
+    surf.place = world_xz;
+    surf.groups = 0.004;
+    surf.edge = 1.0;
+    surf.lump = -1.0;
+    surf.swell = shore_swell_scale();
+    return surf;
+}
+
+/// Metres from the eye that breakers begin to fade at, and are gone: the map that
+/// they come from goes on with the eye, and always reaches so far.
+const SURF_FADES: vec2f = vec2f(240.0, 370.0);
+
+/// The breakers that the depths round the eye tell of (`surf.rs`) at `place` in
+/// the world, but for how deep it is there and what that does to them.
+fn surf_told(world_xz: vec2f, place: vec4f) -> Surf {
+    if water.surf < 0 { return surf_none(); }
+    let told = ocean_phase.surf[water.surf];
+    let at = vec2f(dot(told.points[0], place), dot(told.points[1], place));
+    let near = 1.0 - smoothstep(SURF_FADES.x, SURF_FADES.y, distance(at, told.about.xy) * told.row.z);
+    if near <= 0.0 || any(at < vec2f(0.0)) || any(at > vec2f(WATER_BED_SIDE - 1.0)) { return surf_none(); }
+    let finer = f32(textureDimensions(shore_fields, 0).x) / WATER_BED_SIDE;
+    let field = shore_texel((at + 0.5) * finer - 0.5, i32(told.row.y));
+    let share = length(field.yz);
+    if share <= 1e-4 { return surf_none(); }
+    let way = told.points[0].xyz * field.y + told.points[1].xyz * field.z;
+    var surf: Surf;
+    surf.way = normalize((way * water_turn(world_xz)).xz);
+    let clock = ocean_phase.surf_clock;
+    surf.share = share * near * told.row.w * surf_exposure(surf.way, clock[1].xy);
+    surf.travel = field.x;
+    surf.shoal = field.w;
+    surf.high = clock[1].z;
+    surf.often = clock[0].x;
+    surf.phases = clock[0].yz;
+    surf.time = clock[0].w;
+    surf.place = told.about.zw + at * told.row.z;
+    surf.groups = 0.0015;
+    // (On a planet the place is known to half a metre in an f32. This noise is
+    // finer, so it counts from nearer by.)
+    let begins = told.about.zw - 65536.0 * floor(told.about.zw / 65536.0);
+    let fine = begins + at * told.row.z;
+    surf.lump = 0.6 * value_noise(fine * 0.11) + 0.4 * value_noise(fine * 0.37 + vec2f(9.0));
+    surf.swell = 1.0;
+    return surf;
+}
+
+/// What the shores make of the sea at a place.
+struct WaterSea {
+    // How deep the water is there: 0 or less on land.
+    depth: f32,
+    // The share that each patch of the spectrum keeps of its waves.
+    damp: vec4f,
+    // The waves that break.
+    wave: ShoreWave,
+}
+
+/// All of it at the place `world_xz` of the map. (Ask once and hand it on: it
+/// costs a good part of the surface.)
+fn water_sea(world_xz: vec2f) -> WaterSea {
+    let calm = water_calm * vec4f(1.0, 1.0, 1.0, water_ripple);
+    if water_has_shore() {
+        let field = shore_field(world_xz, 0);
+        let depth = max(-field.x, 0.0);
+        let swell = smoothstep(2.0, 26.0, depth);
+        let chop = smoothstep(0.0, 2.0, depth) * mix(0.55, 1.0, smoothstep(0.0, 10.0, depth));
+        return WaterSea(-field.x, vec4f(swell, chop, chop, chop) * calm,
+            shore_wave(surf_authored(world_xz, field)));
+    }
+    if water.bed < 0 { return WaterSea(WATER_DEEP, calm, shore_wave(surf_none())); }
+    let place = vec4f(water_out(world_xz, 0.0), 1.0);
+    let depth = water_bed_depth(place);
+    var surf = surf_told(world_xz, place);
+    var kept = water_waves_kept(depth);
+    // The longest waves are those that break: what they are as breakers they
+    // are not in the spectrum too.
+    kept.x *= 1.0 - surf.share;
+    surf.depth = depth;
+    surf.edge = smoothstep(0.0, 0.6, depth);
+    surf.share *= water_calm * surf.edge;
+    return WaterSea(depth, calm * kept, shore_wave(surf));
+}
+
+/// Shallow-water trains on the travel time and depth of the shore.
+fn shore_wave(surf: Surf) -> ShoreWave {
+    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0);
+    if surf.share <= 1e-4 { return result; }
+    let depth = surf.depth;
+    let dir = surf.way;
+    let celerity = sqrt(9.81 * clamp(depth, 0.3, 14.0));
+    // (So many seconds sooner or later: the crests of slow waves bend no more
+    // than those of quick ones.)
+    let brisk = surf.often / SURF_AUTHORED;
+    let phase_noise = (value_noise(surf.place * 0.0042) * 9.0
+                     + value_noise(surf.place * 0.011 + vec2f(7.0)) * 2.5) * brisk;
+    let group = 0.45 + 0.55 * value_noise(surf.place * surf.groups
+        + vec2f(surf.time * 0.021, -surf.time * 0.017));
     var compression = 0.85;
     for (var train = 0u; train < 2u; train++) {
-        let lambda = 30.0 * select(1.0, 0.61, train == 1u);
-        let omega = sqrt(9.81 * 2.0 * HELIO_PI / lambda);
+        let omega = surf.often * select(1.0, SURF_SECOND, train == 1u);
         let k = omega / celerity;
         let amp_scale = select(1.0, 0.45, train == 1u);
-        let amplitude_cap = (0.42 * max(depth, 0.0) + 0.14) * select(1.0, 0.5, train == 1u);
-        let amplitude = min(0.55 * amp_scale * wave_env * shoal * group, amplitude_cap) * shore_swell_scale();
-        let phase = omega * (travel.x + shore_params.state.y) + phase_noise * select(1.0, 1.37, train == 1u) + f32(train) * 2.1;
+        let amplitude_cap = (0.42 * max(depth, 0.0) + 0.14) * select(1.0, 0.5, train == 1u) * surf.edge;
+        let amplitude = min(surf.high * amp_scale * surf.share * surf.shoal * group, amplitude_cap) * surf.swell;
+        let phase = omega * surf.travel + surf.phases[train] + phase_noise * select(1.0, 1.37, train == 1u) + f32(train) * 2.1;
         let c = 0.5 + 0.5 * cos(phase);
         let s = sin(phase);
         let cp = pow(max(c, 1e-4), 0.6);
         let relative_height = amplitude / max(depth, 0.05);
         let cycle = floor((phase + HELIO_PI) / (2.0 * HELIO_PI));
-        let early = value_noise(world_xz * 0.03 + vec2f(cycle * 7.3, cycle * 3.1 + f32(train) * 31.0));
+        let early = value_noise(surf.place * 0.03 + vec2f(cycle * 7.3, cycle * 3.1 + f32(train) * 31.0));
         let breaking = smoothstep(0.12 + 0.14 * early, 0.3 + 0.2 * early, relative_height);
         var pitch = 0.0;
         if train == 0u {
@@ -222,8 +346,15 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
             / max(1.0 - qak * cos(phase) + 3.0 * pitch * k * c5 * s, 0.2);
         result.slope += dir * slope_scale;
         // JS uses mod(phase + PI, 2PI) - PI, equivalent to wrapping phase.
-        let psi = atan2(sin(phase), cos(phase));
-        result.foam += breaking * smoothstep(-0.45, 0.0, psi) * exp(-max(psi, 0.0) * 0.8);
+        let psi = atan2(sin(phase), cos(phase)) / brisk;
+        if surf.lump < 0.0 {
+            result.foam += breaking * smoothstep(-0.45, 0.0, psi) * exp(-max(psi, 0.0) * 0.8);
+        } else {
+            // The front of a wave that breaks is ragged, and thick and thin.
+            let ragged = psi - 0.6 * (surf.lump - 0.5);
+            result.foam += breaking * smoothstep(-0.45, 0.0, ragged) * exp(-max(ragged, 0.0) * 0.8)
+                * mix(0.5, 1.1, surf.lump);
+        }
         if train == 0u {
             // floor-based wrap is stable for negative travel time and keeps
             // the analytic foam-age envelope within [0, 2π).
@@ -232,6 +363,12 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
             result.first_train = vec4f(amplitude, k, omega, phase);
             result.residual = smoothstep(0.18, 0.4, relative_height)
                 * (0.3 + 0.45 * exp(-phase_wrapped * 0.4));
+            if surf.lump >= 0.0 {
+                // What broke leaves lace on the water until the next one comes,
+                // for some seconds.
+                result.residual = breaking * (0.8 + 0.4 * surf.lump)
+                    * (0.4 + 0.6 * exp(-0.15 * phase_wrapped / omega));
+            }
         }
     }
     return result;
@@ -240,8 +377,8 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
 /// Three geometric FFT bands, damped by authored shore depth, plus travelling
 /// shore-wave displacement. The capillary band is intentionally omitted.
 fn water_geometric_displacement(world_xz: vec2f, cell_size: f32, force_lod0: bool) -> vec3f {
-    var displacement = shore_wave(world_xz).displacement;
-    let shore_damp = shore_ocean_damp(world_xz);
+    let sea = water_sea(world_xz);
+    var displacement = sea.wave.displacement;
     for (var i = 0u; i < 3u; i++) {
         let patch_size = WATER_GEOMETRIC_PATCH_SIZES[i];
         let uv = fract((world_xz + water.phase[i]) / patch_size);
@@ -250,7 +387,7 @@ fn water_geometric_displacement(world_xz: vec2f, cell_size: f32, force_lod0: boo
             lod = max(log2(max(cell_size, 1e-4) * 256.0 / patch_size) + 1.0, 0.0);
         }
         displacement += textureSampleLevel(ocean_displacement, water_samp, uv, i32(i), lod).xyz
-            * shore_damp[i];
+            * sea.damp[i];
     }
     return displacement;
 }

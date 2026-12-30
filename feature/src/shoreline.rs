@@ -62,22 +62,7 @@ impl WaterShoreMap {
             .collect();
         let elevation = heights?;
 
-        // Water is where the ocean rest plane is above terrain. The zero
-        // contour is the only shoreline source; no water-volume geometry is
-        // involved.
-        let sea: Vec<bool> = elevation.iter().map(|h| *h <= 0.0).collect();
-        let wet = flood_small_islets(&sea);
-        let signed_distance = coast_distance(&sea, dx, dz);
-        let coast_gradient = scalar_gradient(&signed_distance, dx, dz);
-        let travel_fields = bake_travel(&elevation, &wet, &signed_distance, dx, dz);
-
-        let mut shore = Vec::with_capacity(COUNT);
-        let mut travel = Vec::with_capacity(COUNT);
-        for idx in 0..COUNT {
-            let (gx, gz) = coast_gradient[idx];
-            shore.push([elevation[idx], signed_distance[idx], gx, gz]);
-            travel.push(travel_fields[idx]);
-        }
+        let (shore, travel) = fields(&elevation, dx, dz);
         Self::new(center_xz, extent_xz, rest_y, shore, travel)
     }
 
@@ -111,6 +96,145 @@ impl WaterShoreMap {
             shore,
             travel,
         })
+    }
+}
+
+/// The shore and travel fields over ground of this `elevation` above the water.
+fn fields(elevation: &[f32], dx: f32, dz: f32) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    // Water is where the ocean rest plane is above terrain. The zero contour is
+    // the only shoreline source; no water-volume geometry is involved.
+    let sea: Vec<bool> = elevation.iter().map(|h| *h <= 0.0).collect();
+    let wet = flood_small_islets(&sea);
+    let signed_distance = coast_distance(&sea, dx, dz);
+    let coast_gradient = scalar_gradient(&signed_distance, dx, dz);
+    let travel = bake_travel(elevation, &wet, &signed_distance, dx, dz);
+    let shore = (0..COUNT)
+        .map(|idx| {
+            let (gx, gz) = coast_gradient[idx];
+            [elevation[idx], signed_distance[idx], gx, gz]
+        })
+        .collect();
+    (shore, travel)
+}
+
+/// [`crate::surf::Breakers::fields`] for a map of `side` x `side` depths, `cell`
+/// metres apart.
+pub(crate) fn breakers(depths: &[f32], side: usize, cell: f32) -> Vec<[f32; 4]> {
+    let finer = N / side;
+    let dx = cell / finer as f32;
+    let last = side - 1;
+    let elevation: Vec<f32> = (0..COUNT)
+        .map(|index| {
+            let along = [index % N, index / N].map(|at| {
+                let at = ((at as f32 + 0.5) / finer as f32 - 0.5).clamp(0.0, last as f32);
+                let low = (at as usize).min(last - 1);
+                (low, at - low as f32)
+            });
+            let [(x, fx), (y, fy)] = along;
+            let row = |y: usize| {
+                let [a, b] = [x, x + 1].map(|x| depths[y * side + x]);
+                a + (b - a) * fx
+            };
+            let (a, b) = (row(y), row(y + 1));
+            -(a + (b - a) * fy)
+        })
+        .collect();
+    let (shore, travel) = fields(&elevation, dx, dx);
+    (0..COUNT)
+        .map(|index| {
+            let ([height, coast, gx, gz], [time, x, z, shoal]) = (shore[index], travel[index]);
+            let steep = gx.hypot(gz);
+            let front = x.hypot(z);
+            // Where no front was found they go the shortest way.
+            let (way, along) = if front > 0.5 {
+                ([x / front, z / front], shoal.max(0.05))
+            } else {
+                let green = ((-height).max(0.6) / 14.0).clamp(0.04, 1.0).powf(-0.25);
+                ([-gx / steep.max(1.0e-3), -gz / steep.max(1.0e-3)], green)
+            };
+            // A coast past the map's edge may be the nearer one.
+            let to_edge = [index % N, index / N].map(|at| at.min(N - 1 - at));
+            let to_edge = to_edge[0].min(to_edge[1]) as f32 * dx;
+            let share = (1.0 - smoothstep(70.0, 180.0, coast))
+                * smoothstep(0.35, 0.8, steep)
+                * smoothstep(0.0, 40.0, to_edge - coast.max(0.0));
+            [time, way[0] * share, way[1] * share, along]
+        })
+        .collect()
+}
+
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The layers of [`ShoreTexture`] that an authored map has: `shore` and `travel`.
+pub(crate) const AUTHORED_LAYERS: u32 = 2;
+
+/// The shore fields on the GPU: those of the authored map, then one layer for
+/// each water that has [`Breakers`](crate::surf::Breakers).
+pub(crate) struct ShoreTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+impl ShoreTexture {
+    pub fn new(device: &wgpu::Device, layers: u32) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Water Shoreline Input Fields"),
+            size: wgpu::Extent3d {
+                width: SHORE_MAP_SIZE,
+                height: SHORE_MAP_SIZE,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("Water Shoreline Input Array"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        Self { texture, view }
+    }
+
+    pub fn layers(&self) -> u32 {
+        self.texture.depth_or_array_layers()
+    }
+
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    pub fn send(&self, queue: &wgpu::Queue, layer: u32, fields: &[[f32; 4]]) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(fields),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SHORE_MAP_SIZE * 16),
+                rows_per_image: Some(SHORE_MAP_SIZE),
+            },
+            wgpu::Extent3d {
+                width: SHORE_MAP_SIZE,
+                height: SHORE_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 }
 
