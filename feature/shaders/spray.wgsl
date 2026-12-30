@@ -6,6 +6,7 @@
 //!use water_shore_surface
 //!use frame_sky
 //!use water_sky
+//!use frame_media
 
 // Camera-facing breaker spray and impact droplets. The places that throw spray
 // are fixed ones where waves break (`spray.rs`), over the authored map and over
@@ -32,7 +33,11 @@ struct VertexOutput {
     @location(1) alpha: f32,
     @location(2) seed: f32,
     @location(3) view_z: f32,
+    // Its light, seen through the medium before it, and that medium's.
     @location(4) light: vec3f,
+    @location(5) veil: vec3f,
+    // The share of its life that is over.
+    @location(6) spent: f32,
 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
@@ -45,6 +50,9 @@ struct VertexOutput {
 @group(0) @binding(9) var<uniform> spray_params: SprayParams;
 @group(0) @binding(10) var scene_depth: texture_depth_2d;
 @group(0) @binding(11) var water_changes: texture_2d_array<f32>;
+@group(0) @binding(12) var surface_depth: texture_depth_2d;
+@group(0) @binding(13) var medium: texture_3d<f32>;
+@group(0) @binding(14) var<uniform> medium_parameters: array<vec4f, 2>;
 @group(0) @binding(20) var<uniform> sky_frame: SkyFrame;
 @group(0) @binding(21) var sky_view_lut: texture_2d<f32>;
 fn water_sky_lut(uv: vec2f) -> vec3f {
@@ -65,9 +73,22 @@ fn spray_light(point: vec3f, sun_dir: vec3f) -> vec3f {
     let count = select(1u, sky_frame.directional_light_count.x, has_sky);
     for (var i = 0u; i < count; i++) {
         let to_sun = select(sun_dir, sky_frame.directional_lights[i * 3u].xyz, has_sky);
-        light += water_sun_radiance(to_sun) * (0.5 + 0.5 * pow(max(dot(ray, to_sun), 0.0), 4.0));
+        light += water_sun_radiance(to_sun) * (0.8 + 0.6 * pow(max(dot(ray, to_sun), 0.0), 4.0));
     }
     return light;
+}
+
+/// The droplets at `point` as the eye sees them: lit, through the medium in front.
+fn spray_seen(out: ptr<function, VertexOutput>, point: vec3f, sun_dir: vec3f) {
+    (*out).light = spray_light(point, sun_dir);
+    let far = medium_parameters[1].y;
+    if far <= MEDIA_NEAR || (*out).view_z <= MEDIA_NEAR { return; }
+    let clip = cameras[0].view_proj * vec4f(point, 1.0);
+    let uv = helio_ndc_to_uv(clip.xy / clip.w - cameras[0].jitter_frame.xy);
+    let w = media_grid_w((*out).view_z, far, textureDimensions(medium).z);
+    let seen = textureSampleLevel(medium, water_samp, vec3f(uv, w), 0.0);
+    (*out).light *= clamp(seen.a, 0.0, 1.0);
+    (*out).veil = max(seen.rgb, vec3f(0.0));
 }
 
 /// Where an emitter of the breakers of `surf` is on the map of the water at hand:
@@ -134,25 +155,31 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     let amplitude = sea.wave.first_train.x;
     let omega = sea.wave.first_train.z;
     let phase = sea.wave.first_train.w;
-    let strength = sea.wave.breaking * smoothstep(0.08, 0.35, amplitude);
+    let strength = smoothstep(0.35, 0.8, sea.wave.breaking) * smoothstep(0.08, 0.35, amplitude);
     if strength <= 0.01 { return out; }
     let random_a = emitter.z;
     let random_b = emitter.w;
-    let age = atan2(sin(phase), cos(phase)) / max(omega, 1e-3) - random_a * 0.3;
-    let life = 0.9 + 1.5 * random_b;
+    // The white of a crest begins before its top does (`shore_wave`).
+    let begins = mix(-0.35, 0.1, random_a);
+    let age = (atan2(sin(phase), cos(phase)) - begins) / max(omega, 1e-3);
+    let life = 0.7 + 1.3 * random_b;
     if age < 0.0 || age > life { return out; }
 
-    // It leaves the top of the crest, and goes on slower than the wave.
+    // It leaves the lip of the crest as fast as the wave goes, and the air holds
+    // it back.
     let wind = water_wind_displacement(world_xz, sea.damp, 0.0, true).y + water_change(world_xz).height;
     let crest = wind + SPRAY_CREST * amplitude;
     let dir = sea.wave.direction;
-    let drag = 1.7;
+    let drag = 0.9;
     let gravity = 9.81;
     let ex = (1.0 - exp(-drag * age)) / drag;
-    let celerity = omega / max(sea.wave.first_train.y, 1e-4);
+    let k = max(sea.wave.first_train.y, 1e-4);
+    let celerity = omega / k;
+    let lip = shore_pitch(amplitude, amplitude / max(sea.depth, 0.05), k);
     let side = vec2f(-dir.y, dir.x) * (fract(random_a * 31.7) - 0.5) * 1.6;
-    let xz = world_xz + side + dir * celerity * (0.25 + 0.45 * fract(random_b * 17.3)) * ex;
-    let vy = (1.2 + 3.2 * fract(random_a * 7.9)) * sqrt(max(amplitude, 0.0));
+    let xz = world_xz + side + dir * (lip + celerity * (0.8 + 0.4 * fract(random_b * 17.3)) * ex);
+    let throws = fract(random_a * 7.9);
+    let vy = (0.8 + 5.0 * throws * throws) * sqrt(max(amplitude, 0.0));
     let y = crest + (vy + gravity / drag) * ex - gravity * age / drag;
     // How high the water stands where it left.
     let height = wind + sea.wave.displacement.y;
@@ -160,7 +187,7 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
 
     let quad = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0));
     let q = quad[vertex % 6u];
-    let size = (0.1 + 0.6 * age) * (0.6 + 0.8 * fract(random_b * 5.3)) * spray_params.size * sqrt(max(amplitude / 0.5, 0.0));
+    let size = (0.2 + 0.4 * age) * (0.6 + 0.8 * fract(random_b * 5.3)) * spray_params.size * sqrt(max(amplitude / 0.5, 0.0));
     let world_pos = water_out(xz, y);
     let view_pos = cameras[0].view * vec4f(world_pos, 1.0);
     let billboard = view_pos + vec4f(q * size, 0.0, 0.0);
@@ -168,8 +195,9 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     out.uv = q;
     out.seed = random_a;
     out.view_z = -view_pos.z;
-    out.light = spray_light(world_pos, normalize(volumes[under].sun_direction.xyz));
-    out.alpha = strength * spray_params.amount * smoothstep(0.0, 0.12, age) * pow(1.0 - age / life, 1.5)
+    out.spent = age / life;
+    spray_seen(&out, world_pos, normalize(volumes[under].sun_direction.xyz));
+    out.alpha = strength * spray_params.amount * smoothstep(0.0, 0.08, age) * (1.0 - out.spent)
         * smoothstep(-0.3, 0.2, y - height)
         * (1.0 - smoothstep(spray_params.max_distance * 0.7, spray_params.max_distance, dist))
         * smoothstep(2.5, 10.0, out.view_z);
@@ -219,31 +247,78 @@ fn vs_impact(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     let view_pos = cameras[0].view * vec4f(world_pos, 1.0);
     let first = volumes[0];
     water_take(first);
-    out.light = spray_light(world_pos, normalize(first.sun_direction.xyz));
     out.position = cameras[0].proj * (view_pos + vec4f(q * size, 0.0, 0.0));
-    out.uv = q; out.seed = r1; out.view_z = -view_pos.z;
-    out.alpha = spray_params.amount * 0.6 * smoothstep(0.0, 0.05, age) * pow(1.0 - age / life, 1.5)
+    out.uv = q; out.seed = r1; out.view_z = -view_pos.z; out.spent = age / life;
+    spray_seen(&out, world_pos, normalize(first.sun_direction.xyz));
+    out.alpha = spray_params.amount * 0.6 * smoothstep(0.0, 0.05, age) * (1.0 - out.spent)
         * smoothstep(-0.2, 0.1, y - e.position_age.y) * smoothstep(1.0, 4.0, out.view_z);
     return out;
 }
 
+/// Droplets across half of a sprite.
+const SPRAY_DROPS: f32 = 9.0;
+/// The share of a sprite that they cover.
+const SPRAY_DROPS_COVER: f32 = 0.07;
+
+/// How much of the pixel at `uv` droplets cover: at most one in each cell, few of
+/// them large, drawn out as they fly. They shrink as `spent` goes to 1. Those
+/// smaller than a pixel are their share of it.
+fn spray_drops(uv: vec2f, seed: f32, spent: f32) -> f32 {
+    let angle = (seed - 0.5) * 1.6;
+    let turned = vec2f(cos(angle), sin(angle));
+    let at = vec2f(dot(uv, turned), 0.6 * dot(uv, vec2f(-turned.y, turned.x))) * SPRAY_DROPS
+        + vec2f(seed * 61.0, seed * 23.0);
+    let pixel = max(length(dpdx(at)), length(dpdy(at)));
+    let cell = floor(at);
+    let one = hash21(cell);
+    let other = hash21(cell + vec2f(17.3, 5.1));
+    let radius = (0.07 + 0.33 * one * one * one) * (1.0 - 0.6 * spent);
+    let off = at - cell - 0.5 - (vec2f(other, fract(other * 13.7)) - 0.5) * (1.0 - 2.0 * radius);
+    let there = step(fract(other * 71.3), 0.65);
+    let drop = there * clamp((radius - length(off)) / max(pixel, 0.05) + 0.5, 0.0, 1.0);
+    return mix(drop, SPRAY_DROPS_COVER, smoothstep(0.3, 0.8, pixel));
+}
+
+/// How much of the pixel the spray hides.
+fn spray_covers(in: VertexOutput) -> f32 {
+    let r = length(in.uv);
+    let drops = spray_drops(in.uv, in.seed, in.spent);
+    if in.alpha <= 0.0 || r >= 1.0 { return 0.0; }
+    let round = 1.0 - r * r;
+    // The mist between the droplets, which tears as it thins.
+    let torn = value_noise(in.uv * 2.2 + vec2f(in.seed * 17.0));
+    let thick = round * (0.4 + torn) - 0.2;
+    let mist = smoothstep(0.0, 0.6, thick - 0.6 * in.spent);
+    let covers = in.alpha * (0.55 * mist + 0.9 * drops * smoothstep(0.0, 0.3, thick));
+
+    // Softly into what stands behind it, the water too.
+    let pixel = vec2i(in.position.xy);
+    let behind = helio_depth_nearest(
+        textureLoad(scene_depth, min(pixel, vec2i(textureDimensions(scene_depth)) - 1), 0),
+        textureLoad(surface_depth, min(pixel, vec2i(textureDimensions(surface_depth)) - 1), 0),
+    );
+    if helio_is_sky(behind) { return min(covers, 1.0); }
+    return min(covers, 1.0) * smoothstep(0.0, 0.6, helio_view_depth(cameras[0].proj, behind) - in.view_z);
+}
+
+fn spray_colour(in: VertexOutput, covers: f32) -> vec4f {
+    return vec4f((vec3f(0.94, 0.97, 1.0) * in.light + in.veil) * covers, covers);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    let r = length(in.uv);
-    if in.alpha <= 0.0 || r > 1.0 { discard; }
-    let noise = value_noise(in.uv * 0.8 + vec2f(in.seed * 17.0));
-    var alpha = in.alpha * exp(-3.5 * r * r) * (0.5 + noise);
-    let pixel = clamp(vec2i(in.position.xy), vec2i(0), vec2i(textureDimensions(scene_depth)) - vec2i(1));
-    let depth = textureLoad(scene_depth, pixel, 0);
-    if !helio_is_sky(depth) {
-        // Fragment position is already in framebuffer UV space after division;
-        // the prelude helper then performs the UV→NDC conversion itself.
-        let uv = in.position.xy / vec2f(textureDimensions(scene_depth));
-        let scene_pos = helio_world_from_depth(cameras[0].view_proj_inv, uv, depth);
-        // Compare view-axis depth to view-axis depth. Radial distance would
-        // produce an angle-dependent soft intersection on perspective views.
-        let scene_z = -((cameras[0].view * vec4f(scene_pos, 1.0)).z);
-        alpha *= smoothstep(0.0, 0.8, scene_z - in.view_z);
-    }
-    return vec4f(vec3f(0.9, 0.96, 1.0) * in.light * alpha, alpha);
+    return spray_colour(in, spray_covers(in));
+}
+
+struct Reactive {
+    @location(0) colour: vec4f,
+    // Droplets tell no motion of their own: the temporal resolve keeps that much
+    // less of the pixel's past.
+    @location(1) mask: f32,
+}
+
+@fragment
+fn fs_reactive(in: VertexOutput) -> Reactive {
+    let covers = spray_covers(in);
+    return Reactive(spray_colour(in, covers), covers);
 }

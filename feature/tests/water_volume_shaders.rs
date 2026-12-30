@@ -47,7 +47,7 @@ fn the_water_shaders_validate_with_the_volume_row() {
     validate(
         "spray.wgsl",
         include_str!("../shaders/spray.wgsl"),
-        &with_waves,
+        &[&with_waves[..], &[helio_frame_api::media::SNIPPET]].concat(),
     );
     let mut with_sun = volume_only.to_vec();
     with_sun.extend([atmosphere, WATER_SKY_SNIPPET, WATER_CAUSTIC_SNIPPET]);

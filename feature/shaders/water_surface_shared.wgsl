@@ -301,6 +301,13 @@ fn water_sea(world_xz: vec2f) -> WaterSea {
     return WaterSea(depth, calm * kept, shore_wave(surf));
 }
 
+/// How far the crest of a breaker leans out before its place, m.
+fn shore_pitch(amplitude: f32, relative_height: f32, k: f32) -> f32 {
+    let leans = 2.0 * amplitude * smoothstep(0.16, 0.28, relative_height)
+        * (1.0 - smoothstep(0.4, 0.6, relative_height));
+    return min(leans, 0.35 / (1.08 * max(k, 1e-4)));
+}
+
 /// Shallow-water trains on the travel time and depth of the shore.
 fn shore_wave(surf: Surf) -> ShoreWave {
     var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0, 0.0);
@@ -330,12 +337,7 @@ fn shore_wave(surf: Surf) -> ShoreWave {
         let cycle = floor((phase + HELIO_PI) / (2.0 * HELIO_PI));
         let early = value_noise(surf.place * 0.03 + vec2f(cycle * 7.3, cycle * 3.1 + f32(train) * 31.0));
         let breaking = smoothstep(0.12 + 0.14 * early, 0.3 + 0.2 * early, relative_height);
-        var pitch = 0.0;
-        if train == 0u {
-            pitch = 2.0 * amplitude * smoothstep(0.16, 0.28, relative_height)
-                * (1.0 - smoothstep(0.4, 0.6, relative_height));
-        }
-        pitch = min(pitch, 0.35 / (1.08 * max(k, 1e-4)));
+        let pitch = select(0.0, shore_pitch(amplitude, relative_height, k), train == 0u);
         compression -= 1.08 * pitch * k;
         let qak = min(compression, amplitude * k * 8.0);
         compression -= qak;
