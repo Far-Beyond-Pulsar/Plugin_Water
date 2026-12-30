@@ -7,149 +7,14 @@
 //! one continuous ocean; Helio's authored volume bounds are consumed later by
 //! the surface renderer and must not distort the spectrum or its world scale.
 
-use std::f32::consts::PI;
+use helio_water_api::spectrum::{spectrum_uniform, LOOP_SECONDS};
+pub use helio_water_api::spectrum::{OceanSpectrum, WaveTrain, CASCADE_COUNT, CASCADE_LENGTHS};
 use wgpu::util::DeviceExt;
 
 pub const FFT_SIZE: u32 = 256;
-pub const CASCADE_COUNT: usize = 4;
-pub const CASCADE_LENGTHS: [f32; CASCADE_COUNT] = [600.0, 85.0, 12.0, 2.1];
 const LOG_N: u32 = 8;
 const ATLAS_HEIGHT: u32 = FFT_SIZE * CASCADE_COUNT as u32;
 const MIP_LEVELS: u32 = LOG_N + 1;
-const LOOP_SECONDS: f32 = 300.0;
-const GRAVITY: f32 = 9.81;
-
-/// Waves of one origin: about how high and how long, and which way they go.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct WaveTrain {
-    /// Their significant height, m: four standard deviations of the surface,
-    /// which is what a sailor calls their height. The highest of a thousand is
-    /// nearly twice as high. 0: there are none.
-    pub height: f32,
-    /// Seconds between two crests where the most of their energy is.
-    pub period: f32,
-    /// Which way they go on the water's map, degrees from its x towards its z.
-    pub toward_degrees: f32,
-}
-
-impl WaveTrain {
-    fn looks_like(&self, other: &Self) -> bool {
-        const SHARE: f32 = 0.005;
-        const DEGREES: f32 = 0.5;
-        let near = |a: f32, b: f32| (a - b).abs() <= SHARE * a.max(b);
-        let turned = (self.toward_degrees - other.toward_degrees + 540.0).rem_euclid(360.0) - 180.0;
-        near(self.height, other.height)
-            && (self.height == 0.0 || near(self.period, other.period) && turned.abs() <= DEGREES)
-    }
-}
-
-/// Ultra-Water's authored ocean spectrum. Values are kept at the reference
-/// defaults; scene-level controls can be added without changing the solver.
-#[derive(Clone, Copy, Debug)]
-pub struct OceanSpectrum {
-    pub wind_speed: f32,
-    pub wind_direction_degrees: f32,
-    pub fetch_km: f32,
-    pub spread_blend: f32,
-    pub wind_swell: f32,
-    pub gamma: f32,
-    pub short_waves_fade: f32,
-    pub capillary_fade: f32,
-    pub wave_scale: f32,
-    pub swell_scale: f32,
-    pub swell_wind_speed: f32,
-    pub swell_direction_degrees: f32,
-    pub swell_fetch_km: f32,
-    pub swell_swell: f32,
-    pub choppiness: f32,
-    pub foam_recovery: f32,
-    pub time_scale: f32,
-    pub seed: u32,
-    /// The waves of the wind that blows and the swell of those before it, in
-    /// place of the winds and scales above.
-    pub trains: Option<[WaveTrain; 2]>,
-}
-
-impl Default for OceanSpectrum {
-    fn default() -> Self {
-        Self {
-            wind_speed: 9.0,
-            wind_direction_degrees: 20.0,
-            fetch_km: 120.0,
-            spread_blend: 0.85,
-            wind_swell: 0.25,
-            gamma: 3.3,
-            short_waves_fade: 0.04,
-            capillary_fade: 0.08,
-            wave_scale: 1.0,
-            swell_scale: 0.7,
-            swell_wind_speed: 7.0,
-            swell_direction_degrees: -15.0,
-            swell_fetch_km: 900.0,
-            swell_swell: 1.0,
-            choppiness: 0.85,
-            foam_recovery: 0.7,
-            time_scale: 1.0,
-            seed: 1337,
-            trains: None,
-        }
-    }
-}
-
-impl OceanSpectrum {
-    fn sanitized(mut self) -> Self {
-        fn finite(value: f32, fallback: f32) -> f32 {
-            if value.is_finite() {
-                value
-            } else {
-                fallback
-            }
-        }
-        let defaults = Self::default();
-        self.wind_speed = finite(self.wind_speed, defaults.wind_speed).max(0.1);
-        self.wind_direction_degrees =
-            finite(self.wind_direction_degrees, defaults.wind_direction_degrees).rem_euclid(360.0);
-        self.fetch_km = finite(self.fetch_km, defaults.fetch_km).max(0.01);
-        self.spread_blend = finite(self.spread_blend, defaults.spread_blend).clamp(0.0, 1.0);
-        self.wind_swell = finite(self.wind_swell, defaults.wind_swell).clamp(0.0, 2.0);
-        self.gamma = finite(self.gamma, defaults.gamma).max(1.0);
-        self.short_waves_fade = finite(self.short_waves_fade, defaults.short_waves_fade).max(0.0);
-        self.capillary_fade = finite(self.capillary_fade, defaults.capillary_fade).max(0.0);
-        self.wave_scale = finite(self.wave_scale, defaults.wave_scale).max(0.0);
-        self.swell_scale = finite(self.swell_scale, defaults.swell_scale).max(0.0);
-        self.swell_wind_speed = finite(self.swell_wind_speed, defaults.swell_wind_speed).max(0.1);
-        self.swell_direction_degrees = finite(
-            self.swell_direction_degrees,
-            defaults.swell_direction_degrees,
-        )
-        .rem_euclid(360.0);
-        self.swell_fetch_km = finite(self.swell_fetch_km, defaults.swell_fetch_km).max(0.01);
-        self.swell_swell = finite(self.swell_swell, defaults.swell_swell).clamp(0.0, 2.0);
-        self.choppiness = finite(self.choppiness, defaults.choppiness).max(0.0);
-        self.foam_recovery = finite(self.foam_recovery, defaults.foam_recovery).max(0.0);
-        self.time_scale = finite(self.time_scale, defaults.time_scale).max(0.0);
-        self.trains = self.trains.map(|trains| {
-            trains.map(|train| WaveTrain {
-                height: finite(train.height, 0.0).max(0.0),
-                period: finite(train.period, 1.0).max(0.1),
-                toward_degrees: finite(train.toward_degrees, 0.0),
-            })
-        });
-        self
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct SpectrumUniform {
-    spec_a: [[f32; 4]; 2],
-    spec_b: [[f32; 4]; 2],
-    lengths: [f32; 4],
-    cuts: [f32; 4],
-    capillary_fade: f32,
-    seed: u32,
-    _pad: [u32; 2],
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -238,8 +103,36 @@ pub struct OceanFft {
     /// Phase the frames since the last update that were not run advanced: the
     /// foam history recovers over all of it at the next one.
     skipped_dt: f32,
+    /// What the host's clock said last, and for how long it has ([`Self::follow`]).
+    host: Option<f64>,
+    host_stands: f32,
     /// Whether this frame updates the fields ([`Self::prepare`]).
     run_this_frame: bool,
+}
+
+/// The phase before a frame of `step` seconds that goes on by `own_step`, so that it
+/// comes nearer to the host's clock, which has `stood` still for so long.
+fn followed((time, own_step): (f32, f32), seconds: f64, (step, stood): (f32, f32)) -> f32 {
+    /// How far off it is another time, s, and over how long it comes near.
+    const ANOTHER: f32 = 0.5;
+    const COMES_NEAR: f32 = 0.5;
+    /// A clock that stands for longer than this is that of a game that is paused, s.
+    const PAUSED: f32 = 0.25;
+    let there = seconds.rem_euclid(f64::from(LOOP_SECONDS)) as f32;
+    // The waves of a paused game do not go on by themselves.
+    let time = if stood > PAUSED {
+        time - own_step
+    } else {
+        time
+    };
+    let half = 0.5 * LOOP_SECONDS;
+    let off = (there - time - own_step + half).rem_euclid(LOOP_SECONDS) - half;
+    let goes = if off.abs() > ANOTHER {
+        1.0
+    } else {
+        1.0 - (-step / COMES_NEAR).exp()
+    };
+    (time + off * goes).rem_euclid(LOOP_SECONDS)
 }
 
 impl OceanFft {
@@ -638,6 +531,8 @@ impl OceanFft {
             spectrum_dirty: true,
             prepared_dt: 0.0,
             skipped_dt: 0.0,
+            host: None,
+            host_stands: 0.0,
             run_this_frame: true,
         }
     }
@@ -668,6 +563,24 @@ impl OceanFft {
 
     pub fn slopes_view(&self) -> &wgpu::TextureView {
         &self.outputs.slopes_array
+    }
+
+    /// Goes by the host's clock, on which it is `seconds` now: a little off it, the
+    /// phase comes nearer over the next `time_delta`, so that no wave jumps. (The
+    /// host's clock goes on once a tick, and this one every frame.)
+    pub fn follow(&mut self, seconds: f64, time_delta: f32) {
+        if !seconds.is_finite() {
+            return;
+        }
+        let step = time_delta.max(0.0);
+        self.host_stands = if self.host == Some(seconds) {
+            self.host_stands + step
+        } else {
+            0.0
+        };
+        self.host = Some(seconds);
+        let own_step = step * self.spectrum.time_scale.max(0.0);
+        self.time = followed((self.time, own_step), seconds, (step, self.host_stands));
     }
 
     /// Advance the loop-stable phase and upload the small frame controls before
@@ -823,130 +736,6 @@ impl OceanFft {
                 pass.draw(0..6, 0..1);
             }
         }
-    }
-}
-
-/// How many times the energy of the spectrum that `ocean_init.wgsl` is given the
-/// waves have that it makes of it: it draws both parts of a wave's height with
-/// a deviation of 1, from twice the spectrum, for the wave and for its mirror.
-const ENERGY_OF_A_WAVE: f32 = 8.0;
-
-/// The energy of a JONSWAP spectrum (m²) with this `gamma`, over
-/// `alpha g² / peak⁴`.
-fn jonswap_energy(gamma: f32) -> f32 {
-    const STEP: f32 = 0.02;
-    // Over the frequency in peaks: below half of one there is nothing.
-    (0..500)
-        .map(|i| {
-            let w = 0.5 + (i as f32 + 0.5) * STEP;
-            let sigma = if w <= 1.0 { 0.07 } else { 0.09 };
-            let near = (-(w - 1.0).powi(2) / (2.0 * sigma * sigma)).exp();
-            w.powi(-5) * (-1.25 * w.powi(-4)).exp() * gamma.powf(near) * STEP
-        })
-        .sum()
-}
-
-impl OceanSpectrum {
-    /// The peak (radians a second) and the significant height (m) of the waves
-    /// of the wind and of the swell, on deep water.
-    pub(crate) fn peaks(&self) -> [(f32, f32); 2] {
-        if let Some(trains) = self.trains {
-            return trains.map(|train| (2.0 * PI / train.period, train.height));
-        }
-        let told = spectrum_uniform(*self);
-        std::array::from_fn(|i| {
-            let ([scale, _, spread_blend, _], [alpha, peak, gamma, _]) =
-                (told.spec_a[i], told.spec_b[i]);
-            // (`trains` the other way round.)
-            let spread = spread_blend + 2.0 * (1.0 - spread_blend);
-            let energy = alpha * GRAVITY * GRAVITY / peak.powi(4) * jonswap_energy(gamma);
-            let height = 4.0 * (ENERGY_OF_A_WAVE * spread * scale * energy).sqrt();
-            (peak, height)
-        })
-    }
-}
-
-impl OceanSpectrum {
-    /// The waves of the wind and of the swell, whichever way they are given.
-    pub(crate) fn trains_told(&self) -> [WaveTrain; 2] {
-        self.trains.unwrap_or_else(|| {
-            let peaks = self.peaks();
-            // Such waves go against the direction that they are given.
-            let from = [self.wind_direction_degrees, self.swell_direction_degrees];
-            std::array::from_fn(|i| WaveTrain {
-                height: peaks[i].1,
-                period: 2.0 * PI / peaks[i].0,
-                toward_degrees: from[i] + 180.0,
-            })
-        })
-    }
-}
-
-fn spectrum_uniform(p: OceanSpectrum) -> SpectrumUniform {
-    fn jonswap_params(wind_speed: f32, fetch_km: f32) -> (f32, f32) {
-        let fetch = fetch_km * 1000.0;
-        let alpha = 0.076 * ((GRAVITY * fetch) / (wind_speed * wind_speed)).powf(-0.22);
-        let peak = 22.0 * ((wind_speed * fetch) / (GRAVITY * GRAVITY)).powf(-0.33);
-        (alpha, peak)
-    }
-    let (alpha, peak) = jonswap_params(p.wind_speed, p.fetch_km);
-    let (swell_alpha, swell_peak) = jonswap_params(p.swell_wind_speed, p.swell_fetch_km);
-    let to_radians = PI / 180.0;
-    if let Some([wind, swell]) = p.trains {
-        let of = |train: WaveTrain, spread_blend: f32, swell: f32| {
-            let peak = 2.0 * PI / train.period;
-            let spread = spread_blend + 2.0 * (1.0 - spread_blend);
-            let energy = (train.height / 4.0).powi(2) / (ENERGY_OF_A_WAVE * spread);
-            let alpha = energy * peak.powi(4) / (GRAVITY * GRAVITY * jonswap_energy(p.gamma));
-            // A wave of the spectrum goes against its own direction.
-            let from = train.toward_degrees * to_radians + PI;
-            (
-                [
-                    f32::from(u8::from(train.height > 0.0)),
-                    from,
-                    spread_blend,
-                    swell,
-                ],
-                [alpha, peak, p.gamma, p.short_waves_fade],
-            )
-        };
-        let (wind_a, wind_b) = of(wind, p.spread_blend, p.wind_swell);
-        let (swell_a, swell_b) = of(swell, 1.0, p.swell_swell);
-        return SpectrumUniform {
-            spec_a: [wind_a, swell_a],
-            spec_b: [wind_b, swell_b],
-            ..spectrum_uniform(OceanSpectrum { trains: None, ..p })
-        };
-    }
-    SpectrumUniform {
-        spec_a: [
-            [
-                p.wave_scale,
-                p.wind_direction_degrees * to_radians,
-                p.spread_blend,
-                p.wind_swell,
-            ],
-            [
-                p.swell_scale * p.wave_scale,
-                p.swell_direction_degrees * to_radians,
-                1.0,
-                p.swell_swell,
-            ],
-        ],
-        spec_b: [
-            [alpha, peak, p.gamma, p.short_waves_fade],
-            [swell_alpha, swell_peak, p.gamma, p.short_waves_fade],
-        ],
-        lengths: CASCADE_LENGTHS,
-        cuts: [
-            2.0 * PI / CASCADE_LENGTHS[1] * 6.0,
-            2.0 * PI / CASCADE_LENGTHS[2] * 6.0,
-            2.0 * PI / CASCADE_LENGTHS[3] * 6.0,
-            0.0,
-        ],
-        capillary_fade: p.capillary_fade,
-        seed: p.seed,
-        _pad: [0; 2],
     }
 }
 
@@ -1219,5 +1008,44 @@ mod lazy_tests {
         ocean.release();
         assert!(!ocean.is_allocated());
         assert_eq!(ocean.spectrum().wind_speed, spectrum.sanitized().wind_speed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second of frames, each `step` long, of a game whose clock is `clock` after so
+    /// many seconds: how far off the phase is at the end, and the most that it went
+    /// in a frame.
+    fn off_after(mut time: f32, step: f32, clock: impl Fn(f32) -> f64) -> (f32, f32) {
+        let (mut stood, mut said, mut most) = (0.0, clock(0.0), 0.0f32);
+        let mut now = 0.0;
+        while now < 4.0 {
+            now += step;
+            let seconds = clock(now);
+            stood = if seconds == said { stood + step } else { 0.0 };
+            said = seconds;
+            let next = (followed((time, step), seconds, (step, stood)) + step) % LOOP_SECONDS;
+            most = most.max((next - time).abs());
+            time = next;
+        }
+        (time - said as f32, most)
+    }
+
+    #[test]
+    fn it_goes_by_the_hosts_clock_without_a_jump() {
+        // Ticks of 1/60 s under frames of 1/144 s, from a third of a second off.
+        let ticks = |now: f32| 20.0 + f64::from((now * 60.0).floor() / 60.0);
+        let (off, most) = off_after(20.3, 1.0 / 144.0, ticks);
+        assert!(off.abs() < 0.02, "{off}");
+        assert!(most < 0.02, "{most} s in a frame");
+        // A game that is paused has the waves of that moment.
+        let (off, most) = off_after(20.0, 1.0 / 60.0, |_| 20.0);
+        assert!(off.abs() < 0.001 && most < 0.02, "{off}, {most}");
+        // Another time is taken at once.
+        let step = 0.01;
+        let next = followed((3.0, step), 250.0, (step, 0.0)) + step;
+        assert!((next - 250.0).abs() < 1e-3, "{next}");
     }
 }

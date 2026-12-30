@@ -13,5 +13,6 @@ gpu = ["dep:helio-core", "dep:wgpu"]
 [dependencies]
 helio-core = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
+glam = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 pulsar_scenedb = { workspace = true }
