@@ -1696,28 +1696,8 @@ impl WaterSimPass {
         let (caustics_deep_msaa_tex, caustics_deep_msaa_view) =
             make_msaa_target("Water Deep Caustics 4x Splat Target", caustics_deep_size);
 
-        let shore_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Water Shoreline Input Fields"),
-            size: wgpu::Extent3d {
-                width: crate::SHORE_MAP_SIZE,
-                height: crate::SHORE_MAP_SIZE,
-                depth_or_array_layers: 2,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let shore_view = shore_texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("Water Shoreline Input Array"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            base_array_layer: 0,
-            array_layer_count: Some(2),
-            ..Default::default()
-        });
+        let shore_texture =
+            crate::shoreline::ShoreTexture::new(device, crate::shoreline::AUTHORED_LAYERS);
         let shore_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Water Shoreline Map Parameters"),
             contents: bytemuck::cast_slice(&[0.0f32; 8]),
@@ -1745,8 +1725,8 @@ impl WaterSimPass {
             shore_swell: 1.0,
             shore_map: None,
             shore_map_dirty: false,
-            _shore_texture: shore_texture,
-            shore_view,
+            shore_texture,
+            surf: crate::surf::Surf::default(),
             shore_params,
             changes: crate::changes::ChangeMaps::new(device),
             beds: crate::beds::Beds::new(device),

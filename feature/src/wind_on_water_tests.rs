@@ -14,16 +14,29 @@ const SIZE: u32 = 512;
 const WIND_WORDS: usize = helio_frame_api::wind::FRAME_BYTES as usize / 4;
 
 /// A pixel is `told.x` metres wide on the water, and the wind `told.y` m/s or,
-/// where that is 0, the frame's.
+/// where that is 0, the frame's. Where `told.z` is not 0, it asks for the contact
+/// foam of a thin film instead: over ground from half a metre above the water at
+/// rest to so many metres under it, from left to right.
 const PROBE: &str = r#"
 @group(1) @binding(0) var<uniform> told: vec4f;
 @vertex
 fn vs_probe(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, 1.0 - f32(i & 2u) * 2.0, 0.0, 1.0);
 }
+fn vol_of_nothing() -> WaterVolume {
+    var vol: WaterVolume;
+    return vol;
+}
 @fragment
 fn fs_probe(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let xz = at.xy * told.x;
+    if told.z > 0.0 {
+        water_calm = told.w;
+        var sea: WaterSea;
+        sea.depth = mix(-0.5, told.z, at.x / 512.0);
+        sea.damp = vec4f(1.0);
+        return vec4f(water_foam(0.02, 0.01, xz, sea, vol_of_nothing()));
+    }
     var vol: WaterVolume;
     vol.wind_params = vec4f(0.0, 0.0, told.y, f32(told.y > 0.0));
     water_blow(vol, vec3f(xz.x, 0.0, xz.y), told.x);
@@ -112,6 +125,10 @@ impl Probe {
     /// The probe's pixels, each `wide` metres, in a wind of `own` m/s or the
     /// frame's `wind`.
     fn look(&self, wide: f32, own: f32, wind: [u32; WIND_WORDS]) -> Vec<[f32; 4]> {
+        self.ask([wide, own, 0.0, 0.0], wind)
+    }
+
+    fn ask(&self, told: [f32; 4], wind: [u32; WIND_WORDS]) -> Vec<[f32; 4]> {
         let device = &self.device;
         let uniform = |contents: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -121,10 +138,13 @@ impl Probe {
             })
         };
         let mut places = vec![0u8; PLACES_BYTES as usize];
-        places[WAVES_AT..WAVES_AT + 4].copy_from_slice(&self.leans.to_ne_bytes());
+        // (The waves run up two metres.)
+        let waves = [self.leans, 2.0];
+        places[WAVES_AT..WAVES_AT + 8].copy_from_slice(bytemuck::cast_slice(&waves));
         let places = uniform(&places);
         let wind = uniform(bytemuck::cast_slice(&wind));
-        let told = uniform(bytemuck::cast_slice(&[wide, own, 0.0, 0.0]));
+        let told = uniform(bytemuck::cast_slice(&told));
+        let no_shore = uniform(&[0; 256]);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -149,6 +169,7 @@ impl Probe {
                 entry(3, wgpu::BindingResource::Sampler(&sampler)),
                 entry(12, view(self.ocean.slopes_view())),
                 entry(14, places.as_entire_binding()),
+                entry(16, no_shore.as_entire_binding()),
                 entry(37, wind.as_entire_binding()),
             ],
         );
@@ -264,4 +285,26 @@ fn gusts_cross_the_water() {
     assert!(mean(&gust, 0) > 1.5 * mean(&between, 0));
     let far = mean(&probe.look(100.0, 0.0, wind), 2);
     assert!((far / blows - 1.0).abs() < 0.04, "{far}, not {blows}");
+}
+
+/// Sand that waves ran up has lace on its film of water, not a white sheet. The
+/// line round what stands in deeper water is whole, and so is a calm water's edge.
+#[test]
+fn a_film_on_a_beach_is_not_a_white_sheet() {
+    let probe = Probe::new(12.0);
+    let foam = |calm: f32| {
+        let all = probe.ask([1.0, 0.0, 2.0, calm], [0; WIND_WORDS]);
+        move |depth: f32| all[((depth + 0.5) / 2.5 * SIZE as f32) as usize][0]
+    };
+    let rough = foam(1.0);
+    for depth in [-0.3, 0.0, 0.25, 0.45] {
+        assert!(
+            (0.2..0.4).contains(&rough(depth)),
+            "{depth}: {}",
+            rough(depth)
+        );
+    }
+    assert!(rough(1.1) > 0.85, "{}", rough(1.1));
+    let calm = foam(0.0);
+    assert!(calm(0.05) > 0.85, "{}", calm(0.05));
 }
