@@ -1,5 +1,6 @@
 //! Water (`pulsar.water`): the editor crate -- the level editor's water
-//! entries ([`level_editor`]), over the plugin's component crate. It
+//! entries ([`level_editor`]) and the Water tool mode ([`mode`], rivers
+//! along splines in [`river`]), over the plugin's component crate. It
 //! registers nothing itself: the plugin's root crate (`water_plugin`, with
 //! its `editor` feature) submits these through the level editor's extension
 //! points. The inspector edits the components through their reflected
@@ -17,3 +18,5 @@ pub fn register_translations(p: &mut pulsar_plugins::PluginBuilder) {
 /// The names the level editor shows for this plugin's entries.
 pub mod labels;
 pub mod level_editor;
+pub mod mode;
+pub mod river;

@@ -46,7 +46,11 @@ impl pulsar_scenedb::handle_ledger::ContentAddressed for WaterSurfaceKey {
 }
 
 /// Heightfield-simulation water volume, centered on the owning object.
+///
+/// Saved data is version 2. Version 1 had a `sun_direction`; the volume takes
+/// its sun from the level's directional light now (#1065).
 #[engine_class(
+    version = 2,
     category = "Rendering",
     clone,
     debug,
@@ -54,6 +58,7 @@ impl pulsar_scenedb::handle_ledger::ContentAddressed for WaterSurfaceKey {
     deserialize,
     scene_store
 )]
+#[removed("sun_direction", in = 2)]
 #[category("Bounds", category_color = "#3AA0FF")]
 #[category("Waves", category_color = "#3AA0FF")]
 #[category("Wind", category_color = "#3AA0FF")]

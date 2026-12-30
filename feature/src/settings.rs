@@ -5,6 +5,7 @@
 
 use helio_feature_api::BuildEnv;
 use helio_settings::{choice, number, pick, toggle, Choice, Group, Resolved};
+use helio_settings::{following, quality_preset};
 
 use crate::{WaterSpraySettings, MAX_WATER_SPRAY_EMITTERS};
 
@@ -21,7 +22,7 @@ pub static WATER: Group = Group {
     title: "Water",
     description: "Water surfaces' quality and shoreline spray",
     settings: &[
-        number(
+        following(quality_preset!(Number: 0.25, 0.5, 0.5, 1.0), number(
             "reflection_scale",
             "Reflection Resolution",
             "Water",
@@ -29,8 +30,8 @@ pub static WATER: Group = Group {
             0.5,
             "The planar reflection's resolution, a fraction of the frame's internal resolution: \
              its capture renders the scene again at that size while water is in view",
-        ),
-        pick(
+        )),
+        following(quality_preset!(Text: "256", "512", "512", "1024"), pick(
             "caustics",
             "Caustics Resolution",
             "Water",
@@ -42,8 +43,8 @@ pub static WATER: Group = Group {
             "512",
             "Texels on a side of the caustic tile over 12 m near the surface (the deeper tile has \
              half): higher keeps finer light patterns and costs more to splat",
-        ),
-        pick(
+        )),
+        following(quality_preset!(Text: "off", "low", "medium", "high"), pick(
             "underwater_shafts",
             "Underwater Light Shafts",
             "Water",
@@ -56,7 +57,7 @@ pub static WATER: Group = Group {
             "medium",
             "Samples along each shaft of sunlight seen under water: Off, 12, 24 or 48. More are \
              less noisy and cost more",
-        ),
+        )),
         number(
             "shaft_distance",
             "Light Shaft Distance (m)",
@@ -94,7 +95,7 @@ pub static WATER: Group = Group {
             true,
             "Breaker spray along shorelines and the droplets of splashes",
         ),
-        pick(
+        following(quality_preset!(Text: "low", "medium", "high", "ultra"), pick(
             "spray_density",
             "Spray Density",
             "Spray",
@@ -102,7 +103,7 @@ pub static WATER: Group = Group {
             "ultra",
             "How many surf-zone emitters throw breaker spray: Low 25,000, Medium 50,000, High \
              100,000, Ultra 150,000. The device's buffer limits may lower it",
-        ),
+        )),
         number(
             "spray_distance",
             "Spray Distance (m)",
