@@ -107,7 +107,9 @@ map's edge may be nearer than the one that the map has.
   Foam and the bends of the crests take as many seconds as those of the authored
   trains, so slow waves are not white for longer. The white front is ragged, and
   thick and thin along the crest (`Surf::lump`), and what broke leaves lace that
-  thins out until the next wave comes. By the edge the depth limits
+  thins out until the next wave comes. The film of water that a wave leaves on
+  flat sand has lace too, not the full foam of a water's edge
+  (`water_film_foam`). By the edge the depth limits
   them further, so that no trough lays the sand bare behind a crest.
 - **Digging** makes the depths again there, and the breakers with them.
 

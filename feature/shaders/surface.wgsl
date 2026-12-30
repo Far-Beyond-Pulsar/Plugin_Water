@@ -720,6 +720,24 @@ fn water_shown(depth: f32, pixel: f32, kept: f32) -> f32 {
 /// shore usually goes down.
 const WATER_CONTACT_FOAM: f32 = 0.35;
 const WATER_SHORE_SLOPE: f32 = 0.2;
+/// How high (m) waves run up a beach at the most with no more than a film of
+/// water, and the share of the contact foam that such a film has: lace.
+const WATER_RUN_UP: f32 = 0.5;
+const WATER_FILM_FOAM: f32 = 0.35;
+
+/// How much of the contact foam there is over ground `depth` metres under the
+/// water at rest.
+///
+/// The foam is a line where water meets something that stands in it. On a flat
+/// beach a wave leaves a film on the whole of the sand it ran up. All of that is
+/// contact, and would be one white sheet. Waves that do not run up leave the
+/// line at the water's edge. A shore map's beach is wetted by its own swash
+/// (`shoreline.rs`).
+fn water_film_foam(depth: f32) -> f32 {
+    if water_has_shore() { return 1.0; }
+    let run = min(ocean_phase.waves.y * water_calm, WATER_RUN_UP);
+    return mix(WATER_FILM_FOAM, 1.0, smoothstep(run, 2.0 * run + 1e-3, depth));
+}
 
 /// Foam coverage from Ultra-Water's combined damped Jacobian field plus
 /// independent shoreline contact foam. `pixel` is how wide the pixel is at the
@@ -741,7 +759,7 @@ fn water_foam(
     // white as foam up close, would be a row of specks.
     let reach = max(WATER_CONTACT_FOAM, WATER_SHORE_SLOPE * pixel);
     let contact = (1.0 - smoothstep(0.0, reach, view_depth_difference))
-        * (WATER_CONTACT_FOAM / reach) * shallow * 0.9;
+        * (WATER_CONTACT_FOAM / reach) * shallow * 0.9 * water_film_foam(sea.depth);
 
     if ocean_phase.waves.x > 0.0 { return contact; }
     var jacobian = 0.0;
