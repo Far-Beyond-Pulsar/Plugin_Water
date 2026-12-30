@@ -170,39 +170,71 @@ fn surf_authored(world_xz: vec2f, field: vec4f) -> Surf {
 /// Points along each side of a map of the depths (`beds::SIDE`).
 const WATER_BED_SIDE: f32 = 128.0;
 
-/// Metres from the eye that breakers begin to fade at, and are gone: the map that
-/// they come from goes on with the eye, and always reaches so far.
-const SURF_FADES: vec2f = vec2f(240.0, 370.0);
+/// The maps that tell the breakers of a water (`surf::SURF_MAPS`).
+const WATER_SURF_MAPS: i32 = 2;
+/// How many points of a map from the eye its breakers begin to fade at, and are
+/// gone: a map goes on with the eye, and always reaches so far. 240 and 370 m of
+/// the narrower, 1 and 1.5 km of the wider.
+const SURF_FADES: vec2f = vec2f(30.0, 46.25);
+/// The same of the narrower where the wider takes over: before it nears its edge,
+/// past which a coast may be.
+const SURF_MEETS: vec2f = vec2f(24.0, 36.0);
 
 /// The breakers that the depths round the eye tell of (`surf.rs`) at `place` in
 /// the world, but for how deep it is there and what that does to them.
 fn surf_told(world_xz: vec2f, place: vec4f) -> Surf {
     if water.surf < 0 { return surf_none(); }
-    let told = ocean_phase.surf[water.surf];
-    let at = vec2f(dot(told.points[0], place), dot(told.points[1], place));
-    let near = 1.0 - smoothstep(SURF_FADES.x, SURF_FADES.y, distance(at, told.about.xy) * told.row.z);
-    if near <= 0.0 || any(at < vec2f(0.0)) || any(at > vec2f(WATER_BED_SIDE - 1.0)) { return surf_none(); }
-    let finer = f32(textureDimensions(shore_fields, 0).x) / WATER_BED_SIDE;
-    let field = shore_texel((at + 0.5) * finer - 0.5, i32(told.row.y));
-    let share = length(field.yz);
+    // Where two maps meet, a crest comes when both say in the mean: they tell the
+    // way to the shore a little differently, and there is one crest.
+    var share = 0.0;
+    var travel = 0.0;
+    var shoal = 0.0;
+    var way = vec3f(0.0);
+    var counted = vec2f(0.0);
+    // What the narrower leaves to the wider.
+    var left = 1.0;
+    for (var i = 0; i < WATER_SURF_MAPS && left > 0.0; i++) {
+        let its = ocean_phase.surf[water.surf].maps[i].its;
+        if its.z <= 0.0 { continue; }
+        let about = ocean_phase.surf[water.surf].maps[i].about;
+        let x = ocean_phase.surf[water.surf].maps[i].points[0];
+        let y = ocean_phase.surf[water.surf].maps[i].points[1];
+        let at = vec2f(dot(x, place), dot(y, place));
+        if any(at < vec2f(0.0)) || any(at > vec2f(WATER_BED_SIDE - 1.0)) { continue; }
+        var fades = SURF_FADES;
+        if i + 1 < WATER_SURF_MAPS {
+            fades = mix(SURF_FADES, SURF_MEETS, ocean_phase.surf[water.surf].maps[i + 1].its.z);
+        }
+        let weight = left * its.z * (1.0 - smoothstep(fades.x, fades.y, distance(at, about.xy)));
+        if weight <= 0.0 { continue; }
+        left -= weight;
+        let finer = f32(textureDimensions(shore_fields, 0).x) / WATER_BED_SIDE;
+        let field = shore_texel((at + 0.5) * finer - 0.5, i32(its.x));
+        let there = weight * length(field.yz);
+        if there <= 0.0 { continue; }
+        // (Every map counts from the same place.)
+        if share <= 0.0 { counted = about.zw + (at + 0.5) * its.y; }
+        share += there;
+        travel += there * field.x;
+        shoal += there * field.w;
+        way += weight * its.y * (x.xyz * field.y + y.xyz * field.z);
+    }
     if share <= 1e-4 { return surf_none(); }
-    let way = told.points[0].xyz * field.y + told.points[1].xyz * field.z;
     var surf: Surf;
     surf.way = normalize((way * water_turn(world_xz)).xz);
     let clock = ocean_phase.surf_clock;
-    surf.share = share * near * told.row.w * surf_exposure(surf.way, clock[1].xy);
-    surf.travel = field.x;
-    surf.shoal = field.w;
+    surf.share = share * surf_exposure(surf.way, clock[1].xy);
+    surf.travel = travel / share;
+    surf.shoal = shoal / share;
     surf.high = clock[1].z;
     surf.often = clock[0].x;
     surf.phases = clock[0].yz;
     surf.time = clock[0].w;
-    surf.place = told.about.zw + at * told.row.z;
+    surf.place = counted;
     surf.groups = 0.0015;
     // (On a planet the place is known to half a metre in an f32. This noise is
     // finer, so it counts from nearer by.)
-    let begins = told.about.zw - 65536.0 * floor(told.about.zw / 65536.0);
-    surf.fine = begins + at * told.row.z;
+    surf.fine = counted - 65536.0 * round(counted / 65536.0);
     surf.lump = 0.6 * value_noise(surf.fine * 0.11) + 0.4 * value_noise(surf.fine * 0.37 + vec2f(9.0));
     surf.swell = 1.0;
     return surf;

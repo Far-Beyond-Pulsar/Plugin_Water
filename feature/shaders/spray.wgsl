@@ -96,7 +96,7 @@ fn spray_seen(out: ptr<function, VertexOutput>, point: vec3f, sun_dir: vec3f) {
 /// at the point `at` of their depths. (The map lies on a ball, and tells only how
 /// far along its two ways a place is: from the place under the eye it goes there
 /// in steps, each of which misses by as much as the ball bends over it.)
-fn spray_place(surf: WaterSurf, at: vec2f) -> vec2f {
+fn spray_place(surf: WaterSurfMap, at: vec2f) -> vec2f {
     var xz = vec2f(0.0);
     for (var i = 0; i < 3; i++) {
         let place = water_out(xz, 0.0);
@@ -157,11 +157,12 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     } else {
         if fract(emitter.z * 97.0) >= spray_params.share.x { return out; }
         let surf = ocean_phase.surf[its];
-        if distance(emitter.xy, surf.about.xy) * surf.row.z > spray_params.max_distance { return out; }
+        // (Only the narrower map has spray.)
+        if distance(emitter.xy, surf.maps[0].about.xy) * surf.maps[0].its.y > spray_params.max_distance { return out; }
         under = spray_volume(surf);
         if under >= WATER_MAX_VOLUMES { return out; }
         water_take(volumes[under]);
-        world_xz = spray_place(surf, emitter.xy);
+        world_xz = spray_place(surf.maps[0], emitter.xy);
     }
     let dist = distance(water_out(world_xz, 0.0), cameras[0].position_near.xyz);
     if dist > spray_params.max_distance { return out; }

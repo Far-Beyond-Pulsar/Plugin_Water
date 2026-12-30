@@ -84,8 +84,16 @@ map's edge may be nearer than the one that the map has.
   same points have the same `Breakers::line` and replace each other at once.
   Where the points are others (another side of the planet's grid, or the eye went
   far at once), the old breakers fade before the new ones come.
-- **They fade with distance**, from 240 to 370 m from the eye (`SURF_FADES`): the
-  map always reaches as far.
+- **Two maps tell of them.** The narrowest has the coast by the eye, and the next,
+  4 km wide and four times as coarse, takes over between 190 and 290 m from it
+  (`SURF_MEETS`). There the time to the coast is the mean of both, so a crest goes
+  on from one into the other. The two differ by about a second.
+- **They fade with distance**, from 1 to 1.5 km from the eye (`SURF_FADES`): the
+  wider map always reaches as far. A planet too small for a wider map, or ground
+  that is not loaded so far, leaves the narrowest: 240 to 370 m.
+- **Crests that cannot be told apart are not drawn as crests.** Where a pixel or a
+  triangle is a good part of a wave wide, the surface gets as rough and as white
+  as they make it on the whole (`shore_seen`), and nothing crawls.
 - **They are as the sea is.** Half its significant height in deep water is what
   the first train has before it shoals. Its period is the mean of the wind sea
   and the swell by their energies, and follows it over 20 s. How far the trains

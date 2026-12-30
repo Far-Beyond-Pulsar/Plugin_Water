@@ -1,4 +1,4 @@
-// The depths of the waters round the eye (`beds.rs`): two layers for each.
+// The depths of the waters round the eye (`beds.rs`): `WATER_BED_LEVELS` layers for each.
 @group(0) @binding(26) var water_beds: texture_2d_array<f32>;
 
 struct ShoreWave {
@@ -16,6 +16,9 @@ struct ShoreWave {
     drawn_out: f32,
     // 0 to 1: how early this crest breaks here, among others.
     early: f32,
+    // What is there of waves that lie too close to be told apart (`shore_seen`):
+    // the variance of their slope, and the share of them that is white.
+    unseen: vec2f,
 }
 
 const WATER_GEOMETRIC_PATCH_SIZES: array<f32, 3> = array(600.0, 85.0, 12.0);
@@ -29,6 +32,8 @@ fn water_wave_amplitude(vol: WaterVolume) -> f32 {
 const WATER_DEEP: f32 = 300.0;
 /// What is highest over a depth, as a share of it (`shallow::BREAKS`).
 const WATER_BREAKS: f32 = 0.6;
+/// Maps of a water (`beds::LEVELS`).
+const WATER_BED_LEVELS: i32 = 3;
 
 /// How deep the water at hand, which has a bed, is at `place` in the world: 0 or
 /// less on land, `WATER_DEEP` where nothing tells.
@@ -36,7 +41,7 @@ fn water_bed_depth(place: vec4f) -> f32 {
     var depth = 0.0;
     // What the narrower map leaves to the wider: each fades out at its edge.
     var left = 1.0;
-    for (var i = 0; i < 2 && left > 0.0; i++) {
+    for (var i = 0; i < WATER_BED_LEVELS && left > 0.0; i++) {
         if ocean_phase.beds[water.bed].row[i + 1] == 0.0 { continue; }
         let at = vec2f(dot(ocean_phase.beds[water.bed].points[2 * i], place),
                        dot(ocean_phase.beds[water.bed].points[2 * i + 1], place));
@@ -44,7 +49,7 @@ fn water_bed_depth(place: vec4f) -> f32 {
         let share = left * saturate(inside / (WATER_BED_SIDE / 16.0));
         if share <= 0.0 { continue; }
         depth += share * textureSampleLevel(water_beds, water_samp,
-            (at + 0.5) / WATER_BED_SIDE, 2 * water.bed + i, 0.0).x;
+            (at + 0.5) / WATER_BED_SIDE, WATER_BED_LEVELS * water.bed + i, 0.0).x;
         left -= share;
     }
     return depth + left * WATER_DEEP;
@@ -130,7 +135,7 @@ fn shore_pitch(amplitude: f32, relative_height: f32, k: f32) -> f32 {
 
 /// Shallow-water trains on the travel time and depth of the shore.
 fn shore_wave(surf: Surf) -> ShoreWave {
-    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0, 0.0, 0.0, 1.0, 0.0);
+    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0, 0.0, 0.0, 1.0, 0.0, vec2f(0.0));
     if surf.share <= 1e-4 { return result; }
     let depth = surf.depth;
     let dir = surf.way;
@@ -195,6 +200,23 @@ fn shore_wave(surf: Surf) -> ShoreWave {
         }
     }
     return result;
+}
+
+/// `wave` for what sees it every `across` metres along its way, a pixel or a
+/// vertex: where that is a good part of a wave its crests are not told apart, and
+/// would crawl. What is left is a sea as rough and as white on the whole.
+fn shore_seen(wave: ShoreWave, across: f32) -> ShoreWave {
+    // (In radians of the wave.)
+    let lost = smoothstep(1.0, 3.0, across * wave.first_train.y);
+    if lost <= 0.0 { return wave; }
+    var seen = wave;
+    seen.displacement *= 1.0 - lost;
+    seen.slope *= 1.0 - lost;
+    seen.foam *= 1.0 - lost;
+    let steep = wave.first_train.x * wave.first_train.y;
+    // (A quarter of a wave that breaks is white.)
+    seen.unseen = lost * vec2f(0.5 * steep * steep, 0.25 * wave.breaking);
+    return seen;
 }
 
 /// How much higher a wave gets, of the depth, from where its crest begins to

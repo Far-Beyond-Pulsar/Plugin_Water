@@ -68,17 +68,20 @@ is `rendering/waves` in the engine documentation.
 Waves calm down where the ground is near (`helio_water_api::shallow`: the depth factor of the
 TMA spectrum, and a breaking limit of 0.6 of the depth). `water_component::depths` tells how
 deep a water is, from whatever is solid there (`pulsar_solids`): one place at once
-(`depth_at`, on a server too), and for the renderer two maps round the eye of each of the
+(`depth_at`, on a server too), and for the renderer three maps round the eye of each of the
 four nearest waters (`DepthMaps`, made on a task; `WATER_BEDS`). The shader damps each patch
 of the spectrum by its own peak (`water_waves_kept`). A water with an authored shore map
 ([`feature/SHORELINE.md`](feature/SHORELINE.md)) keeps that map's curves instead.
 
-Water also breaks on its shores, round or flat, unless an authored map tells flat water's. The task that makes the narrower map works out from
-it how the waves run to the coast (`helio_pass_water_sim::Breakers`), so there is one source
+Water also breaks on its shores, round or flat, unless an authored map tells flat water's. The task that makes the two narrower maps (1 and 4 km wide) works out from
+them how the waves run to the coast (`helio_pass_water_sim::Breakers`), so there is one source
 of depth, and they follow the ground when somebody digs. `surf.rs` has their time, and lets
 them come and go slowly where a map begins anew. They are as high and as frequent as the sea
-is, and the longest waves of the spectrum lose what they take. They are there in full up to
-240 m from the eye, and gone at 370 m.
+is, and the longest waves of the spectrum lose what they take. Where the
+narrowest map nears its edge the next one, four times as coarse, takes over: a crest comes when
+both say in the mean, so there is one wave and not two (`surf_told` in `water_surf.wgsl`). They
+fade out from 1 to 1.5 km from the eye. Where a pixel or a triangle is too wide to tell the crests
+apart, the sea is as rough and as white as they make it (`shore_seen`).
 
 Close to the eye their crests curl over (`shore_curl` in `water_surface_shared.wgsl`): a
 lip is thrown forward and falls in as the wave comes to water about three times as deep as

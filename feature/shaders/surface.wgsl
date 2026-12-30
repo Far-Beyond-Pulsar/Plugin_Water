@@ -199,6 +199,15 @@ fn water_wave_variance() -> f32 {
     return resolved;
 }
 
+/// What the shores make of the sea at `world_xz`, as a pixel sees it.
+fn water_sea_seen(world_xz: vec2f) -> WaterSea {
+    let across = array<vec2f, 2>(dpdx(world_xz), dpdy(world_xz));
+    var sea = water_sea(world_xz);
+    let way = sea.wave.direction;
+    sea.wave = shore_seen(sea.wave, abs(dot(across[0], way)) + abs(dot(across[1], way)));
+    return sea;
+}
+
 /// The surface's normal in the world at the place `world_xz` of its map.
 /// Fragment-stage slope sampling follows the true screen-space footprint, as
 /// in Ultra-Water's implicit texture() lookups. The displaced mesh cell size
@@ -1226,7 +1235,8 @@ fn vs_main(
         xz = clamp(xz, water.lo - margin, water.hi + margin);
     }
     let cell_size = max(position.z, 1.0 / 16.0) * cell_scale * density_scale;
-    let sea = water_sea(xz);
+    var sea = water_sea(xz);
+    sea.wave = shore_seen(sea.wave, cell_size);
     let change = water_change(xz);
     let moved = sea.wave.displacement + shore_curl(sea.wave, cell_size)
         + water_wind_displacement(xz, sea.damp, cell_size, false);
@@ -1355,7 +1365,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let light_dir = normalize(vol.sun_direction.xyz);
 
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
-    let sea       = water_sea(in.surface_xz);
+    let sea       = water_sea_seen(in.surface_xz);
     var normal    = water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
     var falling   = 0.0;
     // Where the foam's pattern and the sun's glints are read: on the sheet,
@@ -1399,7 +1409,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let normal_dx = dpdx(normal);
     let normal_dy = dpdy(normal);
     let geometric_variance = min(0.25 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18);
-    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y
+    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y + sea.wave.unseen.x
         + water_unresolved_variance(in.wave_variance) * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
 
     // Path through the medium straight down the view ray, before refraction.
@@ -1499,7 +1509,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     foam_source = max(foam_source * (1.0 - falling), churned * saturate(vol.extinction.w));
     mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
     var foam = water_foam_material(pattern_xz, foam_source, shore);
-    foam.coverage = max(foam.coverage, far_white);
+    foam.coverage = max(foam.coverage, max(far_white, shore.unseen.y));
     let foam_look = FoamLook(
         normalize(normal - water_turn(in.surface_xz) * vec3f(foam.gradient.x, 0.0, foam.gradient.y)
             * (0.03 + 0.12 * foam.density)),
@@ -1588,7 +1598,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let light_dir = normalize(vol.sun_direction.xyz);
     let ior_water = max(vol.sim_params.x, 1.0);
 
-    let sea       = water_sea(in.surface_xz);
+    let sea       = water_sea_seen(in.surface_xz);
     let normal    = -water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
 
@@ -1597,7 +1607,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let normal_dx = dpdx(normal);
     let normal_dy = dpdy(normal);
     let geometric_variance = min(0.25 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18);
-    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y
+    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y + sea.wave.unseen.x
         + water_unresolved_variance(in.wave_variance) * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
 
     let escape = water_escape(normal, view_dir, alpha, ior_water / IOR_AIR);

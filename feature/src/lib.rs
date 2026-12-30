@@ -72,7 +72,7 @@ pub use places::{
 pub use reactivity::WaterReactivityPass;
 pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
 pub use spray_pass::WaterSprayPass;
-pub use surf::Breakers;
+pub use surf::{Breakers, SURF_MAPS};
 pub use transmission::WaterTransmissionPass;
 pub use wet::WetShorePass;
 

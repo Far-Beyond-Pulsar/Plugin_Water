@@ -18,7 +18,7 @@ use crate::surf::Breakers;
 /// Points along each side of a map (`WATER_BED_SIDE`).
 pub const SIDE: usize = 128;
 /// Maps of a water (`WATER_BED_LEVELS`).
-pub const LEVELS: usize = 2;
+pub const LEVELS: usize = 3;
 /// Waters that can have maps at once.
 pub const MOST_BEDS: usize = 4;
 
@@ -46,7 +46,7 @@ pub struct BedMap {
     pub ways: [DVec3; 2],
     /// Metres, below 0 on land; those of a row along the first way.
     pub depths: Arc<[f32]>,
-    /// The waves that break on its coasts. Those of the narrowest map are drawn.
+    /// The waves that break on its coasts. Those of the widest map are not drawn.
     pub breakers: Option<Breakers>,
 }
 
@@ -66,8 +66,8 @@ impl BedMap {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuBed {
-    /// x = the volume's source row + 1 (0: no more), yz = 1 for each map that
-    /// there is.
+    /// x = the volume's source row + 1 (0: no more), yzw = 1 for each map
+    /// that there is.
     of: [f32; 4],
     levels: [[[f32; 4]; 2]; LEVELS],
 }

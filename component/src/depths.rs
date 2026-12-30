@@ -3,8 +3,8 @@
 //! The ground under it is what [`pulsar_solids`] says is solid there: a
 //! terrain, a planet, a mesh. What asks about one place gets it at once
 //! ([`depth_at`]). The renderer needs the depth of every place that it shows,
-//! so `DepthMaps` keeps two maps of it round the eye, one eight times as wide as the
-//! other, which are made beside the frames.
+//! so `DepthMaps` keeps three maps of it round the eye, each wider than the one
+//! before, which are made beside the frames.
 
 use glam::DVec3;
 use pulsar_liquids::Surface;

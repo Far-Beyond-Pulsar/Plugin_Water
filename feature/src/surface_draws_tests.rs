@@ -1078,11 +1078,11 @@ fn waves_calm_down_over_shallow_ground() {
     let beds = [
         WaterBed {
             row: 4,
-            maps: [None, None],
+            maps: [None, None, None],
         },
         WaterBed {
             row: 6,
-            maps: [None, Some(map.clone())],
+            maps: [None, None, Some(map.clone())],
         },
     ];
     const RADIUS: f64 = 2000.0;
@@ -1159,21 +1159,29 @@ fn waves_break(is_round: bool) {
     };
     // The land begins 60 m ahead, and the water gets a metre deeper every 20 m
     // from there.
-    let bed = |first: [i64; 2]| {
+    let map = |cell: f64, first: [i64; 2]| {
         let depths: Vec<f32> = (0..SIDE * SIDE)
-            .map(|index| ((index / SIDE) as i64 + first[1]) as f64 * CELL)
+            .map(|index| (((index / SIDE) as i64 + first[1]) as f64 + 0.5) * cell)
             .map(|z| ((z + 60.0) / 20.0) as f32)
             .collect();
-        let map = BedMap {
+        BedMap {
             anchor: DVec3::ZERO,
-            at: first.map(|first| -first as f64),
-            ways: [DVec3::X, DVec3::Z].map(|way| way / CELL),
-            breakers: Breakers::of(&depths, CELL, first.map(|first| first as f64 * CELL), 0),
+            at: first.map(|first| -first as f64 - 0.5),
+            ways: [DVec3::X, DVec3::Z].map(|way| way / cell),
+            breakers: Breakers::of(&depths, cell, first.map(|first| first as f64 * cell), 0),
             depths: depths.into(),
-        };
+        }
+    };
+    // The narrow one leaves the breakers by the coast to the wide.
+    let is_narrow = std::cell::Cell::new(true);
+    let bed = |first: [i64; 2]| {
         [WaterBed {
             row: 6,
-            maps: [Some(map), None],
+            maps: [
+                is_narrow.get().then(|| map(CELL, first)),
+                Some(map(2.0 * CELL, first)),
+                None,
+            ],
         }]
     };
     let waves = |often: f32, first: [i64; 2], seconds: f32, high: f32, what: Draw| {
@@ -1261,6 +1269,12 @@ fn waves_break(is_round: bool) {
             }
         }
     }
+    // Past the narrow map the wide one has them alone.
+    is_narrow.set(false);
+    let far = heights(&image([-64, -64], 20.0, 0.6));
+    assert!(highest(&far, -55.0, -20.0) > 0.25, "{far:?}");
+    assert!(highest(&far, -90.0, -61.5) < 0.02, "{far:?}");
+    is_narrow.set(true);
     // Without a sea there is nothing to break.
     let calm = heights(&image([-64, -64], 20.0, 0.0));
     assert!(highest(&calm, -90.0, -15.0) < 0.02, "{calm:?}");

@@ -8,6 +8,10 @@
 //! what is made of them. What the breakers have that the depths do not tell is
 //! here: the time they go by ([`Clock`]), and that they come and go slowly where
 //! a map begins anew.
+//!
+//! The narrowest map tells the coast by the eye best, but not far. The next one is
+//! wider and coarser, and the breakers of the two are one where they meet
+//! (`surf_told` in `shaders/water_surf.wgsl`).
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -15,7 +19,7 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::{DVec2, DVec3};
 
-use crate::beds::{BedMap, WaterBed, MOST_BEDS, SIDE};
+use crate::beds::{BedMap, WaterBed, LEVELS, MOST_BEDS, SIDE};
 use crate::ocean_fft::OceanSpectrum;
 use crate::shoreline::{self, ShoreTexture, AUTHORED_LAYERS, SHORE_MAP_SIZE};
 use crate::spray::SprayPlaces;
@@ -33,6 +37,12 @@ const OFTEN: [f32; 2] = [0.45, 2.5];
 const SECOND: f64 = 1.280_368_799_328_159;
 /// The phases begin again after so many waves, which nobody sees of one.
 const WAVES: f64 = 1024.0;
+/// The maps of a water that tell its breakers, the narrowest first
+/// (`WATER_SURF_MAPS`). In the points of the widest a shore is one step.
+pub const SURF_MAPS: usize = LEVELS - 1;
+/// Metres between the points of the fields from which on they have no spray:
+/// nobody sees a droplet so far off.
+const NO_SPRAY: f64 = 4.0;
 
 /// What the waves of one water do on the coasts of a map of its depths.
 #[derive(Clone, Debug)]
@@ -66,7 +76,11 @@ impl Breakers {
         let elevation = shoreline::finer(depths, SIDE);
         let fields = shoreline::breakers(&elevation, point as f32);
         let first = begins.map(|begins| (begins / point).round() as i64);
-        let spray = SprayPlaces::of(&elevation, &fields, first, FINER);
+        let spray = if point < NO_SPRAY {
+            SprayPlaces::of(&elevation, &fields, first, FINER)
+        } else {
+            SprayPlaces::default()
+        };
         Some(Self {
             fields: fields.into(),
             begins,
@@ -79,9 +93,16 @@ impl Breakers {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuSurf {
-    /// x = the volume's source row + 1 (0: no more), y = its layer in the shore
-    /// fields, z = metres from one point of the map to the next, w = what share
-    /// of the breakers there is now.
+    /// x = the volume's source row + 1 (0: no more).
+    of: [f32; 4],
+    maps: [GpuSurfMap; SURF_MAPS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct GpuSurfMap {
+    /// x = its layer in the shore fields, y = metres from one of its points to
+    /// the next, z = what share of its breakers there is now (0: no map).
     of: [f32; 4],
     /// Where a place is in the map, as in [`WaterPlaces::beds`](crate::places).
     points: [[f32; 4]; 2],
@@ -94,6 +115,12 @@ pub(crate) type GpuClock = [[f32; 4]; 2];
 
 struct Held {
     row: u32,
+    maps: [Option<HeldMap>; SURF_MAPS],
+    /// What the narrowest has, or had last.
+    spray: Arc<SprayPlaces>,
+}
+
+struct HeldMap {
     map: BedMap,
     breakers: Breakers,
     share: f32,
@@ -120,7 +147,7 @@ impl Surf {
         seconds: f32,
     ) -> ([GpuSurf; MOST_BEDS], bool) {
         self.go_on(beds, seconds);
-        let layers = AUTHORED_LAYERS + self.held.len() as u32;
+        let layers = AUTHORED_LAYERS + (self.held.len() * SURF_MAPS) as u32;
         let is_new = texture.layers() < layers;
         if is_new {
             *texture = ShoreTexture::new(device, layers);
@@ -129,26 +156,30 @@ impl Surf {
         self.layers.resize(texture.layers() as usize, None);
         let mut told = [GpuSurf::zeroed(); MOST_BEDS];
         for (index, (held, told)) in self.held.iter().zip(&mut told).enumerate() {
-            let layer = AUTHORED_LAYERS as usize + index;
-            let fields = &held.breakers.fields;
-            let has = self.layers[layer].as_ref();
-            if !has.is_some_and(|has| Arc::ptr_eq(has, fields)) {
-                texture.send(queue, layer as u32, fields);
-                self.layers[layer] = Some(fields.clone());
+            told.of[0] = held.row as f32 + 1.0;
+            for (level, held) in held.maps.iter().enumerate() {
+                let Some(held) = held else { continue };
+                let layer = AUTHORED_LAYERS as usize + index * SURF_MAPS + level;
+                let fields = &held.breakers.fields;
+                let has = self.layers[layer].as_ref();
+                if !has.is_some_and(|has| Arc::ptr_eq(has, fields)) {
+                    texture.send(queue, layer as u32, fields);
+                    self.layers[layer] = Some(fields.clone());
+                }
+                let map = &held.map;
+                let at = map.point(eye);
+                let [x, y] = held.breakers.begins;
+                told.maps[level] = GpuSurfMap {
+                    of: [
+                        layer as f32,
+                        (1.0 / map.ways[0].length()) as f32,
+                        held.share,
+                        0.0,
+                    ],
+                    points: map.rows(origin),
+                    about: [at[0] as f32, at[1] as f32, x as f32, y as f32],
+                };
             }
-            let map = &held.map;
-            let at = map.point(eye);
-            let [x, y] = held.breakers.begins;
-            *told = GpuSurf {
-                of: [
-                    held.row as f32 + 1.0,
-                    layer as f32,
-                    (1.0 / map.ways[0].length()) as f32,
-                    held.share,
-                ],
-                points: map.rows(origin),
-                about: [at[0] as f32, at[1] as f32, x as f32, y as f32],
-            };
         }
         (told, is_new)
     }
@@ -161,50 +192,71 @@ impl Surf {
         reach: f64,
     ) -> impl Iterator<Item = (&Arc<SprayPlaces>, Vec<Range<u32>>)> {
         self.held.iter().map(move |held| {
-            let of = &held.breakers.spray;
-            let reach = reach * held.map.ways[0].length();
-            (of, of.near(held.map.point(eye), reach, FINER))
+            let near = held.maps[0].as_ref().map_or_else(Vec::new, |narrowest| {
+                let reach = reach * narrowest.map.ways[0].length();
+                held.spray.near(narrowest.map.point(eye), reach, FINER)
+            });
+            (&held.spray, near)
         })
     }
 
     fn go_on(&mut self, beds: &[WaterBed], seconds: f32) {
         let step = seconds.max(0.0) / COMES;
         let beds = &beds[..beds.len().min(MOST_BEDS)];
-        self.held.retain_mut(|held| {
-            let Some(bed) = beds.iter().find(|bed| bed.row == held.row) else {
-                return false;
-            };
-            let map = bed.maps[0].as_ref();
-            let now = map.and_then(|map| Some((map, map.breakers.as_ref()?)));
-            match now {
-                Some((map, breakers)) if breakers.line == held.breakers.line => {
-                    held.map = map.clone();
-                    held.breakers = breakers.clone();
-                    held.share = (held.share + step).min(1.0);
-                }
-                _ => held.share -= step,
-            }
-            held.share > 0.0
-        });
+        self.held
+            .retain(|held| beds.iter().any(|bed| bed.row == held.row));
         for bed in beds {
-            let Some(map) = &bed.maps[0] else { continue };
-            let Some(breakers) = &map.breakers else {
-                continue;
-            };
-            let is_held = self.held.iter().any(|held| held.row == bed.row);
-            if !is_held && breakers.fields.len() == (SHORE_MAP_SIZE * SHORE_MAP_SIZE) as usize {
+            let known = self.held.iter().position(|held| held.row == bed.row);
+            let index = known.unwrap_or_else(|| {
                 self.held.push(Held {
                     row: bed.row,
-                    map: map.clone(),
-                    breakers: breakers.clone(),
-                    share: step.clamp(1.0e-3, 1.0),
+                    maps: std::array::from_fn(|_| None),
+                    spray: Arc::default(),
                 });
+                self.held.len() - 1
+            });
+            let held = &mut self.held[index];
+            for (held, map) in held.maps.iter_mut().zip(&bed.maps) {
+                HeldMap::go_on(held, map.as_ref(), step);
+            }
+            if let Some(narrowest) = &held.maps[0] {
+                held.spray = narrowest.breakers.spray.clone();
             }
         }
+        self.held
+            .retain(|held| held.maps.iter().any(Option::is_some));
     }
 
     pub fn clock(&mut self, spectrum: &OceanSpectrum, seconds: f32) -> GpuClock {
         self.clock.go_on(spectrum, seconds)
+    }
+}
+
+impl HeldMap {
+    /// Goes on to what `now` has: at once where its points stay, else what was
+    /// goes first.
+    fn go_on(held: &mut Option<Self>, now: Option<&BedMap>, step: f32) {
+        let points = (SHORE_MAP_SIZE * SHORE_MAP_SIZE) as usize;
+        let now = now.and_then(|map| Some((map, map.breakers.as_ref()?)));
+        let now = now.filter(|(_, breakers)| breakers.fields.len() == points);
+        if let Some(its) = held {
+            match now {
+                Some((map, breakers)) if breakers.line == its.breakers.line => {
+                    its.map = map.clone();
+                    its.breakers = breakers.clone();
+                    its.share = (its.share + step).min(1.0);
+                }
+                _ => its.share -= step,
+            }
+            if its.share > 0.0 {
+                return;
+            }
+        }
+        *held = now.map(|(map, breakers)| Self {
+            map: map.clone(),
+            breakers: breakers.clone(),
+            share: step.clamp(1.0e-3, 1.0),
+        });
     }
 }
 
