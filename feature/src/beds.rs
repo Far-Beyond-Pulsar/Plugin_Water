@@ -13,6 +13,7 @@ use bytemuck::Zeroable;
 use glam::DVec3;
 
 use crate::ocean_fft::OceanSpectrum;
+use crate::surf::Breakers;
 
 /// Points along each side of a map (`WATER_BED_SIDE`).
 pub const SIDE: usize = 128;
@@ -45,11 +46,13 @@ pub struct BedMap {
     pub ways: [DVec3; 2],
     /// Metres, below 0 on land; those of a row along the first way.
     pub depths: Arc<[f32]>,
+    /// The waves that break on its coasts. Those of the narrowest map are drawn.
+    pub breakers: Option<Breakers>,
 }
 
 impl BedMap {
     /// From the frame's space to its points: `xyz` and what is added.
-    fn rows(&self, origin: DVec3) -> [[f32; 4]; 2] {
+    pub(crate) fn rows(&self, origin: DVec3) -> [[f32; 4]; 2] {
         [0, 1].map(|k| {
             let begins = self.at[k] + self.ways[k].dot(origin - self.anchor);
             self.ways[k].as_vec3().extend(begins as f32).to_array()

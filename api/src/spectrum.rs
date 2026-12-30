@@ -184,6 +184,20 @@ impl OceanSpectrum {
             (peak, height)
         })
     }
+
+    /// The waves of the wind and of the swell, whichever way they are given.
+    pub fn trains_told(&self) -> [WaveTrain; 2] {
+        self.trains.unwrap_or_else(|| {
+            let peaks = self.peaks();
+            // Such waves go against the direction that they are given.
+            let from = [self.wind_direction_degrees, self.swell_direction_degrees];
+            std::array::from_fn(|i| WaveTrain {
+                height: peaks[i].1,
+                period: 2.0 * PI / peaks[i].0,
+                toward_degrees: from[i] + 180.0,
+            })
+        })
+    }
 }
 
 impl OceanSpectrum {

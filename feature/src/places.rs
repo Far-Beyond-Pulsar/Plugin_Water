@@ -21,6 +21,7 @@ use crate::beds::{GpuBed, MOST_BEDS};
 use crate::changes::{Mapped, MOST_WATERS};
 use crate::ocean_fft::{WaveTrain, CASCADE_LENGTHS};
 use crate::reach::Reach;
+use crate::surf::{GpuClock, GpuSurf};
 use crate::MAX_SIM_VOLUMES;
 
 /// The snippet every shader takes the waters' places from
@@ -118,6 +119,8 @@ struct GpuPlaces {
     waves: [f32; 4],
     sea: [[f32; 4]; 2],
     beds: [GpuBed; MOST_BEDS],
+    surf: [GpuSurf; MOST_BEDS],
+    surf_clock: GpuClock,
 }
 
 /// Bytes of the buffer the snippet's `ocean_phase` is bound to. Zeroed, every
@@ -163,6 +166,17 @@ pub(crate) struct From {
     pub eye: DVec3,
 }
 
+/// What the frame's waves meet at the shores.
+pub(crate) struct Shores {
+    /// What they feel of a depth ([`beds::sea`](crate::beds::sea)), and how deep
+    /// the waters are.
+    pub sea: [[f32; 4]; 2],
+    pub beds: [GpuBed; MOST_BEDS],
+    /// Where they break, and when.
+    pub surf: [GpuSurf; MOST_BEDS],
+    pub surf_clock: GpuClock,
+}
+
 impl WaterPlaces {
     pub fn new(device: &wgpu::Device) -> Self {
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -191,11 +205,12 @@ impl WaterPlaces {
         changed: &[Mapped],
         from: From,
         (margin_of, waves): (impl Fn(f32) -> f64, [f32; 2]),
-        (sea, beds): ([[f32; 4]; 2], [GpuBed; MOST_BEDS]),
+        shores: Shores,
     ) {
         let mut places = self.places(rounds, changed, from, margin_of);
         places.waves[..2].copy_from_slice(&waves);
-        (places.sea, places.beds) = (sea, beds);
+        (places.sea, places.beds) = (shores.sea, shores.beds);
+        (places.surf, places.surf_clock) = (shores.surf, shores.surf_clock);
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&places));
     }
 
