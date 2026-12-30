@@ -37,9 +37,16 @@ fn wet_run_up(high: f32, long: f32) -> f32 {
 }
 
 /// The part of a wave's time in which the water runs up; then it drains.
-const WET_RISES: f32 = 0.3;
+const WET_RISES: f32 = 0.45;
 /// Seconds in which drained ground loses most of its shine.
-const WET_DRIES: f32 = 5.0;
+const WET_DRIES: f32 = 9.0;
+
+/// How far up its reach the water stands `phase` (0 to 1) of a wave's time after
+/// its crest came: slower and slower up, and then faster and faster back.
+fn wet_stands(phase: f32) -> f32 {
+    let off = (phase - WET_RISES) / select(1.0 - WET_RISES, WET_RISES, phase < WET_RISES);
+    return 1.0 - off * off;
+}
 
 /// The breakers of the water at hand by the ground at `xz` of its map.
 fn wet_surf(xz: vec2f) -> Surf {
@@ -57,40 +64,43 @@ fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
     if surf.share <= 1e-4 { return dry; }
     let turn = 2.0 * HELIO_PI;
     let long = turn * 9.81 / (surf.often * surf.often);
-    // Behind the coast `travel` counts on at the speed of a wave in 0.3 m of water:
-    // what lies as low 60 m inland, in a cave say, stays dry.
-    let inland = 1.0 - smoothstep(35.0, 60.0, -1.7155 * surf.travel);
-    let runup = wet_run_up(2.0 * surf.high * surf.share * surf_group(surf) * surf.swell, long) * inland;
-    if runup < 0.02 || height > 1.5 * runup { return dry; }
-    // The front is ragged.
+    let runup = wet_run_up(2.0 * surf.high * surf.share * surf_group(surf) * surf.swell, long);
+    if runup < 0.02 { return dry; }
+    // On a flat beach the water has no time to get so high: it runs up no farther
+    // than its speed at the coast takes it until it turns.
+    let period = turn / surf.often;
+    let reach = 0.5 * sqrt(2.0 * 9.81 * runup) * WET_RISES * period;
+    // (Behind the coast `travel` counts on at the speed of a wave in 0.3 m of water.)
+    let inland = max(-1.7155 * surf.travel, 0.0);
+    // Where the place is, of all that the waves reach. The front is ragged.
+    let place = max(height / runup, inland / reach) + 0.2 * (value_noise(surf.fine * 0.45) - 0.5);
+    if place > 1.4 { return dry; }
     let near = 1.0 - smoothstep(40.0, 120.0, far);
-    let ragged = 0.12 * runup * (value_noise(surf.fine * 0.45) - 0.5);
-    let over = height + ragged;
-    let damp = 1.0 - smoothstep(runup, 1.5 * runup, height);
-    let phase = fract((surf.often * max(surf.travel, 0.0) + surf.phases.x + surf_bend(surf)) / turn);
-    var wet = Wet(0.0, 0.0, damp, 0.0);
-    if over < runup {
-        let stands = runup * select(
-            cos((phase - WET_RISES) / (1.0 - WET_RISES) * 0.5 * HELIO_PI),
-            sin(phase / WET_RISES * 0.5 * HELIO_PI),
-            phase < WET_RISES,
-        );
-        let film = stands - over;
-        wet.film = saturate(film / 0.08);
-        if film > 0.0 {
+    let waves = (surf.often * max(surf.travel, 0.0) + surf.phases.x + surf_bend(surf)) / turn;
+    let phase = fract(waves);
+    var wet = Wet(0.0, 0.0, 1.0 - smoothstep(1.0, 1.4, place), 0.0);
+    // This wave, and what the last one left.
+    for (var ago = 0; ago < 2; ago++) {
+        // Not every one comes as far.
+        let wave = floor(waves) - f32(ago);
+        let comes = mix(0.6, 1.0, value_noise(surf.place * 0.02 + vec2f(wave * 7.3, wave * 3.1)));
+        if place >= comes { continue; }
+        let film = comes * wet_stands(phase) - place;
+        if ago == 0 && film > 0.0 {
+            wet.film = saturate(film / 0.12);
             wet.shine = 1.0;
             // Foam along the front as it comes, then lace that thins out.
-            let front = 1.0 - smoothstep(0.0, max(0.05, 0.12 * runup), film);
-            let comes = 1.0 - smoothstep(0.9 * WET_RISES, 1.6 * WET_RISES, phase);
+            let front = 1.0 - smoothstep(0.0, 0.15, film);
+            let rises = 1.0 - smoothstep(0.9 * WET_RISES, 1.4 * WET_RISES, phase);
             let holes = value_noise(surf.fine * 1.7) * 0.6 + value_noise(surf.fine * 4.3) * 0.4;
             let lace = mix(0.25, smoothstep(0.5, 0.7, holes), near) * (1.0 - phase) * smoothstep(0.2, 0.5, runup);
-            wet.foam = max(front * comes * mix(1.0, 0.6 + 0.4 * holes, near), 0.6 * lace);
-        } else {
-            // Since when it is bare.
-            let left = WET_RISES + (1.0 - WET_RISES) * acos(clamp(over / runup, 0.0, 1.0)) / (0.5 * HELIO_PI);
-            let since = fract(phase - left + 1.0) * turn / surf.often;
-            wet.shine = exp(-since / WET_DRIES);
+            wet.foam = max(front * rises * mix(1.0, 0.6 + 0.4 * holes, near), 0.6 * lace);
+            break;
         }
+        // Since when it is bare.
+        let left = WET_RISES + (1.0 - WET_RISES) * sqrt(1.0 - max(place, 0.0) / comes);
+        let since = phase - left + f32(ago);
+        if since > 0.0 { wet.shine = max(wet.shine, exp(-since * period / WET_DRIES)); }
     }
     // What is under the water at rest is seen through it.
     let under = smoothstep(-0.6, -0.1, height);
@@ -144,9 +154,10 @@ fn fs_main(@builtin(position) clip_pos: vec4<f32>) -> Over {
     let wet = wet_at(point, far);
     if wet.damp <= 0.0 { discard; }
     if (textureLoad(gbuf_specular, pix, 0).x & GBUFFER_SPECULAR_NO_OVERLAYS) != 0u { discard; }
-    let dark = mix(1.0, 0.62, max(wet.film, max(0.6 * wet.damp, 0.8 * wet.shine)));
+    // Wet sand is dark for long, and like a mirror only under the film.
+    let dark = mix(1.0, 0.6, max(wet.film, 0.75 * wet.damp + 0.25 * wet.shine));
     let foam = 0.8 * wet.foam;
-    let smooth_share = max(wet.film, 0.8 * max(wet.shine, 0.3 * wet.damp)) * (1.0 - foam);
+    let smooth_share = max(wet.film, max(0.45 * wet.shine, 0.15 * wet.damp)) * (1.0 - foam);
     return Over(
         vec4<f32>(vec3<f32>(0.78, 0.84, 0.84) * foam, dark * (1.0 - foam)),
         vec4<f32>(0.0, 0.09 * smooth_share + 0.6 * foam, 0.0, (1.0 - smooth_share) * (1.0 - foam)),

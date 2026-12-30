@@ -128,11 +128,15 @@ takes no overlays.
 
 - **How high they run up** is by Stockdon's formula (2006), of the waves' height and
   length in deep water, for a beach that rises 1 in 20: `0.06 * sqrt(H * L)`.
-- **When** is the first train's time at the coast: the water runs up for three tenths
-  of its period, and drains for the rest.
+- **How far** is what the water's speed at the coast, `sqrt(2 g R)`, takes it until it
+  turns. That is less on a flat beach, and the steps of a ground of blocks, all as far
+  from the coast, get wet together.
+- **When** is the first train's time at the coast: the water runs up for 0.45 of its
+  period, slower and slower, and drains for the rest. Waves come between 0.6 and all
+  of the way.
 - **What it leaves** is a film with foam along its ragged front and lace behind it,
-  then ground that keeps its shine for some seconds and stays dark until the next
-  wave. Half as high again as the waves run up it is a little damp.
+  then ground that keeps its shine for some seconds and stays dark. Beyond where the
+  highest come it is less and less damp.
 
-A pixel's height is that of the ground it shows, not of a map. More than 60 m inland
-of the coast nothing gets wet, however low it lies.
+A pixel's height is that of the ground it shows, not of a map. Farther inland than the
+waves run nothing gets wet, however low it lies.
