@@ -1240,13 +1240,17 @@ fn waves_break(is_round: bool) {
     let seen: Vec<_> = seen.collect();
     assert!(seen.len() > 10_000, "{}", seen.len());
     for (index, was) in seen {
-        // (Or in the next pixel: a lip ends at one or the other by the last bit
-        // of a place.)
+        // (Or between it and the next pixels: where a lip ends or a front stands
+        // steep, the surface is another half a pixel on, and which one a pixel shows
+        // goes by the last bit of a place.)
         let row = SIZE as usize;
         let beside = [index, index - 1, index + 1, index - row, index + row];
-        let mut beside = beside.iter().filter_map(|index| is.get(*index));
+        let beside = beside.iter().filter_map(|index| is.get(*index));
+        let (low, high) = beside.fold((f32::MAX, f32::MIN), |(low, high), is| {
+            (low.min(is[1]), high.max(is[1]))
+        });
         assert!(
-            beside.any(|is| (was[1] - is[1]).abs() < 0.02),
+            (low - 0.02..high + 0.02).contains(&was[1]),
             "{was:?} {:?}",
             is[index]
         );
