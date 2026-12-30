@@ -258,5 +258,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let scene_z = -((cameras[0].view * vec4f(scene_pos, 1.0)).z);
         alpha *= smoothstep(0.0, 0.8, scene_z - in.view_z);
     }
-    return vec4f(vec3f(0.9, 0.96, 1.0) * alpha, alpha);
+    return vec4f(helio_scene_color(vec3f(0.9, 0.96, 1.0) * alpha, cameras[0].view_info.z), alpha);
 }

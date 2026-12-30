@@ -48,6 +48,12 @@
 @group(0) @binding(4) var caustics_tex:   texture_2d<f32>;
 @group(0) @binding(5) var shared_samp:    sampler;
 @group(0) @binding(6) var scene_color:    texture_2d<f32>;
+
+// The light of the scene drawn before the water, at `uv`.
+fn scene_light_at(uv: vec2f) -> vec3f {
+    let color = textureSampleLevel(scene_color, shared_samp, uv, 0.0).rgb;
+    return helio_scene_light(color, cameras[0].view_info.z);
+}
 @group(0) @binding(7) var<uniform>        viewport:      vec4f;
 @group(0) @binding(8) var depth_texture:  texture_depth_2d;
 @group(0) @binding(9) var depth_sampler:  sampler;
@@ -1021,7 +1027,7 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
     let travelled  = length(hit_uv - p0.xy) / max(length(p1.xy - p0.xy), 1e-6);
     let dist_fade  = 1.0 - smoothstep(0.6, 1.0, travelled);
 
-    result.color      = textureSampleLevel(scene_color, shared_samp, hit_uv, 0.0).rgb;
+    result.color      = scene_light_at(hit_uv);
     result.confidence = clamp(edge_fade * dist_fade, 0.0, 1.0);
     result.distance   = distance(hit_world, origin);
     return result;
@@ -1068,7 +1074,7 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
     if open <= 0.0 {
         return vec4f(0.0);
     }
-    let rgb = textureSampleLevel(scene_color, shared_samp, uv, 0.0).rgb;
+    let rgb = scene_light_at(uv);
     return vec4f(rgb, open * smoothstep(0.0, 0.08, border));
 }
 
@@ -1434,7 +1440,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // between it and the wall.
     let path = mix(mix(path_direct, path_offset, valid_refract), in.depth, falling);
 
-    var refracted = textureSampleLevel(scene_color, shared_samp, refract_uv, 0.0).rgb;
+    var refracted = scene_light_at(refract_uv);
 
     // Caustics land on the submerged surface being looked at through the water,
     // so they are added before absorption attenuates the whole lot. Kept at
@@ -1556,7 +1562,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
         shown = water_shown(path_direct * max(-dot(view_dir, water_up_here), 0.0), pixel, cascade_damp.x);
     }
     if shown < 1.0 {
-        let behind = textureSampleLevel(scene_color, shared_samp, screen_uv, 0.0).rgb;
+        let behind = scene_light_at(screen_uv);
         color = mix(behind, color, shown);
     }
 
@@ -1668,8 +1674,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // Folded crests flip triangles: drop faces that cannot face the camera's
     // side (the top face is the front face).
     if !mesh && cam_above != front { discard; }
+    var shaded: vec4f;
     if mesh || cam_above {
-        return water_finite(fs_above(in));
+        shaded = fs_above(in);
+    } else {
+        shaded = fs_under(in);
     }
-    return water_finite(fs_under(in));
+    shaded = water_finite(shaded);
+    return vec4f(helio_scene_color(shaded.rgb, cameras[0].view_info.z), shaded.a);
 }

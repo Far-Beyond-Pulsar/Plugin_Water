@@ -104,7 +104,8 @@ fn upsample_shafts(uv: vec2f, linear_depth: f32) -> vec3f {
 @fragment
 fn fs_main(in: FromUnderWater) -> @location(0) vec4f {
     let cam_pos = cameras[0].position_near.xyz;
-    let scene_raw = textureSampleLevel(scene_tex, scene_samp, in.uv, 0.0);
+    let view_info_z = cameras[0].view_info.z;
+    let scene_raw = helio_scene_light(textureSampleLevel(scene_tex, scene_samp, in.uv, 0.0).rgb, view_info_z);
 
     let vol       = volumes[in.volume];
     water_take(vol);
@@ -129,11 +130,11 @@ fn fs_main(in: FromUnderWater) -> @location(0) vec4f {
     let uv_g   = clamp(warp_uv,                     vec2f(0.001), vec2f(0.999));
     let uv_b   = clamp(warp_uv - radial * ca * 1.4, vec2f(0.001), vec2f(0.999));
 
-    let scene = vec3f(
+    let scene = helio_scene_light(vec3f(
         textureSampleLevel(scene_tex, scene_samp, uv_r, 0.0).r,
         textureSampleLevel(scene_tex, scene_samp, uv_g, 0.0).g,
         textureSampleLevel(scene_tex, scene_samp, uv_b, 0.0).b,
-    );
+    ), view_info_z);
 
     // ── Distance through the medium ──────────────────────────────────────────
     let depth = textureSampleLevel(depth_texture, depth_samp, uv_g, 0);
@@ -201,7 +202,7 @@ fn fs_main(in: FromUnderWater) -> @location(0) vec4f {
         * (WATER_SCATTERING * 2.0 * vol.fog_params.y);
 
     // Ramp the whole effect in across the waterline.
-    return vec4f(mix(scene_raw.rgb, color, in.submersion), 1.0);
+    return vec4f(helio_scene_color(mix(scene_raw, color, in.submersion), view_info_z), 1.0);
 }
 
 @fragment
