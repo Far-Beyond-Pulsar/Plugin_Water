@@ -174,15 +174,19 @@ struct Surf {
     often: f32,
     phases: vec2f,
     time: f32,
-    // The place as the noise of the waves takes it, m.
+    // The place as the noise of the waves takes it, m; and in how many metres
+    // they change from high to low along the shore, as 1 / that.
     place: vec2f,
+    groups: f32,
+    // What is left of the highest wave that a depth can have, by the edge.
+    edge: f32,
     // Scales what is left of the waves at last.
     swell: f32,
 }
 
 /// No breakers.
 fn surf_none() -> Surf {
-    return Surf(0.0, 0.0, vec2f(1.0, 0.0), 0.0, 1.0, 0.0, 1.0, vec2f(0.0), 0.0, vec2f(0.0), 0.0);
+    return Surf(0.0, 0.0, vec2f(1.0, 0.0), 0.0, 1.0, 0.0, 1.0, vec2f(0.0), 0.0, vec2f(0.0), 0.0, 0.0, 0.0);
 }
 
 /// How far a wave goes against the sea: a shore in its lee gets a quarter.
@@ -192,6 +196,9 @@ fn surf_exposure(way: vec2f, sea: vec2f) -> f32 {
 
 /// How often the second train comes, of the first: it is 0.61 of it long.
 const SURF_SECOND: f32 = 1.2803688;
+/// How often the authored breakers come, radians a second: 30 m long in deep
+/// water. What the others do in a second they do in the same one.
+const SURF_AUTHORED: f32 = 1.4333882;
 
 /// The breakers of the authored shore map.
 fn surf_authored(world_xz: vec2f) -> Surf {
@@ -213,10 +220,12 @@ fn surf_authored(world_xz: vec2f) -> Surf {
     surf.travel = travel.x;
     surf.shoal = select(pow(clamp(max(depth, 0.6) / 14.0, 0.04, 1.0), -0.25), max(travel.w, 0.05), has_front);
     surf.high = 0.55;
-    surf.often = sqrt(9.81 * 2.0 * HELIO_PI / 30.0);
+    surf.often = SURF_AUTHORED;
     surf.time = shore_params.state.y;
     surf.phases = surf.often * surf.time * vec2f(1.0, SURF_SECOND);
     surf.place = world_xz;
+    surf.groups = 0.004;
+    surf.edge = 1.0;
     surf.swell = shore_swell_scale();
     return surf;
 }
@@ -250,6 +259,7 @@ fn surf_told(world_xz: vec2f) -> Surf {
     surf.phases = clock[0].yz;
     surf.time = clock[0].w;
     surf.place = told.about.zw + at * told.row.z;
+    surf.groups = 0.0015;
     surf.swell = 1.0;
     return surf;
 }
@@ -259,7 +269,8 @@ fn surf_at(world_xz: vec2f) -> Surf {
     var surf = surf_told(world_xz);
     if surf.share <= 0.0 { return surf; }
     surf.depth = water_bed_depth(world_xz);
-    surf.share *= water_calm * smoothstep(0.0, 0.6, surf.depth);
+    surf.edge = smoothstep(0.0, 0.6, surf.depth);
+    surf.share *= water_calm * surf.edge;
     return surf;
 }
 
@@ -286,16 +297,19 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
     let depth = surf.depth;
     let dir = surf.way;
     let celerity = sqrt(9.81 * clamp(depth, 0.3, 14.0));
-    let phase_noise = value_noise(surf.place * 0.0042) * 9.0
-                    + value_noise(surf.place * 0.011 + vec2f(7.0)) * 2.5;
-    let group = 0.45 + 0.55 * value_noise(surf.place * 0.004
+    // (So many seconds sooner or later: the crests of slow waves bend no more
+    // than those of quick ones.)
+    let brisk = surf.often / SURF_AUTHORED;
+    let phase_noise = (value_noise(surf.place * 0.0042) * 9.0
+                     + value_noise(surf.place * 0.011 + vec2f(7.0)) * 2.5) * brisk;
+    let group = 0.45 + 0.55 * value_noise(surf.place * surf.groups
         + vec2f(surf.time * 0.021, -surf.time * 0.017));
     var compression = 0.85;
     for (var train = 0u; train < 2u; train++) {
         let omega = surf.often * select(1.0, SURF_SECOND, train == 1u);
         let k = omega / celerity;
         let amp_scale = select(1.0, 0.45, train == 1u);
-        let amplitude_cap = (0.42 * max(depth, 0.0) + 0.14) * select(1.0, 0.5, train == 1u);
+        let amplitude_cap = (0.42 * max(depth, 0.0) + 0.14) * select(1.0, 0.5, train == 1u) * surf.edge;
         let amplitude = min(surf.high * amp_scale * surf.share * surf.shoal * group, amplitude_cap) * surf.swell;
         let phase = omega * surf.travel + surf.phases[train] + phase_noise * select(1.0, 1.37, train == 1u) + f32(train) * 2.1;
         let c = 0.5 + 0.5 * cos(phase);
@@ -323,7 +337,7 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
             / max(1.0 - qak * cos(phase) + 3.0 * pitch * k * c5 * s, 0.2);
         result.slope += dir * slope_scale;
         // JS uses mod(phase + PI, 2PI) - PI, equivalent to wrapping phase.
-        let psi = atan2(sin(phase), cos(phase));
+        let psi = atan2(sin(phase), cos(phase)) / brisk;
         result.foam += breaking * smoothstep(-0.45, 0.0, psi) * exp(-max(psi, 0.0) * 0.8);
         if train == 0u {
             // floor-based wrap is stable for negative travel time and keeps

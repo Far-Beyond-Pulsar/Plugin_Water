@@ -1092,6 +1092,17 @@ fn waves_break_on_a_round_shore() {
     for (was, is) in pairs {
         assert!((was[1] - is[1]).abs() < 0.02, "{was:?} {is:?}");
     }
+    // Nor does a storm lay the sand bare behind a crest, which would cut off
+    // the water that ran up the shore.
+    for step in 0..4 {
+        for (z, height) in heights(&image([-64, -64], 20.0 + step as f32, 3.5)) {
+            let depth = (z + 60.0) / 20.0;
+            if (0.1..2.0).contains(&depth) {
+                let over = height - rest(z);
+                assert!(over > -0.9 * depth, "{over} where it is {depth} deep");
+            }
+        }
+    }
     // Without a sea there is nothing to break.
     let calm = heights(&image([-64, -64], 20.0, 0.0));
     assert!(highest(&calm, -90.0, -15.0) < 0.02, "{calm:?}");
