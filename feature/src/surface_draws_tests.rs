@@ -53,7 +53,7 @@ fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
 const SPRAY_PROBE: &str = r#"
 @fragment
 fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
-    if in.alpha <= 0.02 || length(in.uv) > 0.2 { discard; }
+    if in.alpha <= 0.02 || length(in.uv) > 0.1 { discard; }
     return vec4f(1.0, in.view_z, in.alpha, in.light.y);
 }
 "#;
