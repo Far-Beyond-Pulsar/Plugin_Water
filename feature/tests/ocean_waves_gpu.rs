@@ -1,6 +1,7 @@
 //! How high the sea's waves are, how long and which way they go, read back
 //! from the fields that the surface is drawn from.
 
+use glam::{DVec2, DVec3};
 use helio_core::CommandRecorder;
 use helio_pass_water_sim::ocean_fft::{
     OceanFft, OceanSpectrum, WaveTrain, CASCADE_LENGTHS, FFT_SIZE,
@@ -17,7 +18,10 @@ const READ: &str = r#"
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = textureDimensions(waves).x;
     let slope = textureLoad(slopes, id.xy, id.z, 0).xy;
-    out[(id.z * n + id.y) * n + id.x] = vec4(textureLoad(waves, id.xy, id.z, 0).y, slope, 0.0);
+    let wave = textureLoad(waves, id.xy, id.z, 0);
+    let at = (id.z * n + id.y) * n + id.x;
+    out[at] = vec4(wave.y, slope, 0.0);
+    out[at + n * n * textureNumLayers(waves)] = wave;
 }
 "#;
 
@@ -26,6 +30,8 @@ struct Sea {
     queue: wgpu::Queue,
     ocean: OceanFft,
     read: wgpu::ComputePipeline,
+    /// How far the waves moved each point, per cascade ([`Self::after`]).
+    moved: Vec<Field>,
 }
 
 /// Height, then its slope along x and z, at each texel.
@@ -59,6 +65,7 @@ impl Sea {
             queue,
             ocean,
             read,
+            moved: Vec::new(),
         }
     }
 
@@ -68,7 +75,7 @@ impl Sea {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.ocean
             .execute(&mut CommandRecorder::from_encoder(&mut encoder));
-        let size = (CASCADES * TEXELS * 16) as u64;
+        let size = (2 * CASCADES * TEXELS * 16) as u64;
         let out = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
@@ -115,7 +122,9 @@ impl Sea {
             .expect("the readback");
         let bytes = back.slice(..).get_mapped_range().expect("mapped").to_vec();
         let all: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&bytes);
-        all.chunks(TEXELS).map(<[_]>::to_vec).collect()
+        let mut fields: Vec<Field> = all.chunks(TEXELS).map(<[_]>::to_vec).collect();
+        self.moved = fields.split_off(CASCADES);
+        fields
     }
 }
 
@@ -223,4 +232,61 @@ fn the_waves_go_where_they_are_told_to() {
     let share = height(&moved) / height(&before);
     println!("a sea 5% higher that turned 3 degrees differs by {share:.3}");
     assert!(share < 0.15, "{share}");
+}
+
+/// How far `cascade` moves the point `at`, as the surface's shader samples it.
+fn sampled(field: &Field, cascade: usize, at: DVec2) -> DVec3 {
+    let texel = at / f64::from(CASCADE_LENGTHS[cascade]) * f64::from(FFT_SIZE) - 0.5;
+    let (first, part) = (texel.floor(), texel - texel.floor());
+    let of = |x: i64, z: i64| {
+        let wrap = |at: f64, by: i64| (at as i64 + by).rem_euclid(FFT_SIZE.into()) as usize;
+        let [x, y, z, _] = field[wrap(first.y, z) * FFT_SIZE as usize + wrap(first.x, x)];
+        DVec3::new(x.into(), y.into(), z.into())
+    };
+    let row = |z| of(0, z).lerp(of(1, z), part.x);
+    row(0).lerp(row(1), part.y)
+}
+
+/// What floats is carried by the waves that are drawn: those that are reckoned
+/// without a graphics card stand where the drawn ones do, at the same time.
+#[test]
+fn what_floats_is_told_of_the_waves_that_are_drawn() {
+    use helio_water_api::waves::Waves;
+    let mut sea = Sea::new();
+    let train = |height, period, toward_degrees| WaveTrain {
+        height,
+        period,
+        toward_degrees,
+    };
+    for (trains, seconds) in [
+        (None, 3.1),
+        (Some([train(4.0, 9.0, 40.0), train(1.5, 13.0, 250.0)]), 60.7),
+        (Some([train(0.6, 3.5, 170.0), CALM]), 200.0),
+    ] {
+        let spectrum = OceanSpectrum {
+            trains,
+            ..Default::default()
+        };
+        sea.ocean.set_spectrum(spectrum);
+        sea.after(seconds);
+        let now = Waves::new(spectrum).at(sea.ocean.time().into());
+        let (mut all, mut off) = (0.0, 0.0);
+        let places = 4000;
+        for place in 0..places {
+            let still = DVec2::new(f64::from(place) * 17.31, f64::from(place) * -5.77);
+            // The ripples of the two smallest are not felt.
+            let moved: DVec3 = (0..2)
+                .map(|cascade| sampled(&sea.moved[cascade], cascade, still))
+                .sum();
+            let told = now.over(still + DVec2::new(moved.x, moved.z), [1.0; 2]);
+            let told = told[0].height + told[1].height;
+            all += moved.y * moved.y;
+            off += (told - moved.y).powi(2);
+        }
+        let [high, off] = [all, off].map(|sum| 4.0 * (sum / f64::from(places)).sqrt());
+        println!("{high:.2} m high, off by {off:.3} m");
+        // The shortest waves of the largest patch are four of its points long, where
+        // straight lines between them cut the crests.
+        assert!(off < 0.12 * high, "{trains:?}: {off} of {high}");
+    }
 }
