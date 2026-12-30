@@ -8,6 +8,7 @@ use helio_frame_api::lighting::{inputs_order, InputsOrder};
 use helio_frame_api::{media, FrameNode, Phase, Slot};
 
 use crate::reactivity::WaterReactivityPass;
+use crate::spray_pass::WaterSprayPass;
 use crate::transmission::WaterTransmissionPass;
 use crate::wet::WetShorePass;
 use crate::WaterSimPass;
@@ -30,6 +31,7 @@ impl Feature for WaterFeature {
         // What shader hot reload may swap without rebuilding the graph.
         registrar.swappable::<WaterSimPass>();
         registrar.swappable::<WaterTransmissionPass>();
+        registrar.swappable::<WaterSprayPass>();
         registrar.swappable::<WetShorePass>();
         registrar.node(
             pass_node(
@@ -124,6 +126,26 @@ impl Feature for WaterFeature {
             )
             .with_ports::<crate::reactivity::WaterReactivityPorts>()
             .drawer(Phase::Transparent, 50),
+        );
+        registrar.node(
+            pass_node(
+                "water_spray",
+                "Water: Spray",
+                "Passes: Post",
+                "Draws the spray of breaking waves and of impacts over the scene and the water: lit, soft where it meets them and seen through the fog in front of it. Runs only while the scene holds water.",
+                |build| {
+                    let env = &*build.env;
+                    let resolves = env
+                        .setting::<helio_frame_api::color::TemporalResolve>()
+                        .is_some();
+                    let pass = WaterSprayPass::new(env.device, env.scene_format(), resolves);
+                    build.graph.add_pass(Box::new(pass));
+                    Ok(())
+                },
+            )
+            .with_ports::<crate::spray_pass::WaterSprayPorts>()
+            // Over the transparent meshes' composite, under the particles.
+            .drawer(Phase::Transparent, 55),
         );
     }
 }

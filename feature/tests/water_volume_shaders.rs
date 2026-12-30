@@ -54,7 +54,7 @@ fn the_water_shaders_validate_with_the_volume_row() {
     validate(
         "spray.wgsl",
         include_str!("../shaders/spray.wgsl"),
-        &with_waves,
+        &[&with_waves[..], &[helio_frame_api::media::SNIPPET]].concat(),
     );
     validate(
         "wet_shore.wgsl",
