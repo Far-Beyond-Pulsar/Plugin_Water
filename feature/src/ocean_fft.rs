@@ -103,8 +103,36 @@ pub struct OceanFft {
     /// Phase the frames since the last update that were not run advanced: the
     /// foam history recovers over all of it at the next one.
     skipped_dt: f32,
+    /// What the host's clock said last, and for how long it has ([`Self::follow`]).
+    host: Option<f64>,
+    host_stands: f32,
     /// Whether this frame updates the fields ([`Self::prepare`]).
     run_this_frame: bool,
+}
+
+/// The phase before a frame of `step` seconds that goes on by `own_step`, so that it
+/// comes nearer to the host's clock, which has `stood` still for so long.
+fn followed((time, own_step): (f32, f32), seconds: f64, (step, stood): (f32, f32)) -> f32 {
+    /// How far off it is another time, s, and over how long it comes near.
+    const ANOTHER: f32 = 0.5;
+    const COMES_NEAR: f32 = 0.5;
+    /// A clock that stands for longer than this is that of a game that is paused, s.
+    const PAUSED: f32 = 0.25;
+    let there = seconds.rem_euclid(f64::from(LOOP_SECONDS)) as f32;
+    // The waves of a paused game do not go on by themselves.
+    let time = if stood > PAUSED {
+        time - own_step
+    } else {
+        time
+    };
+    let half = 0.5 * LOOP_SECONDS;
+    let off = (there - time - own_step + half).rem_euclid(LOOP_SECONDS) - half;
+    let goes = if off.abs() > ANOTHER {
+        1.0
+    } else {
+        1.0 - (-step / COMES_NEAR).exp()
+    };
+    (time + off * goes).rem_euclid(LOOP_SECONDS)
 }
 
 impl OceanFft {
@@ -503,6 +531,8 @@ impl OceanFft {
             spectrum_dirty: true,
             prepared_dt: 0.0,
             skipped_dt: 0.0,
+            host: None,
+            host_stands: 0.0,
             run_this_frame: true,
         }
     }
@@ -539,21 +569,18 @@ impl OceanFft {
     /// phase comes nearer over the next `time_delta`, so that no wave jumps. (The
     /// host's clock goes on once a tick, and this one every frame.)
     pub fn follow(&mut self, seconds: f64, time_delta: f32) {
-        /// How far off it is another time, s, and over how long it comes near.
-        const ANOTHER: f32 = 0.5;
-        const COMES_NEAR: f32 = 0.5;
         if !seconds.is_finite() {
             return;
         }
-        let there = seconds.rem_euclid(f64::from(LOOP_SECONDS)) as f32;
-        let half = 0.5 * LOOP_SECONDS;
-        let off = (there - self.time + half).rem_euclid(LOOP_SECONDS) - half;
-        let goes = if off.abs() > ANOTHER {
-            1.0
+        let step = time_delta.max(0.0);
+        self.host_stands = if self.host == Some(seconds) {
+            self.host_stands + step
         } else {
-            1.0 - (-time_delta.max(0.0) / COMES_NEAR).exp()
+            0.0
         };
-        self.time = (self.time + off * goes).rem_euclid(LOOP_SECONDS);
+        self.host = Some(seconds);
+        let own_step = step * self.spectrum.time_scale.max(0.0);
+        self.time = followed((self.time, own_step), seconds, (step, self.host_stands));
     }
 
     /// Advance the loop-stable phase and upload the small frame controls before
@@ -981,5 +1008,44 @@ mod lazy_tests {
         ocean.release();
         assert!(!ocean.is_allocated());
         assert_eq!(ocean.spectrum().wind_speed, spectrum.sanitized().wind_speed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second of frames, each `step` long, of a game whose clock is `clock` after so
+    /// many seconds: how far off the phase is at the end, and the most that it went
+    /// in a frame.
+    fn off_after(mut time: f32, step: f32, clock: impl Fn(f32) -> f64) -> (f32, f32) {
+        let (mut stood, mut said, mut most) = (0.0, clock(0.0), 0.0f32);
+        let mut now = 0.0;
+        while now < 4.0 {
+            now += step;
+            let seconds = clock(now);
+            stood = if seconds == said { stood + step } else { 0.0 };
+            said = seconds;
+            let next = (followed((time, step), seconds, (step, stood)) + step) % LOOP_SECONDS;
+            most = most.max((next - time).abs());
+            time = next;
+        }
+        (time - said as f32, most)
+    }
+
+    #[test]
+    fn it_goes_by_the_hosts_clock_without_a_jump() {
+        // Ticks of 1/60 s under frames of 1/144 s, from a third of a second off.
+        let ticks = |now: f32| 20.0 + f64::from((now * 60.0).floor() / 60.0);
+        let (off, most) = off_after(20.3, 1.0 / 144.0, ticks);
+        assert!(off.abs() < 0.02, "{off}");
+        assert!(most < 0.02, "{most} s in a frame");
+        // A game that is paused has the waves of that moment.
+        let (off, most) = off_after(20.0, 1.0 / 60.0, |_| 20.0);
+        assert!(off.abs() < 0.001 && most < 0.02, "{off}, {most}");
+        // Another time is taken at once.
+        let step = 0.01;
+        let next = followed((3.0, step), 250.0, (step, 0.0)) + step;
+        assert!((next - 250.0).abs() < 1e-3, "{next}");
     }
 }
