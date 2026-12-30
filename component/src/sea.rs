@@ -323,7 +323,7 @@ fn go_on(world: &mut World, seconds: f64, asks: bool) {
     let mut asked = None;
     let mut seas: Vec<(Entity, Raised)> = Vec::new();
     for (instance, place) in follow {
-        let was = world.get::<Raised>(instance).map(|raised| *raised);
+        let was = world.get::<Raised>(instance).copied();
         if let Some(told) = was.filter(|was| was.is_told) {
             seas.push((instance, told));
             continue;
