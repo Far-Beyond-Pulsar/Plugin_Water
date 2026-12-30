@@ -14,10 +14,10 @@ const N: usize = SHORE_MAP_SIZE as usize;
 /// Of those along a block's side.
 const BLOCK: usize = 32;
 const BLOCKS: usize = N / BLOCK;
-/// Places by each point: one for a square metre of a map 1 km wide.
-const BY_A_POINT: u64 = 4;
+/// Places by each point: three for two square metres of a map 1 km wide.
+const BY_A_POINT: u64 = 6;
 /// Places of one map at most. A coast with more has as many everywhere, fewer.
-const MOST: usize = 100_000;
+const MOST: usize = 150_000;
 /// How deep it is where waves break, m.
 const BREAKS: std::ops::RangeInclusive<f32> = 0.3..=10.0;
 
