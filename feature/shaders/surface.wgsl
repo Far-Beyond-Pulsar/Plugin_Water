@@ -849,7 +849,12 @@ fn water_foam_material(
     world_xz: vec2f,
     source_strength: f32,
     shore: ShoreWave,
+    footprint: f32,
 ) -> FoamMaterial {
+    // Where a pixel is wider than the pattern it finds only its mean, which no
+    // threshold tells anything of: there the waves' foam is the share that the
+    // pattern leaves white on the whole.
+    let wide = smoothstep(0.3, 2.0, footprint);
     let t = cameras[0].jitter_frame.z * 0.016;
     let flow = vec2f(0.11, -0.075) * t;
     let primary = textureSample(foam_material_tex, foam_material_samp, (world_xz + flow) * 0.11);
@@ -890,11 +895,12 @@ fn water_foam_material(
                 foam_material_samp,
                 world_xz * 0.023 + vec2f(0.5),
             ).r * 0.25;
-        let shore_coverage = smoothstep(
+        let told = smoothstep(
             1.0 - breaker * 1.1,
             1.2 - breaker * 1.1,
             shore_pattern,
         ) * sqrt(breaker);
+        let shore_coverage = mix(told, 0.85 * breaker * breaker, wide);
         if shore_coverage >= coverage {
             billow = shore_billow;
             gradient = (mix(b0.ba, b1.ba, blend) - vec2f(0.5)) * 64.0 * 0.15;
@@ -925,11 +931,12 @@ fn water_foam_material(
             (world_xz - drift * f1) * 0.06 + vec2f(0.5),
         ).r;
         let residual_pattern = mix(r0, r1, blend);
-        let residual_coverage = smoothstep(
+        let told = smoothstep(
             1.2 - residual,
             1.35 - residual,
             residual_pattern,
         ) * residual;
+        let residual_coverage = mix(told, 0.8 * residual * residual * residual, wide);
         if residual_coverage >= coverage {
             billow = 0.5;
             gradient = vec2f(0.0);
@@ -1517,7 +1524,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let churned = in.foam * WATER_CHURN_FOAM;
     foam_source = max(foam_source * (1.0 - falling), churned * saturate(vol.extinction.w));
     mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
-    var foam = water_foam_material(pattern_xz, foam_source, shore);
+    var foam = water_foam_material(pattern_xz, foam_source, shore, footprint);
     foam.coverage = max(foam.coverage, max(far_white, shore.unseen.y));
     let foam_look = FoamLook(
         normalize(normal - water_turn(in.surface_xz) * vec3f(foam.gradient.x, 0.0, foam.gradient.y)
