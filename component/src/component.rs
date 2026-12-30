@@ -32,7 +32,7 @@ pub const WATER_SURFACE_ASSET_KIND: &str = "pulsar.water.surface";
 
 /// The `wave_amplitude` that is the whole of the waves
 /// (`water_surface_shared.wgsl`'s `OCEAN_REFERENCE_AMPLITUDE`).
-const ALL_WAVES: f32 = 0.5;
+pub(crate) const ALL_WAVES: f32 = 0.5;
 
 /// Which loaded surface file a volume's surface pools hold: the content id
 /// SceneDB interns their GPU copy under (zero without one).

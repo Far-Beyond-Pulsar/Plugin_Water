@@ -63,7 +63,7 @@ pub use components::WATER_VOLUMES;
 pub use gpu_types::*;
 pub use ocean_fft::{OceanSpectrum, WaveTrain, CASCADE_LENGTHS as OCEAN_CASCADE_LENGTHS};
 pub use places::{
-    Extent, Lake, RoundWater, WaterWaves, WavesOf, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET,
+    Extent, Lake, RoundWater, WaterWaves, PLACES_BYTES, ROUND_WATERS, WATER_PLACE_SNIPPET,
     WATER_WAVES,
 };
 pub use reactivity::WaterReactivityPass;
@@ -788,7 +788,10 @@ impl RenderPass for WaterSimPass {
         let rounds = rounds.as_deref().map_or(&[][..], |rounds| &rounds[..]);
         let waves = ctx.try_value(self.io.waves);
         self.ocean_fft
-            .set_trains(waves.map(|waves| self.places.trains(&waves, rounds)));
+            .set_trains(waves.as_ref().and_then(|waves| waves.trains));
+        if let Some(seconds) = waves.as_ref().and_then(|waves| waves.seconds) {
+            self.ocean_fft.follow(seconds, ctx.time_delta);
+        }
         let spectrum = self.ocean_fft.spectrum();
         let eye = ctx.camera_data.position_near;
         let near = glam::Vec3::new(eye[0], eye[1], eye[2]);
