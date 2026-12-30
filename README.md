@@ -64,6 +64,14 @@ fold says what breaks (`water_breaking`), cut so that the white share is what is
 measured at that wind (Monahan and Muircheartaigh, 1980) from any distance. The guide
 is `rendering/waves` in the engine documentation.
 
+Waves calm down where the ground is near (`helio_water_api::shallow`: the depth factor of the
+TMA spectrum, and a breaking limit of 0.6 of the depth). `water_component::depths` tells how
+deep a water is, from whatever is solid there (`pulsar_solids`): one place at once
+(`depth_at`, on a server too), and for the renderer two maps round the eye of each of the
+four nearest waters (`DepthMaps`, made on a task; `WATER_BEDS`). The shader damps each patch
+of the spectrum by its own peak (`water_waves_kept`). A water with an authored shore map
+([`feature/SHORELINE.md`](feature/SHORELINE.md)) keeps that map's curves instead.
+
 ## Sunlight on the surface
 
 What stands between a sun and the water takes the sun's glare, the light in the
@@ -111,7 +119,8 @@ ground where its object is and is headed as the object is. Its ripples, foam and
 the ground's up there (`water_turn`, `water_up` in `water_place.wgsl`).
 
 Round water reflects the sky and the screen: it has no plane to mirror the scene
-in. Its waves do not break on its shores.
+in. Its waves calm down towards its shores, as those of flat water do, and do not roll over
+there: the breakers of a shore map are for flat water.
 
 ## Surfaces given as meshes (rivers)
 

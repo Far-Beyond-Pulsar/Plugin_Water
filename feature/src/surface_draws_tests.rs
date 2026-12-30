@@ -10,6 +10,7 @@ use helio_water_api::{ChangePoint, ChangedSquare, SurfaceVertex};
 use wgpu::util::DeviceExt;
 
 use super::SurfaceDraws;
+use crate::beds::{BedMap, Beds, WaterBed, SIDE};
 use crate::changes::{ChangeMaps, ChangedWater};
 use crate::places::{Extent, From, RoundWater, WaterPlaces};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
@@ -181,15 +182,33 @@ fn render(
     plane: f32,
     what: Draw,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
-    render_changed(gpu, rows, rounds, &[], plane, what)
+    render_told(gpu, rows, rounds, Told::default(), plane, what)
 }
 
-/// The same with what was done to the waters.
-fn render_changed(
+/// What more is told of the waters.
+#[derive(Default)]
+struct Told<'a> {
+    /// What was done to them.
+    changed: &'a [ChangedWater],
+    /// How deep they are, and the waves that feel it (`beds::sea`): the longest
+    /// patch of the spectrum is this high everywhere.
+    beds: &'a [WaterBed],
+    sea: [[f32; 4]; 2],
+    high: f32,
+}
+
+fn done(changed: &[ChangedWater]) -> Told<'_> {
+    Told {
+        changed,
+        ..Told::default()
+    }
+}
+
+fn render_told(
     gpu: &Gpu,
     rows: &[GpuWaterVolume],
     rounds: &[RoundWater],
-    changed: &[ChangedWater],
+    told: Told,
     plane: f32,
     what: Draw,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
@@ -252,27 +271,46 @@ fn render_changed(
         eye: origin + EYE.as_dvec3(),
     };
     let mut maps = ChangeMaps::new(device);
-    let mapped = maps.prepare((device, &gpu.queue), changed, from);
-    places.prepare(&gpu.queue, rounds, &mapped, from, (|_| 0.0, [0.0; 2]));
+    let mapped = maps.prepare((device, &gpu.queue), told.changed, from);
+    let mut beds = Beds::new(device);
+    let deep = beds.prepare((device, &gpu.queue), told.beds, origin);
+    let waves = (|_| 0.0, [0.0; 2]);
+    places.prepare(&gpu.queue, rounds, &mapped, from, waves, (told.sea, deep));
     let places = places.buffer();
     let shore_params = storage(&[0u8; 32]);
     let view_of = |layers| {
-        texture(
+        let texture = texture(
             device,
             4,
             layers,
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::TEXTURE_BINDING,
-        )
-        .create_view(&wgpu::TextureViewDescriptor {
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
-        })
+        });
+        (texture, view)
     };
-    // A flat sea: zeroed spectrum and shore fields.
-    let displacement = view_of(4);
-    let slopes = view_of(4);
-    let shore = view_of(2);
+    // A flat sea, or one as high everywhere, and zeroed shore fields.
+    let (waves, displacement) = view_of(4);
+    let up = [0.0, told.high, 0.0, 0.0].map(half::f16::from_f32);
+    gpu.queue.write_texture(
+        waves.as_image_copy(),
+        bytemuck::cast_slice(&[up.map(half::f16::to_bits); 16]),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(32),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+    );
+    let (_, slopes) = view_of(4);
+    let (_, shore) = view_of(2);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
@@ -327,6 +365,7 @@ fn render_changed(
             view(15, &shore),
             buffer(16, &shore_params),
             buffer(19, &reflection),
+            view(26, beds.view()),
         ],
     };
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -751,7 +790,15 @@ fn a_sea_stands_as_high_as_it_was_told() {
         behind: 0.0,
     };
     let show = |change: &ChangedWater| {
-        render_changed(&gpu, &[row], &[], &[change.clone()], 0.0, Draw::Written).0
+        render_told(
+            &gpu,
+            &[row],
+            &[],
+            done(std::slice::from_ref(change)),
+            0.0,
+            Draw::Written,
+        )
+        .0
     };
     let image = show(&change);
     let see = |image: &[[f32; 4]], x: f64, z: f64, height: f64| {
@@ -814,7 +861,7 @@ fn a_planets_sea_stands_as_high_as_it_was_told() {
         squares: [a_bank(over)].into(),
         behind: 0.0,
     };
-    let (image, _) = render_changed(&gpu, &[row], &[sea], &[change], 0.0, Draw::Written);
+    let (image, _) = render_told(&gpu, &[row], &[sea], done(&[change]), 0.0, Draw::Written);
     for ([x, z], height, is_water) in ON_THE_BANK {
         let there = position + rotation * over(x, z, height);
         let [row, seen, ..] = image[pixel(there.as_vec3())];
@@ -824,6 +871,89 @@ fn a_planets_sea_stands_as_high_as_it_was_told() {
             // (As far as the water falls away across a pixel.)
             assert!(off < 0.08, "{x}, {z}: {seen} is not {}", there.y);
         }
+    }
+}
+
+/// Waves are as high over a bed as the law says for how deep it is there
+/// (`helio_water_api::shallow`), on flat water and on a planet's.
+#[test]
+fn waves_calm_down_over_shallow_ground() {
+    use helio_water_api::shallow::{kept, Waves};
+    let Some(gpu) = gpu() else { return };
+    let mut row = low();
+    row.shape[2] = 0.0;
+    row.glow_source[3] = 7.0;
+    row.wave_params[0] = 0.5;
+    (row.bounds_min[1], row.bounds_max[1]) = (-5.0, 5.0);
+    let swell = Waves {
+        height: 2.0,
+        period: 12.0,
+    };
+    let peak = (std::f64::consts::TAU / swell.period) as f32;
+    // 2 m from point to point and half a metre deeper for each, from land on,
+    // turned a little.
+    let (sin, cos) = 0.3f64.sin_cos();
+    let map = BedMap {
+        anchor: DVec3::new(0.0, 0.0, -25.0),
+        at: [40.0, 64.0],
+        ways: [DVec3::new(cos, 0.0, sin), DVec3::new(-sin, 0.0, cos)].map(|way| way / 2.0),
+        depths: (0..SIDE * SIDE)
+            .map(|index| 0.5 * ((index % SIDE) as f32 - 36.0))
+            .collect(),
+    };
+    let depth = |place: DVec3| {
+        let points = map.at[0] + map.ways[0].dot(place - map.anchor);
+        0.5 * (points - 36.0)
+    };
+    // With and without a narrower map that another water has the first of.
+    let beds = [
+        WaterBed {
+            row: 4,
+            maps: [None, None],
+        },
+        WaterBed {
+            row: 6,
+            maps: [None, Some(map.clone())],
+        },
+    ];
+    const RADIUS: f64 = 2000.0;
+    let centre = DVec3::new(0.0, -RADIUS, 0.0);
+    let round = RoundWater {
+        row: 6,
+        centre,
+        radius: RADIUS,
+        below: 5.0,
+        above: 5.0,
+        extent: Extent::Sea,
+        waves: 0.5,
+        caustics: false,
+    };
+    for rounds in [&[][..], &[round]] {
+        let told = Told {
+            beds: &beds,
+            sea: [[1.0, peak, 0.0, swell.height as f32], [1.0; 4]],
+            high: 1.0,
+            ..Told::default()
+        };
+        let (image, _) = render_told(&gpu, &[row], rounds, told, 0.0, Draw::Written);
+        let mut shares = Vec::new();
+        for x in [-12.0, -8.0, -4.0, 0.0, 6.0, 12.0] {
+            let rest = |share: f64| match rounds {
+                [] => DVec3::new(x, share, -25.0),
+                _ => {
+                    let out = DVec3::new(x, 0.0, -25.0) / RADIUS;
+                    let up = (1.0 - out.length_squared()).sqrt();
+                    centre + (out + DVec3::Y * up) * (RADIUS + share)
+                }
+            };
+            let [share] = kept([swell], depth(rest(0.0)));
+            let there = rest(share);
+            let [_, seen, ..] = image[pixel(there.as_vec3())];
+            let off = (f64::from(seen) - there.y).abs();
+            assert!(off < 0.03, "{x}: {seen} is not {}", there.y);
+            shares.push(share);
+        }
+        assert!(shares[0] == 0.0 && shares[5] > 0.2, "{shares:?}");
     }
 }
 

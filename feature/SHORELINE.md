@@ -2,7 +2,8 @@
 
 The water pass draws every flat volume's surface from one camera-centered grid.
 Shore waves are opt-in, from one map shared by the volumes. It never infers
-coastlines from water-volume AABBs. Each `WaterVolumeComponent` row supplies its
+coastlines from water-volume AABBs. A water without the map calms down over the
+depths that the host tells (`WATER_BEDS`, `beds.rs`) and has no breakers. Each `WaterVolumeComponent` row supplies its
 own rest height and optical settings; `wave_params.x` scales how much of the
 four shared FFT spectra it takes (0.5 m and above: all of it). Breaker spray, caustics, transmission and
 shafts take the volume at their own place (`water_volume_pick.wgsl`); an emitter

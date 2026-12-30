@@ -16,6 +16,7 @@ use glam::{DQuat, DVec2, DVec3};
 use helio_core::graph::ports::{Buffer, Contract, Layout};
 use wgpu::util::DeviceExt;
 
+use crate::beds::{GpuBed, MOST_BEDS};
 use crate::changes::{Mapped, MOST_WATERS};
 use crate::ocean_fft::{WaveTrain, CASCADE_LENGTHS};
 use crate::reach::Reach;
@@ -124,11 +125,17 @@ struct GpuPlaces {
     rounds: [GpuRound; MAX_SIM_VOLUMES as usize],
     changes: [[f32; 4]; MOST_WATERS],
     waves: [f32; 4],
+    sea: [[f32; 4]; 2],
+    beds: [GpuBed; MOST_BEDS],
 }
 
 /// Bytes of the buffer the snippet's `ocean_phase` is bound to. Zeroed, every
 /// volume is flat, and nothing was done to any.
 pub const PLACES_BYTES: u64 = std::mem::size_of::<GpuPlaces>() as u64;
+
+/// Where in it `ocean_phase.waves` is.
+#[cfg(test)]
+pub(crate) const WAVES_AT: usize = std::mem::offset_of!(GpuPlaces, waves);
 
 /// A sea's map.
 #[derive(Clone, Copy, Debug)]
@@ -226,9 +233,11 @@ impl WaterPlaces {
         changed: &[Mapped],
         from: From,
         (margin_of, waves): (impl Fn(f32) -> f64, [f32; 2]),
+        (sea, beds): ([[f32; 4]; 2], [GpuBed; MOST_BEDS]),
     ) {
         let mut places = self.places(rounds, changed, from, margin_of);
         places.waves[..2].copy_from_slice(&waves);
+        (places.sea, places.beds) = (sea, beds);
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&places));
     }
 
