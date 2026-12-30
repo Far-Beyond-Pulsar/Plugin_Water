@@ -821,8 +821,12 @@ impl RenderPass for WaterSimPass {
             &changed,
             from,
             (margin_of, reach::waves(&spectrum)),
-            (beds::sea(&spectrum), beds),
-            (surf, surf_clock),
+            places::Shores {
+                sea: beds::sea(&spectrum),
+                beds,
+                surf,
+                surf_clock,
+            },
         );
         self.reach = self
             .water_in_view

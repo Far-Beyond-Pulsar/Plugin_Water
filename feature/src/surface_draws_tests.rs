@@ -12,7 +12,7 @@ use wgpu::util::DeviceExt;
 use super::SurfaceDraws;
 use crate::beds::{BedMap, Beds, WaterBed, SIDE};
 use crate::changes::{ChangeMaps, ChangedWater};
-use crate::places::{Extent, From, RoundWater, WaterPlaces};
+use crate::places::{Extent, From, RoundWater, Shores, WaterPlaces};
 use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
 use crate::surf::{Breakers, GpuClock, Surf};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
@@ -296,7 +296,6 @@ fn render_told(
         (origin, eye),
         0.0,
     );
-    let surf = (its, told.clock);
     let mut beds = Beds::new(device);
     let deep = beds.prepare((device, &gpu.queue), told.beds, origin);
     let waves = (|_| 0.0, [0.0; 2]);
@@ -306,8 +305,12 @@ fn render_told(
         &mapped,
         from,
         waves,
-        (told.sea, deep),
-        surf,
+        Shores {
+            sea: told.sea,
+            beds: deep,
+            surf: its,
+            surf_clock: told.clock,
+        },
     );
     let places = places.buffer();
     let shore_params = storage(&[0u8; 32]);
