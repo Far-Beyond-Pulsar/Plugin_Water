@@ -30,7 +30,7 @@
 // What was done to the waters (`changes.rs`).
 @group(1) @binding(5) var water_changes: texture_2d_array<f32>;
 @group(1) @binding(6) var gbuf_albedo: texture_2d<f32>;
-@group(1) @binding(7) var gbuf_normal: texture_2d<f32>;
+@group(1) @binding(7) var gbuf_normal: texture_2d<u32>;
 // The share of the sun's light that arrives (`a` 0: no term).
 @group(1) @binding(8) var sun_visibility: texture_2d<f32>;
 
@@ -57,7 +57,7 @@ fn fs_main(@builtin(position) clip_pos: vec4<f32>) -> @location(0) vec4<f32> {
     let away = world_pos - cameras[0].position_near.xyz;
     let far = length(away);
     var view = away / max(far, 1e-4);
-    var normal = helio_gbuffer_normal(textureLoad(gbuf_normal, pix, 0).xyz);
+    var normal = helio_gbuffer_normal(textureLoad(gbuf_normal, pix, 0));
     let chain = gbuffer_remap_of(textureLoad(gbuf_surface_tag, pix, 0).rg);
     if chain >= 0 {
         world_pos = (view_remaps[chain] * vec4<f32>(world_pos, 1.0)).xyz;
