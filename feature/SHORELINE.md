@@ -105,7 +105,9 @@ map's edge may be nearer than the one that the map has.
   have come is counted (`surf_clock`), so a change of period moves no wave far.
   The longest patch of the spectrum loses the share that the breakers have.
   Foam and the bends of the crests take as many seconds as those of the authored
-  trains, so slow waves are not white for longer. By the edge the depth limits
+  trains, so slow waves are not white for longer. The white front is ragged, and
+  thick and thin along the crest (`Surf::lump`), and what broke leaves lace that
+  thins out until the next wave comes. By the edge the depth limits
   them further, so that no trough lays the sand bare behind a crest.
 - **Digging** makes the depths again there, and the breakers with them.
 

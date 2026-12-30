@@ -180,13 +180,16 @@ struct Surf {
     groups: f32,
     // What is left of the highest wave that a depth can have, by the edge.
     edge: f32,
+    // How white the water is there of what it is on the whole, 0 to 1; below 0 it
+    // is as white everywhere.
+    lump: f32,
     // Scales what is left of the waves at last.
     swell: f32,
 }
 
 /// No breakers.
 fn surf_none() -> Surf {
-    return Surf(0.0, 0.0, vec2f(1.0, 0.0), 0.0, 1.0, 0.0, 1.0, vec2f(0.0), 0.0, vec2f(0.0), 0.0, 0.0, 0.0);
+    return Surf(0.0, 0.0, vec2f(1.0, 0.0), 0.0, 1.0, 0.0, 1.0, vec2f(0.0), 0.0, vec2f(0.0), 0.0, 0.0, -1.0, 0.0);
 }
 
 /// How far a wave goes against the sea: a shore in its lee gets a quarter.
@@ -226,6 +229,7 @@ fn surf_authored(world_xz: vec2f) -> Surf {
     surf.place = world_xz;
     surf.groups = 0.004;
     surf.edge = 1.0;
+    surf.lump = -1.0;
     surf.swell = shore_swell_scale();
     return surf;
 }
@@ -260,6 +264,11 @@ fn surf_told(world_xz: vec2f) -> Surf {
     surf.time = clock[0].w;
     surf.place = told.about.zw + at * told.row.z;
     surf.groups = 0.0015;
+    // (On a planet the place is known to half a metre in an f32. This noise is
+    // finer, so it counts from nearer by.)
+    let begins = told.about.zw - 65536.0 * floor(told.about.zw / 65536.0);
+    let fine = begins + at * told.row.z;
+    surf.lump = 0.6 * value_noise(fine * 0.11) + 0.4 * value_noise(fine * 0.37 + vec2f(9.0));
     surf.swell = 1.0;
     return surf;
 }
@@ -338,7 +347,14 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
         result.slope += dir * slope_scale;
         // JS uses mod(phase + PI, 2PI) - PI, equivalent to wrapping phase.
         let psi = atan2(sin(phase), cos(phase)) / brisk;
-        result.foam += breaking * smoothstep(-0.45, 0.0, psi) * exp(-max(psi, 0.0) * 0.8);
+        if surf.lump < 0.0 {
+            result.foam += breaking * smoothstep(-0.45, 0.0, psi) * exp(-max(psi, 0.0) * 0.8);
+        } else {
+            // The front of a wave that breaks is ragged, and thick and thin.
+            let ragged = psi - 0.6 * (surf.lump - 0.5);
+            result.foam += breaking * smoothstep(-0.45, 0.0, ragged) * exp(-max(ragged, 0.0) * 0.8)
+                * mix(0.35, 1.1, surf.lump);
+        }
         if train == 0u {
             // floor-based wrap is stable for negative travel time and keeps
             // the analytic foam-age envelope within [0, 2π).
@@ -347,6 +363,12 @@ fn shore_wave(world_xz: vec2f) -> ShoreWave {
             result.first_train = vec4f(amplitude, k, omega, phase);
             result.residual = smoothstep(0.18, 0.4, relative_height)
                 * (0.3 + 0.45 * exp(-phase_wrapped * 0.4));
+            if surf.lump >= 0.0 {
+                // What broke leaves lace on the water until the next one comes,
+                // for some seconds.
+                result.residual = breaking * (0.8 + 0.4 * surf.lump)
+                    * (0.4 + 0.6 * exp(-0.15 * phase_wrapped / omega));
+            }
         }
     }
     return result;
