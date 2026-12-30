@@ -39,6 +39,18 @@ struct WaterBed {
     points: array<vec4f, 4>,
 }
 
+// Where the waves break on the shores of a water round the eye (`surf.rs`).
+struct WaterSurf {
+    // x = the volume's source row + 1 (0: no more), y = its layer in the shore
+    // fields, z = metres from one point of its map to the next, w = what share of
+    // the breakers there is now.
+    row:    vec4f,
+    // A place's point in the map is their products with the place.
+    points: array<vec4f, 2>,
+    // xy = where the eye is in it, zw = where it begins, m.
+    about:  vec4f,
+}
+
 struct WaterPlaces {
     // The phase of flat water: x and z of the world's origin in each patch.
     patches: array<vec4f, 4>,
@@ -56,6 +68,11 @@ struct WaterPlaces {
     // where the second to the last of the patches have most of theirs.
     sea:     array<vec4f, 2>,
     beds:    array<WaterBed, 4>,
+    surf:    array<WaterSurf, 4>,
+    // The time of the breakers: how often they come (radians a second), how far
+    // the first and the second train have come (radians), and seconds; then the
+    // way that the sea goes on its map, and half its height in deep water (m).
+    surf_clock: array<vec4f, 2>,
 }
 
 struct WaterPlace {
@@ -76,8 +93,9 @@ struct WaterPlace {
     // their middle.
     changed: i32,
     changed_about: vec2f,
-    // Which of `WaterPlaces::beds` is its own, or -1.
+    // Which of `WaterPlaces::beds` is its own, or -1; and which of `surf`.
     bed:     i32,
+    surf:    i32,
 }
 
 var<private> water: WaterPlace;
@@ -109,6 +127,12 @@ fn water_place(vol: WaterVolume) -> WaterPlace {
         let of_row = ocean_phase.beds[i].row.x;
         if of_row == 0.0 { break; }
         if of_row == vol.glow_source.w { place.bed = i32(i); }
+    }
+    place.surf = -1;
+    for (var i = 0u; i < 4u; i++) {
+        let of_row = ocean_phase.surf[i].row.x;
+        if of_row == 0.0 { break; }
+        if of_row == vol.glow_source.w { place.surf = i32(i); }
     }
     let i = water_round(vol);
     if i < WATER_MAX_VOLUMES {

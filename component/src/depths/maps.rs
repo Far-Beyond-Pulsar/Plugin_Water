@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
 use glam::DVec3;
+use helio_pass_water_sim::Breakers;
 use helio_pass_water_sim::beds::{BedMap, LEVELS, MOST_BEDS, SIDE, WaterBed};
 use pulsar_liquids::Surface;
 use pulsar_scenedb::phase::SimulateA;
@@ -153,6 +154,9 @@ struct Asked {
 struct Bed {
     of: Asked,
     depths: Arc<[f32]>,
+    breakers: Option<Breakers>,
+    /// How many maps before it did not begin where this one's points are.
+    line: u64,
     /// The squares of it that changed since.
     stale: u64,
 }
@@ -161,8 +165,14 @@ struct Bed {
 /// it.
 struct Coming {
     /// None in it where a source does not know its ground yet.
-    answer: Arc<OnceLock<Option<Arc<[f32]>>>>,
+    answer: Arc<OnceLock<Option<Made>>>,
     stale: u64,
+}
+
+struct Made {
+    depths: Arc<[f32]>,
+    breakers: Option<Breakers>,
+    line: u64,
 }
 
 /// The bit of the square that point `index` is in.
@@ -235,6 +245,35 @@ impl Asked {
         Some(all.into())
     }
 
+    /// The breakers on its coasts, which the narrowest maps of round water tell.
+    /// (Flat water has those of an authored shore map.)
+    fn breakers(&self, depths: &[f32], line: u64) -> Option<Breakers> {
+        let cell = self.land.metres(&self.grid);
+        if matches!(self.land, Land::Flat) || cell > CELLS[0] {
+            return None;
+        }
+        profiling::profile_scope!("Water::Breakers");
+        Some(Breakers {
+            fields: Breakers::of(depths, cell)?,
+            begins: self.grid.first().map(|first| first as f64 * cell),
+            line,
+        })
+    }
+
+    /// The number of its line, after `old`: the same where they have points in
+    /// common.
+    fn line(&self, old: Option<&Bed>) -> u64 {
+        old.map_or(0, |old| {
+            let points = vec![(); old.of.grid.len()];
+            let meets = self.land.is_same(&old.of.land)
+                && self
+                    .grid
+                    .moved::<(), Vec<()>>(&points, &old.of.grid)
+                    .is_some();
+            old.line + u64::from(!meets)
+        })
+    }
+
     /// The squares of it that `changed` touches, which is as the land's own
     /// frame has it.
     fn squares(&self, changed: &Region) -> u64 {
@@ -285,9 +324,18 @@ impl Coming {
             profiling::profile_scope!("Water::Depth");
             let is_wanted = || waits.strong_count() > 0;
             let depths = asked.depths(&ground, old.as_ref(), &is_wanted);
+            let made = depths.map(|depths| {
+                let line = asked.line(old.as_ref());
+                let breakers = asked.breakers(&depths, line);
+                Made {
+                    depths,
+                    breakers,
+                    line,
+                }
+            });
             if let Some(answer) = waits.upgrade() {
                 // Nobody else gives it one.
-                let _ = answer.set(depths);
+                let _ = answer.set(made);
             }
         });
         Self { answer, stale: 0 }
@@ -313,10 +361,12 @@ impl Map {
                 None => {}
                 Some(answer) => {
                     self.rests = AGAIN;
-                    if let Some(depths) = answer {
+                    if let Some(made) = answer {
                         self.shown = Some(Bed {
                             of: asked,
-                            depths: depths.clone(),
+                            depths: made.depths.clone(),
+                            breakers: made.breakers.clone(),
+                            line: made.line,
                             stale: coming.stale,
                         });
                     } else {
@@ -418,7 +468,7 @@ impl Beds {
         Told {
             maps: std::array::from_fn(|level| {
                 let bed = self.maps[level].shown.as_ref();
-                bed.map(|bed| (bed.of, bed.depths.clone()))
+                bed.map(|bed| (bed.of, bed.depths.clone(), bed.breakers.clone()))
             }),
             asked: std::array::from_fn(|level| self.maps[level].asked),
             is_busy: self.is_busy.clone(),
@@ -429,7 +479,7 @@ impl Beds {
 /// The maps of one water, on its volume's instance, for the renderer. Never
 /// saved.
 struct Told {
-    maps: [Option<(Asked, Arc<[f32]>)>; LEVELS],
+    maps: [Option<(Asked, Arc<[f32]>, Option<Breakers>)>; LEVELS],
     asked: [Option<Asked>; LEVELS],
     /// They will change without anything else that does.
     is_busy: Arc<AtomicBool>,
@@ -440,7 +490,8 @@ impl PartialEq for Told {
         let mut maps = self.maps.iter().zip(&other.maps);
         self.asked == other.asked
             && maps.all(|maps| match maps {
-                (Some((of, depths)), Some((other, others))) => {
+                // (The breakers are those of the depths.)
+                (Some((of, depths, _)), Some((other, others, _))) => {
                     of == other && Arc::ptr_eq(depths, others)
                 }
                 (None, None) => true,
@@ -480,13 +531,14 @@ pub fn publish_beds(
     world: &World,
     _problems: &mut Vec<String>,
 ) -> Option<Arc<dyn Any + Send + Sync>> {
-    let map = |(of, depths): &(Asked, Arc<[f32]>)| {
+    let map = |(of, depths, breakers): &(Asked, Arc<[f32]>, Option<Breakers>)| {
         let place = of.land.map_place(&of.grid);
         BedMap {
             anchor: place.anchor,
             at: place.at,
             ways: place.ways,
             depths: depths.clone(),
+            breakers: breakers.clone(),
         }
     };
     let beds: Vec<WaterBed> = world

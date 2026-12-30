@@ -20,6 +20,7 @@ use crate::beds::{GpuBed, MOST_BEDS};
 use crate::changes::{Mapped, MOST_WATERS};
 use crate::ocean_fft::{WaveTrain, CASCADE_LENGTHS};
 use crate::reach::Reach;
+use crate::surf::{GpuClock, GpuSurf};
 use crate::MAX_SIM_VOLUMES;
 
 /// The snippet every shader takes the waters' places from
@@ -127,6 +128,8 @@ struct GpuPlaces {
     waves: [f32; 4],
     sea: [[f32; 4]; 2],
     beds: [GpuBed; MOST_BEDS],
+    surf: [GpuSurf; MOST_BEDS],
+    surf_clock: GpuClock,
 }
 
 /// Bytes of the buffer the snippet's `ocean_phase` is bound to. Zeroed, every
@@ -234,10 +237,12 @@ impl WaterPlaces {
         from: From,
         (margin_of, waves): (impl Fn(f32) -> f64, [f32; 2]),
         (sea, beds): ([[f32; 4]; 2], [GpuBed; MOST_BEDS]),
+        (surf, surf_clock): ([GpuSurf; MOST_BEDS], GpuClock),
     ) {
         let mut places = self.places(rounds, changed, from, margin_of);
         places.waves[..2].copy_from_slice(&waves);
         (places.sea, places.beds) = (sea, beds);
+        (places.surf, places.surf_clock) = (surf, surf_clock);
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&places));
     }
 

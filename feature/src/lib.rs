@@ -54,6 +54,7 @@ pub const WATER_CONTROL: helio_core::graph::ports::Contract<
     "helio.water.control",
 );
 pub mod shoreline;
+pub mod surf;
 pub mod transmission;
 pub use beds::{BedMap, WaterBed, WATER_BEDS};
 pub use changes::{ChangedWater, CHANGED_WATERS, WATER_CHANGE_SNIPPET};
@@ -67,6 +68,7 @@ pub use places::{
 };
 pub use reactivity::WaterReactivityPass;
 pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
+pub use surf::Breakers;
 pub use transmission::WaterTransmissionPass;
 
 /// Simple fullscreen blit: copies a texture to the render target as-is.
@@ -293,8 +295,9 @@ pub struct WaterSimPass {
     /// params' enabled word (see `set_shore_swell`).
     pub(crate) shore_swell: f32,
     pub(crate) shore_map_dirty: bool,
-    pub(crate) _shore_texture: wgpu::Texture,
-    pub(crate) shore_view: wgpu::TextureView,
+    pub(crate) shore_texture: shoreline::ShoreTexture,
+    /// The breakers of the waters without such a map.
+    pub(crate) surf: surf::Surf,
     pub(crate) shore_params: wgpu::Buffer,
     /// What was done to the waters (`changes`).
     pub(crate) changes: changes::ChangeMaps,
@@ -738,7 +741,7 @@ impl RenderPass for WaterSimPass {
         ports.publish_view(self.io.surface_depth, &self.water_depth_view);
         ports.publish_view(self.io.caustics, &self.caustics_near_view);
         ports.publish_view(self.io.caustics_deep, &self.caustics_deep_view);
-        ports.publish_view(self.io.shore_fields, &self.shore_view);
+        ports.publish_view(self.io.shore_fields, self.shore_texture.view());
         ports.publish_buffer(self.io.shore_params, &self.shore_params);
         ports.publish_view(self.io.changes, self.changes.view());
         ports.publish_buffer(self.io.places, self.places.buffer());
@@ -799,6 +802,16 @@ impl RenderPass for WaterSimPass {
         let changed = self.changes.prepare((ctx.device, ctx.queue), changed, from);
         let beds = ctx.try_value(self.io.beds);
         let beds = beds.as_deref().map_or(&[][..], |beds| &beds[..]);
+        let seconds = ctx.time_delta.max(0.0);
+        let (surf, is_new) = self.surf.prepare(
+            (ctx.device, ctx.queue),
+            &mut self.shore_texture,
+            beds,
+            (ctx.world_origin, from.eye),
+            seconds,
+        );
+        self.shore_map_dirty |= is_new && self.shore_map.is_some();
+        let surf_clock = self.surf.clock(&spectrum, seconds);
         let beds = self
             .beds
             .prepare((ctx.device, ctx.queue), beds, ctx.world_origin);
@@ -809,6 +822,7 @@ impl RenderPass for WaterSimPass {
             from,
             (margin_of, reach::waves(&spectrum)),
             (beds::sea(&spectrum), beds),
+            (surf, surf_clock),
         );
         self.reach = self
             .water_in_view
@@ -916,32 +930,8 @@ impl RenderPass for WaterSimPass {
         );
         let (center, extent, enabled) = if let Some(map) = self.shore_map.as_ref() {
             if self.shore_map_dirty {
-                let row_bytes = SHORE_MAP_SIZE * 4 * 4;
-                for (layer, data) in [&map.shore, &map.travel].into_iter().enumerate() {
-                    ctx.queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &self._shore_texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d {
-                                x: 0,
-                                y: 0,
-                                z: layer as u32,
-                            },
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        bytemuck::cast_slice(data),
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(row_bytes),
-                            rows_per_image: Some(SHORE_MAP_SIZE),
-                        },
-                        wgpu::Extent3d {
-                            width: SHORE_MAP_SIZE,
-                            height: SHORE_MAP_SIZE,
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                }
+                self.shore_texture.send(ctx.queue, 0, &map.shore);
+                self.shore_texture.send(ctx.queue, 1, &map.travel);
                 self.shore_map_dirty = false;
             }
             (
@@ -1530,7 +1520,9 @@ impl RenderPass for WaterSimPass {
                                 },
                                 wgpu::BindGroupEntry {
                                     binding: 15,
-                                    resource: wgpu::BindingResource::TextureView(&self.shore_view),
+                                    resource: wgpu::BindingResource::TextureView(
+                                        self.shore_texture.view(),
+                                    ),
                                 },
                                 wgpu::BindGroupEntry {
                                     binding: 16,
@@ -1738,7 +1730,7 @@ impl RenderPass for WaterSimPass {
                                     wgpu::BindGroupEntry {
                                         binding: 2,
                                         resource: wgpu::BindingResource::TextureView(
-                                            &self.shore_view,
+                                            self.shore_texture.view(),
                                         ),
                                     },
                                     wgpu::BindGroupEntry {
@@ -1889,7 +1881,7 @@ impl RenderPass for WaterSimPass {
                                     wgpu::BindGroupEntry {
                                         binding: 15,
                                         resource: wgpu::BindingResource::TextureView(
-                                            &self.shore_view,
+                                            self.shore_texture.view(),
                                         ),
                                     },
                                     wgpu::BindGroupEntry {
@@ -1986,7 +1978,9 @@ impl RenderPass for WaterSimPass {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 15,
-                                resource: wgpu::BindingResource::TextureView(&self.shore_view),
+                                resource: wgpu::BindingResource::TextureView(
+                                    self.shore_texture.view(),
+                                ),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 16,

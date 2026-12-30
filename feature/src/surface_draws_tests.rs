@@ -13,6 +13,8 @@ use super::SurfaceDraws;
 use crate::beds::{BedMap, Beds, WaterBed, SIDE};
 use crate::changes::{ChangeMaps, ChangedWater};
 use crate::places::{Extent, From, RoundWater, WaterPlaces};
+use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
+use crate::surf::{GpuClock, Surf};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
 const SIZE: u32 = 256;
@@ -195,6 +197,8 @@ struct Told<'a> {
     beds: &'a [WaterBed],
     sea: [[f32; 4]; 2],
     high: f32,
+    /// The time of their breakers.
+    clock: GpuClock,
 }
 
 fn done(changed: &[ChangedWater]) -> Told<'_> {
@@ -272,10 +276,39 @@ fn render_told(
     };
     let mut maps = ChangeMaps::new(device);
     let mapped = maps.prepare((device, &gpu.queue), told.changed, from);
+    let mut shore = ShoreTexture::new(device, AUTHORED_LAYERS);
+    let mut surf = Surf::default();
+    let eye = from.eye;
+    // The second time all of them have come.
+    for seconds in [0.0, 60.0] {
+        surf.prepare(
+            (device, &gpu.queue),
+            &mut shore,
+            told.beds,
+            (origin, eye),
+            seconds,
+        );
+    }
+    let (its, _) = surf.prepare(
+        (device, &gpu.queue),
+        &mut shore,
+        told.beds,
+        (origin, eye),
+        0.0,
+    );
+    let surf = (its, told.clock);
     let mut beds = Beds::new(device);
     let deep = beds.prepare((device, &gpu.queue), told.beds, origin);
     let waves = (|_| 0.0, [0.0; 2]);
-    places.prepare(&gpu.queue, rounds, &mapped, from, waves, (told.sea, deep));
+    places.prepare(
+        &gpu.queue,
+        rounds,
+        &mapped,
+        from,
+        waves,
+        (told.sea, deep),
+        surf,
+    );
     let places = places.buffer();
     let shore_params = storage(&[0u8; 32]);
     let view_of = |layers| {
@@ -310,7 +343,6 @@ fn render_told(
         },
     );
     let (_, slopes) = view_of(4);
-    let (_, shore) = view_of(2);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
@@ -362,7 +394,7 @@ fn render_told(
         _ => vec![
             view(2, &displacement),
             view(13, maps.view()),
-            view(15, &shore),
+            view(15, shore.view()),
             buffer(16, &shore_params),
             buffer(19, &reflection),
             view(26, beds.view()),
@@ -900,6 +932,7 @@ fn waves_calm_down_over_shallow_ground() {
         depths: (0..SIDE * SIDE)
             .map(|index| 0.5 * ((index % SIDE) as f32 - 36.0))
             .collect(),
+        breakers: None,
     };
     let depth = |place: DVec3| {
         let points = map.at[0] + map.ways[0].dot(place - map.anchor);
