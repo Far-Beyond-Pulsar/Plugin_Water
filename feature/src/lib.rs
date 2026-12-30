@@ -54,6 +54,7 @@ pub const WATER_CONTROL: helio_core::graph::ports::Contract<
     "helio.water.control",
 );
 pub mod shoreline;
+mod spray;
 pub mod surf;
 pub mod transmission;
 pub use beds::{BedMap, WaterBed, WATER_BEDS};
@@ -419,6 +420,11 @@ pub struct WaterSimPass {
     pub(crate) spray_emitters_pending: Vec<[f32; 4]>,
     pub(crate) spray_emitters_dirty: bool,
     pub(crate) spray_live_emitter_count: u32,
+    /// The emitters of round waters in the buffer, where each water's begin, and
+    /// those round the eye.
+    spray_places: Vec<std::sync::Arc<spray::SprayPlaces>>,
+    spray_waters: [u32; beds::MOST_BEDS],
+    spray_near: Vec<std::ops::Range<u32>>,
     pub(crate) spray_settings: WaterSpraySettings,
     /// The near caustic tile's side in texels (the deep one's is half).
     pub(crate) caustics_size: u32,
@@ -426,9 +432,9 @@ pub struct WaterSimPass {
     pub(crate) spray_live_impact_count: u32,
 }
 
-/// Controls the water spray port. Breaker spray is active only when an
-/// authored [`WaterShoreMap`] is installed. The default grid evaluates 128²
-/// candidate emitters; each is culled in the vertex shader before rasterization.
+/// Controls the water's spray. Breakers throw it where there are any: over an
+/// authored [`WaterShoreMap`], and on the shores of round water ([`Breakers`]).
+/// Each emitter is culled in the vertex shader before rasterization.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaterSpraySettings {
     pub enabled: bool,
@@ -438,8 +444,9 @@ pub struct WaterSpraySettings {
     pub size: f32,
     /// Maximum camera distance for breaker emitters in metres.
     pub max_distance: f32,
-    /// Requested valid surf-zone emitter count, clamped to 0..150,000.
-    /// Device buffer limits can reduce the effective count.
+    /// Requested valid surf-zone emitter count of the authored map, clamped to
+    /// 0..150,000. Device buffer limits can reduce the effective count. Round
+    /// water has the same share of its own.
     pub emitter_count: u32,
 }
 
@@ -477,6 +484,10 @@ pub(crate) struct GpuWaterSprayParams {
     pub(crate) size: f32,
     pub(crate) max_distance: f32,
     pub(crate) emitter_count: u32,
+    /// The first emitter of each water that the breakers' maps tell of.
+    pub(crate) waters: [u32; beds::MOST_BEDS],
+    /// The share of the emitters of those that throw any.
+    pub(crate) share: [f32; 4],
 }
 
 /// Pack shore-zone candidates using Ultra-Water's valid emitter bounds. The
@@ -605,6 +616,58 @@ impl WaterSimPass {
             self.spray_emitters_dirty = true;
         }
         self.spray_bg.clear();
+    }
+
+    /// The emitters in the buffer: those of the authored map and of round waters.
+    fn spray_emitters(&self) -> u32 {
+        let round = self.spray_places.iter().map(|its| its.places.len() as u32);
+        self.spray_live_emitter_count + round.sum::<u32>()
+    }
+
+    /// Fills the emitters' buffer where one of its parts is new, and finds which
+    /// of round waters lie round `eye`.
+    fn send_spray_emitters(&mut self, ctx: &PrepareContext, eye: glam::DVec3) {
+        let reach = f64::from(self.spray_settings.max_distance);
+        let round: Vec<_> = self.surf.spray(eye, reach).collect();
+        let same = round.len() == self.spray_places.len()
+            && std::iter::zip(&round, &self.spray_places)
+                .all(|((its, _), had)| std::sync::Arc::ptr_eq(its, had));
+        let limits = ctx.device.limits();
+        let most = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let most = (most / WATER_SPRAY_EMITTER_STRIDE) as usize;
+        let authored = self.spray_emitters_pending.len().min(most);
+        if self.spray_emitters_dirty || !same {
+            let mut packed = self.spray_emitters_pending[..authored].to_vec();
+            for (its, _) in &round {
+                packed.extend_from_slice(&its.places);
+            }
+            packed.truncate(most);
+            if packed.is_empty() {
+                packed.push([0.0; 4]);
+            }
+            self.spray_emitters_buf =
+                ctx.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Packed Water Breaker Emitters"),
+                        contents: bytemuck::cast_slice(&packed),
+                        usage: wgpu::BufferUsages::STORAGE,
+                    });
+            self.spray_emitters_dirty = false;
+            self.spray_bg.clear();
+        }
+        let mut begins = authored as u32;
+        self.spray_live_emitter_count = begins;
+        self.spray_waters = [u32::MAX; beds::MOST_BEDS];
+        self.spray_near.clear();
+        for ((its, near), first) in round.iter().zip(&mut self.spray_waters) {
+            *first = begins;
+            let near = near.iter().map(|near| near.start + begins..near.end + begins);
+            self.spray_near.extend(near);
+            begins += its.places.len() as u32;
+        }
+        self.spray_places = round.into_iter().map(|(its, _)| its.clone()).collect();
     }
 
     /// Number of valid shore emitters currently bound for rendering, after
@@ -877,30 +940,7 @@ impl RenderPass for WaterSimPass {
         };
         self.ocean_fft
             .prepare(ctx.queue, ctx.time_delta.max(0.0), ocean_read && ocean_due);
-        if self.spray_emitters_dirty {
-            let limits = ctx.device.limits();
-            let binding_limit =
-                u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
-            let capacity = (binding_limit / WATER_SPRAY_EMITTER_STRIDE) as usize;
-            let count = self.spray_emitters_pending.len().min(capacity);
-            let packed = &self.spray_emitters_pending[..count];
-            let dummy = [[0.0f32; 4]; 1];
-            let contents = if packed.is_empty() {
-                bytemuck::cast_slice(&dummy)
-            } else {
-                bytemuck::cast_slice(packed)
-            };
-            self.spray_emitters_buf =
-                ctx.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Packed Water Breaker Emitters"),
-                        contents,
-                        usage: wgpu::BufferUsages::STORAGE,
-                    });
-            self.spray_live_emitter_count = count as u32;
-            self.spray_emitters_dirty = false;
-            self.spray_bg.clear();
-        }
+        self.send_spray_emitters(ctx, from.eye);
         let spray_dt = ctx.time_delta.max(0.0);
         for impact in &mut self.spray_impacts {
             impact.age += spray_dt;
@@ -929,7 +969,9 @@ impl RenderPass for WaterSimPass {
                 amount: if spray.enabled { spray.amount } else { 0.0 },
                 size: spray.size,
                 max_distance: spray.max_distance,
-                emitter_count: self.spray_live_emitter_count,
+                emitter_count: self.spray_emitters(),
+                waters: self.spray_waters,
+                share: [spray.emitter_count as f32 / MAX_WATER_SPRAY_EMITTERS as f32; 4],
             }),
         );
         let (center, extent, enabled) = if let Some(map) = self.shore_map.as_ref() {
@@ -1236,7 +1278,9 @@ impl RenderPass for WaterSimPass {
         // fixed-size and keeps running so its state is unchanged when water
         // comes into view.
         let spray_draws = self.spray_settings.enabled
-            && (self.spray_live_emitter_count > 0 || self.spray_live_impact_count > 0);
+            && (self.spray_live_emitter_count > 0
+                || self.spray_live_impact_count > 0
+                || !self.spray_near.is_empty());
         self.screen_active = water_volumes_buf.is_some()
             && (self.reach.surface || self.reach.underwater || spray_draws);
         if !self.screen_active {
@@ -1732,14 +1776,28 @@ impl RenderPass for WaterSimPass {
                                         resource: self.spray_emitters_buf.as_entire_binding(),
                                     },
                                     wgpu::BindGroupEntry {
-                                        binding: 2,
+                                        binding: 15,
                                         resource: wgpu::BindingResource::TextureView(
                                             self.shore_texture.view(),
                                         ),
                                     },
                                     wgpu::BindGroupEntry {
-                                        binding: 3,
+                                        binding: 16,
                                         resource: self.shore_params.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 20,
+                                        resource: atmosphere_buf.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 21,
+                                        resource: wgpu::BindingResource::TextureView(sky_view_tex),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 26,
+                                        resource: wgpu::BindingResource::TextureView(
+                                            self.beds.view(),
+                                        ),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 4,
@@ -1808,9 +1866,12 @@ impl RenderPass for WaterSimPass {
                             multiview_mask: None,
                         });
                     spray_pass.set_bind_group(0, &spray_bg, &[]);
-                    if self.spray_live_emitter_count > 0 {
-                        spray_pass.set_pipeline(&self.spray_breaker_pipeline);
-                        spray_pass.draw(0..6, 0..self.spray_live_emitter_count);
+                    let authored = 0..self.spray_live_emitter_count;
+                    spray_pass.set_pipeline(&self.spray_breaker_pipeline);
+                    for some in std::iter::once(&authored).chain(&self.spray_near) {
+                        if !some.is_empty() {
+                            spray_pass.draw(0..6, some.clone());
+                        }
                     }
                     if self.spray_live_impact_count > 0 {
                         spray_pass.set_pipeline(&self.spray_impact_pipeline);

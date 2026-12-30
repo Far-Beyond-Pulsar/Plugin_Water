@@ -254,11 +254,8 @@ impl Asked {
             return None;
         }
         profiling::profile_scope!("Water::Breakers");
-        Some(Breakers {
-            fields: Breakers::of(depths, cell)?,
-            begins: self.grid.first().map(|first| first as f64 * cell),
-            line,
-        })
+        let begins = self.grid.first().map(|first| first as f64 * cell);
+        Breakers::of(depths, cell, begins, line)
     }
 
     /// The number of its line, after `old`: the same where they have points in

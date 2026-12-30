@@ -9,14 +9,16 @@
 //! here: the time they go by ([`Clock`]), and that they come and go slowly where
 //! a map begins anew.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use glam::{DVec2, DVec3};
 
-use crate::beds::{BedMap, WaterBed, MOST_BEDS, SIDE};
+use crate::beds::{BedMap, MOST_BEDS, SIDE, WaterBed};
 use crate::ocean_fft::OceanSpectrum;
-use crate::shoreline::{self, ShoreTexture, AUTHORED_LAYERS, SHORE_MAP_SIZE};
+use crate::shoreline::{self, AUTHORED_LAYERS, SHORE_MAP_SIZE, ShoreTexture};
+use crate::spray::SprayPlaces;
 
 /// Seconds that breakers take to come or go where their map does.
 const COMES: f32 = 1.5;
@@ -44,18 +46,33 @@ pub struct Breakers {
     pub begins: [f64; 2],
     /// Maps with the same one lie on the same points.
     pub line: u64,
+    /// Where they throw spray.
+    pub(crate) spray: Arc<SprayPlaces>,
 }
 
+/// Points of the fields for each of the depths, along a side.
+const FINER: usize = SHORE_MAP_SIZE as usize / SIDE;
+
 impl Breakers {
-    /// The fields for a map of these depths, `cell` metres from point to point.
-    /// None where it has no coast.
-    pub fn of(depths: &[f32], cell: f64) -> Option<Arc<[[f32; 4]]>> {
+    /// Those over a map of these depths, `cell` metres from point to point, that
+    /// begins at `begins`. None where it has no coast.
+    pub fn of(depths: &[f32], cell: f64, begins: [f64; 2], line: u64) -> Option<Self> {
         let is_land = |depth: &f32| *depth < 0.0;
         if depths.len() != SIDE * SIDE || !depths.iter().any(is_land) || depths.iter().all(is_land)
         {
             return None;
         }
-        Some(shoreline::breakers(depths, SIDE, cell as f32).into())
+        let point = cell / FINER as f64;
+        let elevation = shoreline::finer(depths, SIDE);
+        let fields = shoreline::breakers(&elevation, point as f32);
+        let first = begins.map(|begins| (begins / point).round() as i64);
+        let spray = SprayPlaces::of(&elevation, &fields, first, FINER);
+        Some(Self {
+            fields: fields.into(),
+            begins,
+            line,
+            spray: Arc::new(spray),
+        })
     }
 }
 
@@ -120,7 +137,7 @@ impl Surf {
                 self.layers[layer] = Some(fields.clone());
             }
             let map = &held.map;
-            let at = [0, 1].map(|k| map.at[k] + map.ways[k].dot(eye - map.anchor));
+            let at = map.point(eye);
             let [x, y] = held.breakers.begins;
             *told = GpuSurf {
                 of: [
@@ -134,6 +151,20 @@ impl Surf {
             };
         }
         (told, is_new)
+    }
+
+    /// The spray of the waters that [`prepare`](Self::prepare) told of, in that
+    /// order, and which of its places come within `reach` metres of `eye`.
+    pub fn spray(
+        &self,
+        eye: DVec3,
+        reach: f64,
+    ) -> impl Iterator<Item = (&Arc<SprayPlaces>, Vec<Range<u32>>)> {
+        self.held.iter().map(move |held| {
+            let of = &held.breakers.spray;
+            let reach = reach * held.map.ways[0].length();
+            (of, of.near(held.map.point(eye), reach, FINER))
+        })
     }
 
     fn go_on(&mut self, beds: &[WaterBed], seconds: f32) {

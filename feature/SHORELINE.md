@@ -113,4 +113,13 @@ map's edge may be nearer than the one that the map has.
   them further, so that no trough lays the sand bare behind a crest.
 - **Digging** makes the depths again there, and the breakers with them.
 
-Breaker spray and the terrain's swash are for the authored map only.
+- **They throw spray** where they break (`spray.rs`). The places it comes from are
+  made with the breakers, four for each point where the water is 0.3 to 10 m deep,
+  from the number of that point on the land: a map that goes on with the eye has
+  the same ones. A frame draws those of the 64 m blocks round the eye, as far as
+  `WaterSpraySettings::max_distance`.
+
+Spray of both kinds asks `water_sea` what the wave does at its place. It leaves the
+top of the crest as that comes by, and is lit by the sky and the suns.
+
+The terrain's swash is for the authored map only.

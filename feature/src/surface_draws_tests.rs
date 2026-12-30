@@ -10,10 +10,10 @@ use helio_water_api::{ChangePoint, ChangedSquare, SurfaceVertex};
 use wgpu::util::DeviceExt;
 
 use super::SurfaceDraws;
-use crate::beds::{BedMap, Beds, WaterBed, SIDE};
+use crate::beds::{BedMap, Beds, SIDE, WaterBed};
 use crate::changes::{ChangeMaps, ChangedWater};
 use crate::places::{Extent, From, RoundWater, Shores, WaterPlaces};
-use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
+use crate::shoreline::{AUTHORED_LAYERS, ShoreTexture};
 use crate::surf::{Breakers, GpuClock, Surf};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
@@ -48,6 +48,16 @@ fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
 }
 "#;
 
+/// The middles of the spray's droplets: how far each is before the eye, how white
+/// it is, and by which light.
+const SPRAY_PROBE: &str = r#"
+@fragment
+fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
+    if in.alpha <= 0.02 || length(in.uv) > 0.2 { discard; }
+    return vec4f(1.0, in.view_z, in.alpha, in.light.y);
+}
+"#;
+
 /// What is drawn of the rows.
 enum Draw<'a> {
     /// Flat surfaces, by the written indirect draws.
@@ -58,6 +68,8 @@ enum Draw<'a> {
     /// height, how far the triangle's normal is from the one its vertices
     /// tell, and how much it falls.
     Mesh(&'a [SurfaceVertex], &'a [u32]),
+    /// The spray of the breakers, by [`SPRAY_PROBE`].
+    Spray,
 }
 
 fn lake(x: [f32; 2], z: [f32; 2], rest: f32, color: f32) -> GpuWaterVolume {
@@ -217,12 +229,17 @@ fn render_told(
     what: Draw,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
-    let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
-    let source = format!("{surface}\n{PROBE}");
+    let (surface, mut snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
+    snippets.push(crate::WATER_PICK_SNIPPET);
+    let source = match what {
+        Draw::Spray => format!("{}\n{SPRAY_PROBE}", include_str!("../shaders/spray.wgsl")),
+        _ => format!("{surface}\n{PROBE}"),
+    };
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
     let grid = super::vertex_buffers();
     let (vertex_stage, probe, buffers) = match what {
         Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
+        Draw::Spray => ("vs_breaker", "fs_probe_spray", &[][..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
     };
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -403,10 +420,55 @@ fn render_told(
             view(26, beds.view()),
         ],
     };
+    // The spray of the first water, all that is within 350 m of the eye.
+    let spray = surf.spray(eye, 350.0).next();
+    let (droplets, near) = spray.map_or((vec![[0.0; 4]], Vec::new()), |(its, near)| {
+        (its.places.clone(), near)
+    });
+    let params = crate::GpuWaterSprayParams {
+        amount: 1.0,
+        size: 0.2,
+        max_distance: 350.0,
+        emitter_count: droplets.len() as u32,
+        waters: [0, u32::MAX, u32::MAX, u32::MAX],
+        share: [1.0; 4],
+    };
+    let droplets = storage(bytemuck::cast_slice(&droplets));
+    let params = storage(bytemuck::bytes_of(&params));
+    let no_sky = storage(&[0; 4096]);
+    let sky_view = texture(
+        device,
+        4,
+        1,
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let sky_view = sky_view.create_view(&Default::default());
+    let entries = match what {
+        Draw::Spray => vec![
+            buffer(0, &cameras),
+            buffer(1, &droplets),
+            buffer(5, &volumes),
+            view(6, &displacement),
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+            buffer(8, places),
+            buffer(9, &params),
+            view(11, maps.view()),
+            view(15, shore.view()),
+            buffer(16, &shore_params),
+            buffer(20, &no_sky),
+            view(21, &sky_view),
+            view(26, beds.view()),
+        ],
+        _ => [&both[..], &its_own].concat(),
+    };
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[&both[..], &its_own].concat(),
+        entries: &entries,
     });
 
     let (vertices, indices, index_count) = crate::make_top_grid(device);
@@ -481,6 +543,7 @@ fn render_told(
                 }
             }
             Draw::Mesh(_, indices) => pass.draw(0..indices.len() as u32, 0..1),
+            Draw::Spray => near.iter().for_each(|near| pass.draw(0..6, near.clone())),
         }
     }
     encoder.copy_texture_to_buffer(
@@ -913,7 +976,7 @@ fn a_planets_sea_stands_as_high_as_it_was_told() {
 /// (`helio_water_api::shallow`), on flat water and on a planet's.
 #[test]
 fn waves_calm_down_over_shallow_ground() {
-    use helio_water_api::shallow::{kept, Waves};
+    use helio_water_api::shallow::{Waves, kept};
     let Some(gpu) = gpu() else { return };
     let mut row = low();
     row.shape[2] = 0.0;
@@ -1025,11 +1088,7 @@ fn waves_break_on_a_round_shore() {
             anchor: DVec3::ZERO,
             at: first.map(|first| -first as f64),
             ways: [DVec3::X, DVec3::Z].map(|way| way / CELL),
-            breakers: Breakers::of(&depths, CELL).map(|fields| Breakers {
-                fields,
-                begins: first.map(|first| first as f64 * CELL),
-                line: 0,
-            }),
+            breakers: Breakers::of(&depths, CELL, first.map(|first| first as f64 * CELL), 0),
             depths: depths.into(),
         };
         [WaterBed {
@@ -1038,7 +1097,7 @@ fn waves_break_on_a_round_shore() {
         }]
     };
     let often = 1.43f32;
-    let image = |first: [i64; 2], seconds: f32, high: f32| {
+    let drawn = |first: [i64; 2], seconds: f32, high: f32, what: Draw| {
         let beds = bed(first);
         let phase = often * seconds;
         let told = Told {
@@ -1051,8 +1110,9 @@ fn waves_break_on_a_round_shore() {
             ],
             ..Told::default()
         };
-        render_told(&gpu, &[row], &[round], told, 0.0, Draw::Written).0
+        render_told(&gpu, &[row], &[round], told, 0.0, what).0
     };
+    let image = |first, seconds, high| drawn(first, seconds, high, Draw::Written);
     // How high the surface is at places along the middle of the image.
     let heights = |image: &[[f32; 4]]| -> Vec<(f32, f32)> {
         let to_world = Mat4::from_cols_array(&camera().view_proj).inverse();
@@ -1106,6 +1166,48 @@ fn waves_break_on_a_round_shore() {
     // Without a sea there is nothing to break.
     let calm = heights(&image([-64, -64], 20.0, 0.0));
     assert!(highest(&calm, -90.0, -15.0) < 0.02, "{calm:?}");
+
+    // Spray leaves the crests, and falls where they break.
+    let camera = camera();
+    let [view, proj] = [camera.view, camera.proj].map(|m| Mat4::from_cols_array(&m));
+    let spray = |first: [i64; 2], high: f32| -> Vec<Vec3> {
+        let image = drawn(first, 20.0, high, Draw::Spray);
+        let seen = image.iter().enumerate().filter(|(_, pixel)| pixel[0] > 0.0);
+        seen.map(|(index, pixel)| {
+            let [x, y] = [index as u32 % SIZE, index as u32 / SIZE];
+            let at = [x, y].map(|at| (at as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0);
+            let far = pixel[1];
+            assert!(pixel[3] > 0.5, "unlit: {pixel:?}");
+            let place = Vec3::new(
+                at[0] * far / proj.x_axis.x,
+                -at[1] * far / proj.y_axis.y,
+                -far,
+            );
+            view.inverse().transform_point3(place)
+        })
+        .collect()
+    };
+    let droplets = spray([-64, -64], 0.6);
+    assert!(droplets.len() > 40, "{}", droplets.len());
+    for at in &droplets {
+        let over = at.y - rest(at.truncate().extend(0.0).x.hypot(at.z));
+        assert!((-0.5..4.0).contains(&over), "{at} is {over} above the sea");
+        assert!(
+            (-62.0..0.0).contains(&at.z),
+            "{at} is not where waves break"
+        );
+    }
+    // Its places are the land's too.
+    let moved = spray([-48, -72], 0.6);
+    let [was, is] = [&droplets, &moved].map(|droplets| {
+        let near = droplets
+            .iter()
+            .filter(|at| at.z < -20.0 && at.x.abs() < 10.0);
+        near.count()
+    });
+    // (Two droplets in one pixel are one, or not, by the last bit of a place.)
+    assert!(was > 10 && was.abs_diff(is) <= 2, "{was} and {is}");
+    assert!(spray([-64, -64], 0.0).is_empty());
 }
 
 /// The draws are indirect, so on DX12 `vs_main` would find 0 in

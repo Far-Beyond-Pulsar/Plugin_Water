@@ -117,13 +117,12 @@ fn fields(elevation: &[f32], dx: f32, dz: f32) -> (Vec<[f32; 4]>, Vec<[f32; 4]>)
     (shore, travel)
 }
 
-/// [`crate::surf::Breakers::fields`] for a map of `side` x `side` depths, `cell`
-/// metres apart.
-pub(crate) fn breakers(depths: &[f32], side: usize, cell: f32) -> Vec<[f32; 4]> {
+/// The ground's elevation above the water at the points of the fields, from a map
+/// of `side` x `side` depths.
+pub(crate) fn finer(depths: &[f32], side: usize) -> Vec<f32> {
     let finer = N / side;
-    let dx = cell / finer as f32;
     let last = side - 1;
-    let elevation: Vec<f32> = (0..COUNT)
+    (0..COUNT)
         .map(|index| {
             let along = [index % N, index / N].map(|at| {
                 let at = ((at as f32 + 0.5) / finer as f32 - 0.5).clamp(0.0, last as f32);
@@ -138,8 +137,13 @@ pub(crate) fn breakers(depths: &[f32], side: usize, cell: f32) -> Vec<[f32; 4]> 
             let (a, b) = (row(y), row(y + 1));
             -(a + (b - a) * fy)
         })
-        .collect();
-    let (shore, travel) = fields(&elevation, dx, dx);
+        .collect()
+}
+
+/// [`crate::surf::Breakers::fields`] over ground of this `elevation`, its points
+/// `dx` metres apart.
+pub(crate) fn breakers(elevation: &[f32], dx: f32) -> Vec<[f32; 4]> {
+    let (shore, travel) = fields(elevation, dx, dx);
     (0..COUNT)
         .map(|index| {
             let ([height, coast, gx, gz], [time, x, z, shoal]) = (shore[index], travel[index]);

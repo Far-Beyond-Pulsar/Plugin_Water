@@ -1409,7 +1409,7 @@ impl WaterSimPass {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 2,
+                    binding: 15,
                     visibility: wgpu::ShaderStages::VERTEX,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -1419,7 +1419,7 @@ impl WaterSimPass {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 3,
+                    binding: 16,
                     visibility: wgpu::ShaderStages::VERTEX,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -1480,7 +1480,7 @@ impl WaterSimPass {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(16),
+                        min_binding_size: wgpu::BufferSize::new(48),
                     },
                     count: None,
                 },
@@ -1504,6 +1504,36 @@ impl WaterSimPass {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 26,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 20,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let spray_shader = helio_core::shader::module_with(
@@ -1515,6 +1545,9 @@ impl WaterSimPass {
                 crate::WATER_PLACE_SNIPPET,
                 crate::WATER_CHANGE_SNIPPET,
                 crate::WATER_PICK_SNIPPET,
+                WATER_SHORE_SNIPPET,
+                helio_frame_api::lighting::sky::SKY_SNIPPET,
+                WATER_SKY_SNIPPET,
             ],
         );
         let spray_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1589,6 +1622,8 @@ impl WaterSimPass {
                 size: 1.0,
                 max_distance: 350.0,
                 emitter_count: 0,
+                waters: [u32::MAX; crate::beds::MOST_BEDS],
+                share: [1.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -1822,6 +1857,9 @@ impl WaterSimPass {
             spray_emitters_pending: Vec::new(),
             spray_emitters_dirty: false,
             spray_live_emitter_count: 0,
+            spray_places: Vec::new(),
+            spray_waters: [u32::MAX; crate::beds::MOST_BEDS],
+            spray_near: Vec::new(),
             spray_settings: crate::WaterSpraySettings::default(),
             caustics_size,
             spray_impacts: std::collections::VecDeque::new(),

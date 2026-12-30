@@ -51,12 +51,15 @@ pub struct BedMap {
 }
 
 impl BedMap {
+    /// Where a place in the world is in the map.
+    pub(crate) fn point(&self, place: DVec3) -> [f64; 2] {
+        [0, 1].map(|k| self.at[k] + self.ways[k].dot(place - self.anchor))
+    }
+
     /// From the frame's space to its points: `xyz` and what is added.
     pub(crate) fn rows(&self, origin: DVec3) -> [[f32; 4]; 2] {
-        [0, 1].map(|k| {
-            let begins = self.at[k] + self.ways[k].dot(origin - self.anchor);
-            self.ways[k].as_vec3().extend(begins as f32).to_array()
-        })
+        let begins = self.point(origin);
+        [0, 1].map(|k| self.ways[k].as_vec3().extend(begins[k] as f32).to_array())
     }
 }
 

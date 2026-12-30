@@ -11,6 +11,8 @@ struct ShoreWave {
     direction: vec2f,
     first_train: vec4f, // amplitude, k, omega, phase
     residual: f32,
+    // How much of the first train's crest breaks there.
+    breaking: f32,
 }
 
 const WATER_GEOMETRIC_PATCH_SIZES: array<f32, 3> = array(600.0, 85.0, 12.0);
@@ -301,7 +303,7 @@ fn water_sea(world_xz: vec2f) -> WaterSea {
 
 /// Shallow-water trains on the travel time and depth of the shore.
 fn shore_wave(surf: Surf) -> ShoreWave {
-    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0);
+    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0, 0.0);
     if surf.share <= 1e-4 { return result; }
     let depth = surf.depth;
     let dir = surf.way;
@@ -360,6 +362,7 @@ fn shore_wave(surf: Surf) -> ShoreWave {
             // the analytic foam-age envelope within [0, 2π).
             let phase_wrapped = phase - floor(phase / (2.0 * HELIO_PI)) * (2.0 * HELIO_PI);
             result.direction = dir;
+            result.breaking = breaking * select(mix(0.5, 1.1, surf.lump), 1.0, surf.lump < 0.0);
             result.first_train = vec4f(amplitude, k, omega, phase);
             result.residual = smoothstep(0.18, 0.4, relative_height)
                 * (0.3 + 0.45 * exp(-phase_wrapped * 0.4));
@@ -378,7 +381,12 @@ fn shore_wave(surf: Surf) -> ShoreWave {
 /// shore-wave displacement. The capillary band is intentionally omitted.
 fn water_geometric_displacement(world_xz: vec2f, cell_size: f32, force_lod0: bool) -> vec3f {
     let sea = water_sea(world_xz);
-    var displacement = sea.wave.displacement;
+    return sea.wave.displacement + water_wind_displacement(world_xz, sea.damp, cell_size, force_lod0);
+}
+
+/// Of that, what the spectrum makes, damped by `damp` (`WaterSea::damp`).
+fn water_wind_displacement(world_xz: vec2f, damp: vec4f, cell_size: f32, force_lod0: bool) -> vec3f {
+    var displacement = vec3f(0.0);
     for (var i = 0u; i < 3u; i++) {
         let patch_size = WATER_GEOMETRIC_PATCH_SIZES[i];
         let uv = fract((world_xz + water.phase[i]) / patch_size);
@@ -387,7 +395,7 @@ fn water_geometric_displacement(world_xz: vec2f, cell_size: f32, force_lod0: boo
             lod = max(log2(max(cell_size, 1e-4) * 256.0 / patch_size) + 1.0, 0.0);
         }
         displacement += textureSampleLevel(ocean_displacement, water_samp, uv, i32(i), lod).xyz
-            * sea.damp[i];
+            * damp[i];
     }
     return displacement;
 }

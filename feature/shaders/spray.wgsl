@@ -3,14 +3,27 @@
 //!use water_place
 //!use water_change
 //!use water_pick
+//!use water_shore_surface
+//!use frame_sky
+//!use water_sky
 
-// Camera-facing breaker spray and impact droplets. Shore emitters are a
-// deterministic packed set over the authored map; each vertex evaluates the
-// same travel-time phase and breaking envelope as surface.wgsl. No per-frame
+// Camera-facing breaker spray and impact droplets. The places that throw spray
+// are fixed ones where waves break (`spray.rs`), over the authored map and over
+// the maps of round waters. Each vertex asks what the waves do there
+// (`water_sea`), so spray leaves the crest that the surface draws. No per-frame
 // CPU emitter simulation is required.
 
-struct ShoreParams { center_extent: vec4f, state: vec4f }
-struct SprayParams { amount: f32, size: f32, max_distance: f32, emitter_count: u32 }
+struct SprayParams {
+    amount: f32,
+    size: f32,
+    max_distance: f32,
+    emitter_count: u32,
+    // The first emitter of each water of `WaterPlaces::surf`; those before are
+    // of the authored map.
+    waters: vec4<u32>,
+    // x = the share of those waters' emitters that throw any.
+    share: vec4f,
+}
 struct Impact { position_age: vec4f, radius_strength: vec4f }
 struct SprayEmitter { position_seed: vec4f }
 struct VertexOutput {
@@ -19,183 +32,153 @@ struct VertexOutput {
     @location(1) alpha: f32,
     @location(2) seed: f32,
     @location(3) view_z: f32,
+    @location(4) light: vec3f,
 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<storage, read> spray_emitters: array<SprayEmitter>;
-@group(0) @binding(2) var shore_fields: texture_2d_array<f32>;
-@group(0) @binding(3) var<uniform> shore_params: ShoreParams;
 @group(0) @binding(4) var<storage, read> impacts: array<Impact>;
 @group(0) @binding(5) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(6) var ocean_displacement: texture_2d_array<f32>;
-@group(0) @binding(7) var ocean_sampler: sampler;
+@group(0) @binding(7) var water_samp: sampler;
 @group(0) @binding(8) var<uniform> ocean_phase: WaterPlaces;
 @group(0) @binding(9) var<uniform> spray_params: SprayParams;
 @group(0) @binding(10) var scene_depth: texture_depth_2d;
 @group(0) @binding(11) var water_changes: texture_2d_array<f32>;
+@group(0) @binding(20) var<uniform> sky_frame: SkyFrame;
+@group(0) @binding(21) var sky_view_lut: texture_2d<f32>;
+fn water_sky_lut(uv: vec2f) -> vec3f {
+    return textureSampleLevel(sky_view_lut, water_samp, uv, 0.0).rgb;
+}
 
 const PI: f32 = 3.141592653589793;
-const PATCHES: array<f32, 3> = array<f32, 3>(600.0, 85.0, 12.0);
 
-fn hash21(p: vec2f) -> f32 {
-    var h = fract(p * vec2f(0.1031, 0.1030));
-    h += dot(h, h.yx + 33.33);
-    return fract((h.x + h.y) * h.x);
-}
-
-fn value_noise(p: vec2f) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash21(i), hash21(i + vec2f(1.0, 0.0)), u.x),
-               mix(hash21(i + vec2f(0.0, 1.0)), hash21(i + vec2f(1.0, 1.0)), u.x), u.y);
-}
-
-fn shore_sample(world_xz: vec2f, layer: i32) -> vec4f {
-    let extent = max(shore_params.center_extent.zw, vec2f(1e-3));
-    let uv = (world_xz - shore_params.center_extent.xy) / extent + vec2f(0.5);
-    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) {
-        return select(vec4f(0.0, 1e6, 0.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0), layer == 1);
+/// The light that droplets round `point` scatter to the eye: the sky's from all
+/// sides, and the suns', the most of it onward.
+fn spray_light(point: vec3f, sun_dir: vec3f) -> vec3f {
+    water_up_here = water_up(point);
+    let from_eye = point - cameras[0].position_near.xyz;
+    if water_is_round() { water_from_eye = from_eye * 0.001; }
+    let ray = normalize(from_eye);
+    var light = water_sky_ambient(sun_dir);
+    let has_sky = sky_frame.planet.w >= 0.5;
+    let count = select(1u, sky_frame.directional_light_count.x, has_sky);
+    for (var i = 0u; i < count; i++) {
+        let to_sun = select(sun_dir, sky_frame.directional_lights[i * 3u].xyz, has_sky);
+        light += water_sun_radiance(to_sun) * (0.5 + 0.5 * pow(max(dot(ray, to_sun), 0.0), 4.0));
     }
-    let size = vec2f(textureDimensions(shore_fields, 0));
-    let p = uv * size - vec2f(0.5);
-    let base = vec2i(floor(p));
-    let f = fract(p);
-    let hi = vec2i(size) - vec2i(1);
-    let p00 = clamp(base, vec2i(0), hi);
-    let p10 = clamp(base + vec2i(1, 0), vec2i(0), hi);
-    let p01 = clamp(base + vec2i(0, 1), vec2i(0), hi);
-    let p11 = clamp(base + vec2i(1), vec2i(0), hi);
-    return mix(mix(textureLoad(shore_fields, p00, layer, 0), textureLoad(shore_fields, p10, layer, 0), f.x),
-               mix(textureLoad(shore_fields, p01, layer, 0), textureLoad(shore_fields, p11, layer, 0), f.x), f.y);
+    return light;
+}
+
+/// Where an emitter of the breakers of `surf` is on the map of the water at hand:
+/// at the point `at` of their depths. (The map lies on a ball, and tells only how
+/// far along its two ways a place is: from the place under the eye it goes there
+/// in steps, each of which misses by as much as the ball bends over it.)
+fn spray_place(surf: WaterSurf, at: vec2f) -> vec2f {
+    var xz = vec2f(0.0);
+    for (var i = 0; i < 3; i++) {
+        let place = water_out(xz, 0.0);
+        let turn = water_turn(xz);
+        // The two ways along the water there.
+        let x = (surf.points[0].xyz * turn).xz;
+        let y = (surf.points[1].xyz * turn).xz;
+        let left = at - vec2f(dot(surf.points[0], vec4f(place, 1.0)), dot(surf.points[1], vec4f(place, 1.0)));
+        let det = x.x * y.y - x.y * y.x;
+        if abs(det) < 1e-12 { return xz; }
+        xz += vec2f(left.x * y.y - left.y * x.y, left.y * x.x - left.x * y.x) / det;
+    }
+    return xz;
+}
+
+/// The volume whose breakers `surf` has, or `WATER_MAX_VOLUMES`.
+fn spray_volume(surf: WaterSurf) -> u32 {
+    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
+        if water_volume_holds(volumes[i]) && volumes[i].glow_source.w == surf.row.x { return i; }
+    }
+    return WATER_MAX_VOLUMES;
 }
 
 fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     var out: VertexOutput;
     out.position = vec4f(2.0, 2.0, 2.0, 1.0);
-    out.uv = vec2f(0.0);
-    out.alpha = 0.0;
-    out.seed = 0.0;
-    out.view_z = 0.0;
-    if shore_params.state.x < 0.5 || arrayLength(&volumes) == 0u || spray_params.amount <= 0.0
+    if arrayLength(&volumes) == 0u || spray_params.amount <= 0.0
         || instance >= spray_params.emitter_count || instance >= arrayLength(&spray_emitters) { return out; }
     let emitter = spray_emitters[instance].position_seed;
-    let seed = f32(instance) + 11.0;
-    let world_xz = shore_params.center_extent.xy + emitter.xy;
-    let to_eye = world_xz - cameras[0].position_near.xz;
-    let dist = length(to_eye);
-    if dist > spray_params.max_distance { return out; }
+    var its = -1;
+    for (var i = 0; i < 4; i++) {
+        if instance >= spray_params.waters[i] { its = i; }
+    }
     // The water this emitter breaks on: none, no spray.
-    let under = water_volume_covering(world_xz);
-    if under >= WATER_MAX_VOLUMES { return out; }
-    let shore = shore_sample(world_xz, 0);
-    let travel = shore_sample(world_xz, 1);
-    let depth = max(-shore.x, 0.0);
-    if depth < 0.3 || depth > 3.2 || shore.y > 150.0 { return out; }
-    let env = (1.0 - smoothstep(70.0, 180.0, shore.y))
-            * smoothstep(0.35, 0.8, length(shore.zw))
-            * smoothstep(0.0, 0.5, depth);
-    let has_front = dot(travel.yz, travel.yz) > 0.25;
-    if env < 1e-4 || !has_front { return out; }
-    let dir = normalize(travel.yz);
-    let shoal = max(travel.w, 0.05);
-    let celerity = sqrt(9.81 * clamp(depth, 0.3, 14.0));
-    let phase_noise = value_noise(world_xz * 0.0042) * 9.0 + value_noise(world_xz * 0.011 + vec2f(7.0)) * 2.5;
-    let group = 0.45 + 0.55 * value_noise(world_xz * 0.004
-        + vec2f(shore_params.state.y * 0.021, -shore_params.state.y * 0.017));
-    let swell_dir = vec2f(-0.9396926, -0.3420201);
-    let exposure = mix(0.25, 1.0, smoothstep(-0.3, 0.7, dot(dir, swell_dir)));
+    var under = WATER_MAX_VOLUMES;
+    var world_xz = shore_params.center_extent.xy + emitter.xy;
+    if its < 0 {
+        if shore_params.state.x < 0.5 { return out; }
+        under = water_volume_covering(world_xz);
+        if under >= WATER_MAX_VOLUMES { return out; }
+        water_take(volumes[under]);
+    } else {
+        if fract(emitter.z * 97.0) >= spray_params.share.x { return out; }
+        let surf = ocean_phase.surf[its];
+        if distance(emitter.xy, surf.about.xy) * surf.row.z > spray_params.max_distance { return out; }
+        under = spray_volume(surf);
+        if under >= WATER_MAX_VOLUMES { return out; }
+        water_take(volumes[under]);
+        world_xz = spray_place(surf, emitter.xy);
+    }
+    let dist = distance(water_out(world_xz, 0.0), cameras[0].position_near.xyz);
+    if dist > spray_params.max_distance { return out; }
 
-    var height = volumes[under].bounds_max.w;
-    let cell_size = max(max(shore_params.center_extent.z, shore_params.center_extent.w) / 512.0, 1e-4);
-    for (var band = 0u; band < 3u; band++) {
-        let damp = select(1.0, smoothstep(2.0, 26.0, depth), band == 0u)
-                 * select(1.0, smoothstep(0.0, 2.0, depth) * mix(0.55, 1.0, smoothstep(0.0, 10.0, depth)), band > 0u);
-        let spectrum_uv = fract((world_xz + ocean_phase.patches[band].xy) / PATCHES[band]);
-        let lod = max(log2(max(cell_size, 1e-4) * 256.0 / PATCHES[band]) + 1.0, 0.0);
-        height += textureSampleLevel(ocean_displacement, ocean_sampler, spectrum_uv, i32(band), lod).y * damp;
-    }
-    // What was done to the water moves its waves with it.
-    height += water_change(world_xz).height;
-    var strength = 0.0;
-    var main_amplitude = 0.0;
-    var main_omega = 0.0;
-    var main_k = 0.0;
-    var main_phase = 0.0;
-    var shore_height = 0.0;
-    var shore_horizontal = vec2f(0.0);
-    var compression = 0.82;
-    for (var train = 0u; train < 2u; train++) {
-        let lambda = 30.0 * select(1.0, 0.61, train == 1u);
-        let omega = sqrt(9.81 * 2.0 * PI / lambda);
-        let k = omega / celerity;
-        let amp_scale = select(1.0, 0.45, train == 1u);
-        let cap = (0.42 * depth + 0.14) * select(1.0, 0.5, train == 1u);
-        let amplitude = min(0.55 * amp_scale * env * exposure * shoal * group, cap)
-            * clamp((shore_params.state.x - 0.5) * 2.0, 0.0, 1.0);
-        let phase = omega * (travel.x + shore_params.state.y) + phase_noise * select(1.0, 1.37, train == 1u) + f32(train) * 2.1;
-        let c = 0.5 + 0.5 * cos(phase);
-        let s = sin(phase);
-        let cp = pow(max(c, 1e-4), 0.6);
-        let relative_height = amplitude / max(depth, 0.05);
-        let cycle = floor((phase + PI) / (2.0 * PI));
-        let early = value_noise(world_xz * 0.03 + vec2f(cycle * 7.3, cycle * 3.1 + f32(train) * 31.0));
-        let breaking = smoothstep(0.12 + 0.14 * early, 0.3 + 0.2 * early, relative_height);
-        strength = max(strength, breaking * smoothstep(0.08, 0.35, amplitude));
-        var pitch = 0.0;
-        if train == 0u {
-            pitch = 2.0 * amplitude * smoothstep(0.16, 0.28, relative_height)
-                * (1.0 - smoothstep(0.4, 0.6, relative_height));
-        }
-        pitch = min(pitch, 0.35 / (1.08 * max(k, 1e-4)));
-        compression -= 1.08 * pitch * k;
-        let qak = min(compression, amplitude * k * 8.0);
-        compression -= qak;
-        shore_height += amplitude * (2.0 * cp * c - 0.78);
-        let c5 = c * c * c * c * c;
-        let horizontal = (qak / max(k, 1e-4)) * s + pitch * c5 * c;
-        shore_horizontal += dir * horizontal;
-        if train == 0u {
-            main_amplitude = amplitude;
-            main_omega = omega;
-            main_k = k;
-            main_phase = phase;
-        }
-    }
-    height += shore_height;
+    // What the wave there does, and when its crest came by.
+    let sea = water_sea(world_xz);
+    if sea.depth < 0.3 || sea.wave.breaking <= 0.0 { return out; }
+    let amplitude = sea.wave.first_train.x;
+    let omega = sea.wave.first_train.z;
+    let phase = sea.wave.first_train.w;
+    let strength = sea.wave.breaking * smoothstep(0.08, 0.35, amplitude);
     if strength <= 0.01 { return out; }
     let random_a = emitter.z;
     let random_b = emitter.w;
-    let psi = atan2(sin(main_phase + PI), cos(main_phase + PI));
-    let age = psi / max(main_omega, 1e-3) - random_a * 0.3;
+    let age = atan2(sin(phase), cos(phase)) / max(omega, 1e-3) - random_a * 0.3;
     let life = 0.9 + 1.5 * random_b;
     if age < 0.0 || age > life { return out; }
+
+    // It leaves the top of the crest, and goes on slower than the wave.
+    let wind = water_wind_displacement(world_xz, sea.damp, 0.0, true).y + water_change(world_xz).height;
+    let crest = wind + SPRAY_CREST * amplitude;
+    let dir = sea.wave.direction;
     let drag = 1.7;
     let gravity = 9.81;
     let ex = (1.0 - exp(-drag * age)) / drag;
-    let celerity_wave = main_omega / max(main_k, 1e-4);
+    let celerity = omega / max(sea.wave.first_train.y, 1e-4);
     let side = vec2f(-dir.y, dir.x) * (fract(random_a * 31.7) - 0.5) * 1.6;
-    let xz = world_xz + side + dir * celerity_wave * (0.25 + 0.45 * fract(random_b * 17.3)) * ex;
-    let vy = (1.2 + 3.2 * fract(random_a * 7.9)) * sqrt(max(main_amplitude, 0.0));
-    let y = height + 1.1 * main_amplitude + (vy + gravity / drag) * ex - gravity * age / drag;
+    let xz = world_xz + side + dir * celerity * (0.25 + 0.45 * fract(random_b * 17.3)) * ex;
+    let vy = (1.2 + 3.2 * fract(random_a * 7.9)) * sqrt(max(amplitude, 0.0));
+    let y = crest + (vy + gravity / drag) * ex - gravity * age / drag;
+    // How high the water stands where it left.
+    let height = wind + sea.wave.displacement.y;
     if y < height - 0.3 { return out; }
 
     let quad = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0));
     let q = quad[vertex % 6u];
-    let size = (0.1 + 0.6 * age) * (0.6 + 0.8 * fract(random_b * 5.3)) * spray_params.size * sqrt(max(main_amplitude / 0.5, 0.0));
-    let world_pos = vec3f(xz.x + shore_horizontal.x, y, xz.y + shore_horizontal.y);
+    let size = (0.1 + 0.6 * age) * (0.6 + 0.8 * fract(random_b * 5.3)) * spray_params.size * sqrt(max(amplitude / 0.5, 0.0));
+    let world_pos = water_out(xz, y);
     let view_pos = cameras[0].view * vec4f(world_pos, 1.0);
     let billboard = view_pos + vec4f(q * size, 0.0, 0.0);
     out.position = cameras[0].proj * billboard;
     out.uv = q;
     out.seed = random_a;
     out.view_z = -view_pos.z;
+    out.light = spray_light(world_pos, normalize(volumes[under].sun_direction.xyz));
     out.alpha = strength * spray_params.amount * smoothstep(0.0, 0.12, age) * pow(1.0 - age / life, 1.5)
         * smoothstep(-0.3, 0.2, y - height)
         * (1.0 - smoothstep(spray_params.max_distance * 0.7, spray_params.max_distance, dist))
         * smoothstep(2.5, 10.0, out.view_z);
     return out;
 }
+
+/// How high the top of a crest stands above the rest, of its amplitude
+/// (`shore_wave`, where the phase is 0).
+const SPRAY_CREST: f32 = 1.22;
 
 @vertex
 fn vs_breaker(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
@@ -232,7 +215,11 @@ fn vs_impact(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     if y < e.position_age.y - 0.2 { return out; }
     let q = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0))[vertex % 6u];
     let size = (0.05 + 0.25 * age) * (0.5 + r2) * spray_params.size;
-    let view_pos = cameras[0].view * vec4f(xz.x, y, xz.y, 1.0);
+    let world_pos = vec3f(xz.x, y, xz.y);
+    let view_pos = cameras[0].view * vec4f(world_pos, 1.0);
+    let first = volumes[0];
+    water_take(first);
+    out.light = spray_light(world_pos, normalize(first.sun_direction.xyz));
     out.position = cameras[0].proj * (view_pos + vec4f(q * size, 0.0, 0.0));
     out.uv = q; out.seed = r1; out.view_z = -view_pos.z;
     out.alpha = spray_params.amount * 0.6 * smoothstep(0.0, 0.05, age) * pow(1.0 - age / life, 1.5)
@@ -258,5 +245,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let scene_z = -((cameras[0].view * vec4f(scene_pos, 1.0)).z);
         alpha *= smoothstep(0.0, 0.8, scene_z - in.view_z);
     }
-    return vec4f(vec3f(0.9, 0.96, 1.0) * alpha, alpha);
+    return vec4f(vec3f(0.9, 0.96, 1.0) * in.light * alpha, alpha);
 }

@@ -35,7 +35,6 @@ fn the_water_shaders_validate_with_the_volume_row() {
             "change_maps.wgsl",
             include_str!("../shaders/change_maps.wgsl"),
         ),
-        ("spray.wgsl", include_str!("../shaders/spray.wgsl")),
         (
             "surface_draws.wgsl",
             include_str!("../shaders/surface_draws.wgsl"),
@@ -43,6 +42,13 @@ fn the_water_shaders_validate_with_the_volume_row() {
     ] {
         validate(name, text, &volume_only);
     }
+    let mut with_waves = volume_only.to_vec();
+    with_waves.extend([WATER_SHORE_SNIPPET, atmosphere, WATER_SKY_SNIPPET]);
+    validate(
+        "spray.wgsl",
+        include_str!("../shaders/spray.wgsl"),
+        &with_waves,
+    );
     let mut with_sun = volume_only.to_vec();
     with_sun.extend([atmosphere, WATER_SKY_SNIPPET, WATER_CAUSTIC_SNIPPET]);
     validate(

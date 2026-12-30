@@ -18,11 +18,7 @@ fn map(first: [i64; 2]) -> BedMap {
         anchor: DVec3::ZERO,
         at: first.map(|first| -first as f64),
         ways: [DVec3::X, DVec3::Z].map(|way| way / CELL),
-        breakers: Breakers::of(&depths, CELL).map(|fields| Breakers {
-            fields,
-            begins: first.map(|first| first as f64 * CELL),
-            line: 0,
-        }),
+        breakers: Breakers::of(&depths, CELL, first.map(|first| first as f64 * CELL), 0),
         depths: depths.into(),
     }
 }
@@ -85,8 +81,8 @@ fn breakers_stay_where_they_are_as_the_map_goes_on() {
 
 #[test]
 fn a_map_without_a_coast_has_no_breakers() {
-    assert!(Breakers::of(&[3.0; SIDE * SIDE], CELL).is_none());
-    assert!(Breakers::of(&[-3.0; SIDE * SIDE], CELL).is_none());
+    assert!(Breakers::of(&[3.0; SIDE * SIDE], CELL, [0.0; 2], 0).is_none());
+    assert!(Breakers::of(&[-3.0; SIDE * SIDE], CELL, [0.0; 2], 0).is_none());
 }
 
 /// Breakers come slowly, are changed at once where their points stay, and go
