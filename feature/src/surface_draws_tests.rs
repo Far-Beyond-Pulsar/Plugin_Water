@@ -10,10 +10,10 @@ use helio_water_api::{ChangePoint, ChangedSquare, SurfaceVertex};
 use wgpu::util::DeviceExt;
 
 use super::SurfaceDraws;
-use crate::beds::{BedMap, Beds, SIDE, WaterBed};
+use crate::beds::{BedMap, Beds, WaterBed, SIDE};
 use crate::changes::{ChangeMaps, ChangedWater};
 use crate::places::{Extent, From, RoundWater, Shores, WaterPlaces};
-use crate::shoreline::{AUTHORED_LAYERS, ShoreTexture};
+use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
 use crate::surf::{Breakers, GpuClock, Surf};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
@@ -976,7 +976,7 @@ fn a_planets_sea_stands_as_high_as_it_was_told() {
 /// (`helio_water_api::shallow`), on flat water and on a planet's.
 #[test]
 fn waves_calm_down_over_shallow_ground() {
-    use helio_water_api::shallow::{Waves, kept};
+    use helio_water_api::shallow::{kept, Waves};
     let Some(gpu) = gpu() else { return };
     let mut row = low();
     row.shape[2] = 0.0;

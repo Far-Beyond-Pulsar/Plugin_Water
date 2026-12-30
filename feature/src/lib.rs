@@ -663,7 +663,9 @@ impl WaterSimPass {
         self.spray_near.clear();
         for ((its, near), first) in round.iter().zip(&mut self.spray_waters) {
             *first = begins;
-            let near = near.iter().map(|near| near.start + begins..near.end + begins);
+            let near = near
+                .iter()
+                .map(|near| near.start + begins..near.end + begins);
             self.spray_near.extend(near);
             begins += its.places.len() as u32;
         }

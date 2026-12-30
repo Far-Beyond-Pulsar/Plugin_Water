@@ -15,9 +15,9 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::{DVec2, DVec3};
 
-use crate::beds::{BedMap, MOST_BEDS, SIDE, WaterBed};
+use crate::beds::{BedMap, WaterBed, MOST_BEDS, SIDE};
 use crate::ocean_fft::OceanSpectrum;
-use crate::shoreline::{self, AUTHORED_LAYERS, SHORE_MAP_SIZE, ShoreTexture};
+use crate::shoreline::{self, ShoreTexture, AUTHORED_LAYERS, SHORE_MAP_SIZE};
 use crate::spray::SprayPlaces;
 
 /// Seconds that breakers take to come or go where their map does.

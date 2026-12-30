@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
 use glam::DVec3;
+use helio_pass_water_sim::beds::{BedMap, WaterBed, LEVELS, MOST_BEDS, SIDE};
 use helio_pass_water_sim::Breakers;
-use helio_pass_water_sim::beds::{BedMap, LEVELS, MOST_BEDS, SIDE, WaterBed};
 use pulsar_liquids::Surface;
 use pulsar_scenedb::phase::SimulateA;
 use pulsar_scenedb::{Entity, Subsystem, World};
@@ -16,7 +16,7 @@ use pulsar_solids::map::{Grid, Land};
 use pulsar_solids::{PlacedSource, Region};
 
 use super::{Area, Ground};
-use crate::waters::{Place, placed};
+use crate::waters::{placed, Place};
 
 /// Metres from one point of each map to the next: they are 1 and 8 km wide. From
 /// further off than those reach, a wave of 5 m is about a pixel high.
@@ -551,7 +551,7 @@ pub fn publish_beds(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{Coast, at_the_coast};
+    use super::super::tests::{at_the_coast, Coast};
     use super::*;
     use std::sync::atomic::Ordering;
 
