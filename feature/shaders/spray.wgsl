@@ -192,14 +192,17 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     let ex = (1.0 - exp(-drag * age)) / drag;
     let k = max(sea.wave.first_train.y, 1e-4);
     let celerity = omega / k;
-    let lip = shore_pitch(amplitude, amplitude / max(sea.depth, 0.05), k);
+    // (Where the crest curls, it is the lip that throws spray, wherever that is.)
+    let curls = shore_curls(sea.wave, 0.0);
+    let thrown = shore_curl_at(sea.wave, curls, SHORE_LIP);
+    let lip = shore_pitch(amplitude, amplitude / max(sea.depth, 0.05), k) + thrown.x;
     let side = vec2f(-dir.y, dir.x) * (fract(random_a * 31.7) - 0.5) * 1.6;
     let xz = world_xz + side + dir * (lip + celerity * (0.8 + 0.4 * fract(random_b * 17.3)) * ex);
     let throws = fract(random_a * 7.9);
     let vy = (0.8 + 5.0 * throws * throws) * sqrt(max(amplitude, 0.0));
-    let y = crest + (vy + gravity / drag) * ex - gravity * age / drag;
+    let y = crest + thrown.y + (vy + gravity / drag) * ex - gravity * age / drag;
     // How high the water stands where it left.
-    let height = wind + sea.wave.displacement.y;
+    let height = wind + max(sea.wave.displacement.y + thrown.y, min(sea.wave.displacement.y, 0.0));
     if y < height - 0.3 { return out; }
 
     let quad = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0));

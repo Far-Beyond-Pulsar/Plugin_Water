@@ -10,6 +10,12 @@ struct ShoreWave {
     residual: f32,
     // How much of the first train's crest breaks there.
     breaking: f32,
+    // How far its crest has thrown its lip: 1 where that falls in, and on past it.
+    curl: f32,
+    // How far apart its points lie, of what they are in still water.
+    drawn_out: f32,
+    // 0 to 1: how early this crest breaks here, among others.
+    early: f32,
 }
 
 const WATER_GEOMETRIC_PATCH_SIZES: array<f32, 3> = array(600.0, 85.0, 12.0);
@@ -100,7 +106,19 @@ fn water_sea(world_xz: vec2f) -> WaterSea {
     surf.depth = depth;
     surf.edge = smoothstep(0.0, 0.6, depth);
     surf.share *= water_calm * surf.edge;
-    return WaterSea(depth, calm * kept, shore_wave(surf));
+    var wave = shore_wave(surf);
+    // (The authored shores have the waves of their reference: no curls.)
+    if wave.first_train.x > SHORE_CURLS_FROM {
+        // How far a crest has curled goes by the depth where it is, not here: the
+        // whole of its front does the same.
+        let behind = clamp(shore_phase(wave), -2.4, 0.75) / wave.first_train.y;
+        let crest = water_bed_depth(vec4f(water_out(world_xz + wave.direction * behind, 0.0), 1.0));
+        let begins = 0.2 + 0.1 * wave.early;
+        wave.curl = max((wave.first_train.x / max(crest, 0.05) - begins) / SHORE_CURL_TAKES, 0.0);
+        // The lip is clear water until it falls in.
+        wave.foam *= 1.0 - 0.7 * smoothstep(0.0, 0.3, wave.curl) * (1.0 - smoothstep(0.7, 1.1, wave.curl));
+    }
+    return WaterSea(depth, calm * kept, wave);
 }
 
 /// How far the crest of a breaker leans out before its place, m.
@@ -112,7 +130,7 @@ fn shore_pitch(amplitude: f32, relative_height: f32, k: f32) -> f32 {
 
 /// Shallow-water trains on the travel time and depth of the shore.
 fn shore_wave(surf: Surf) -> ShoreWave {
-    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0, 0.0);
+    var result = ShoreWave(vec3f(0.0), vec2f(0.0), 0.0, vec2f(0.0), vec4f(0.0), 0.0, 0.0, 0.0, 1.0, 0.0);
     if surf.share <= 1e-4 { return result; }
     let depth = surf.depth;
     let dir = surf.way;
@@ -144,8 +162,8 @@ fn shore_wave(surf: Surf) -> ShoreWave {
         let horizontal = (qak / max(k, 1e-4)) * s + pitch * c5 * c;
         result.displacement.x += dir.x * horizontal;
         result.displacement.z += dir.y * horizontal;
-        let slope_scale = amplitude * k * 1.6 * cp * s
-            / max(1.0 - qak * cos(phase) + 3.0 * pitch * k * c5 * s, 0.2);
+        let drawn_out = max(1.0 - qak * cos(phase) + 3.0 * pitch * k * c5 * s, 0.2);
+        let slope_scale = amplitude * k * 1.6 * cp * s / drawn_out;
         result.slope += dir * slope_scale;
         // JS uses mod(phase + PI, 2PI) - PI, equivalent to wrapping phase.
         let psi = atan2(sin(phase), cos(phase)) / brisk;
@@ -162,6 +180,8 @@ fn shore_wave(surf: Surf) -> ShoreWave {
             // the analytic foam-age envelope within [0, 2π).
             let phase_wrapped = phase - floor(phase / (2.0 * HELIO_PI)) * (2.0 * HELIO_PI);
             result.direction = dir;
+            result.drawn_out = drawn_out;
+            result.early = early;
             result.breaking = breaking * select(mix(0.5, 1.1, surf.lump), 1.0, surf.lump < 0.0);
             result.first_train = vec4f(amplitude, k, omega, phase);
             result.residual = smoothstep(0.18, 0.4, relative_height)
@@ -175,6 +195,73 @@ fn shore_wave(surf: Surf) -> ShoreWave {
         }
     }
     return result;
+}
+
+/// How much higher a wave gets, of the depth, from where its crest begins to
+/// throw a lip forward until that meets the water before it.
+const SHORE_CURL_TAKES: f32 = 0.12;
+/// The least amplitude, m, of a wave that curls.
+const SHORE_CURLS_FROM: f32 = 0.2;
+/// The phase where the lip ends, those where it begins behind and before it, and
+/// how far (of the amplitude) it is thrown, falls, and the face under it is
+/// hollowed.
+const SHORE_LIP: f32 = -0.12;
+const SHORE_LIP_BEGINS: vec2f = vec2f(0.75, -0.8);
+const SHORE_LIP_THROWN: f32 = 2.4;
+const SHORE_LIP_FALLS: f32 = 1.45;
+const SHORE_FACE_HOLLOW: f32 = 2.4;
+
+/// How much of the curl the surface shows where its points are `cell_size` apart:
+/// none of a small wave, of one whose lip has fallen in, or too far off.
+fn shore_curls(wave: ShoreWave, cell_size: f32) -> f32 {
+    if wave.curl <= 0.0 { return 0.0; }
+    return smoothstep(SHORE_CURLS_FROM, 0.4, wave.first_train.x)
+        * (1.0 - smoothstep(1.0, 1.3, wave.curl))
+        * (1.0 - smoothstep(0.1, 0.2, cell_size * wave.first_train.y));
+}
+
+/// How far the curl of a crest moves the surface at `phase` of the wave, along its
+/// way and up. The lip goes over the face, so there is water over water: only what
+/// is drawn has it, and nothing that asks how high the water is.
+fn shore_curl_at(wave: ShoreWave, curls: f32, phase: f32) -> vec2f {
+    let amplitude = wave.first_train.x * curls;
+    let grown = min(wave.curl, 1.0);
+    let behind = phase > SHORE_LIP;
+    let lip = select(
+        smoothstep(SHORE_LIP_BEGINS.y, SHORE_LIP, phase),
+        1.0 - smoothstep(SHORE_LIP, SHORE_LIP_BEGINS.x, phase),
+        behind,
+    );
+    let hollow = smoothstep(-2.4, -0.8, phase) * (1.0 - smoothstep(-0.8, 0.2, phase));
+    return amplitude * vec2f(
+        SHORE_LIP_THROWN * grown * lip - SHORE_FACE_HOLLOW * smoothstep(0.0, 0.6, grown) * hollow,
+        // The top of the lip arches over what is under it.
+        -SHORE_LIP_FALLS * grown * grown * pow(lip, select(2.3, 5.0, behind)),
+    );
+}
+
+fn shore_phase(wave: ShoreWave) -> f32 {
+    return atan2(sin(wave.first_train.w), cos(wave.first_train.w));
+}
+
+/// The curl's part of `wave`'s displacement.
+fn shore_curl(wave: ShoreWave, cell_size: f32) -> vec3f {
+    let curls = shore_curls(wave, cell_size);
+    if curls <= 0.0 { return vec3f(0.0); }
+    let moved = shore_curl_at(wave, curls, shore_phase(wave));
+    return vec3f(wave.direction.x * moved.x, moved.y, wave.direction.y * moved.x);
+}
+
+/// The surface's slope with the curl in it, from `slope` without: the way that its
+/// normal leans, and how far up that points, below 0 under the lip.
+fn shore_curl_slope(wave: ShoreWave, cell_size: f32, slope: vec2f) -> vec3f {
+    let curls = shore_curls(wave, cell_size);
+    if curls <= 0.0 { return vec3f(slope, 1.0); }
+    let phase = shore_phase(wave);
+    let step = 0.04;
+    let along = (shore_curl_at(wave, curls, phase - step) - shore_curl_at(wave, curls, phase + step))
+        * wave.first_train.y / (2.0 * step * wave.drawn_out);
+    return vec3f(slope + wave.direction * along.y, 1.0 + along.x);
 }
 
 /// Three geometric FFT bands, damped by authored shore depth, plus travelling

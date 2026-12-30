@@ -39,6 +39,19 @@ fn fs_probe(in: VertexOutput) -> @location(0) vec4f {
 }
 
 @fragment
+fn fs_probe_under(in: VertexOutput) -> @location(0) vec4f {
+    water_take(volumes[in.vol_index]);
+    water_up_here = water_up(in.world_pos);
+    // (`water_face` is the upper side.)
+    let face = -water_face(in.world_pos);
+    let wave = water_sea(in.surface_xz).wave;
+    let told = shore_curl_slope(wave, in.cell_size, wave.slope);
+    if told.z >= 0.0 { discard; }
+    let normal = water_turn(in.surface_xz) * normalize(vec3f(-told.x, told.z, -told.y));
+    return vec4f(f32(in.vol_index) + 1.0, in.world_pos.y, dot(face, normal), dot(normal, water_up_here));
+}
+
+@fragment
 fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
     water_take(volumes[in.vol_index]);
     water_up_here = water_up(in.world_pos);
@@ -82,6 +95,10 @@ enum Draw<'a> {
     /// height, how far the triangle's normal is from the one its vertices
     /// tell, and how much it falls.
     Mesh(&'a [SurfaceVertex], &'a [u32]),
+    /// As [`Draw::Written`], but only what faces down: water under a lip. A
+    /// pixel shows the row + 1, the height, how near the triangle's normal is to
+    /// the one that is told (the cosine), and how far up that points.
+    Under,
     /// The spray of the breakers, by [`SPRAY_PROBE`].
     Spray,
     /// The wet ground, by [`WET_PROBE`].
@@ -260,6 +277,7 @@ fn render_told(
     let grid = super::vertex_buffers();
     let (vertex_stage, probe, buffers) = match what {
         Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
+        Draw::Under => ("vs_main", "fs_probe_under", &grid[..]),
         Draw::Spray => ("vs_breaker", "fs_probe_spray", &[][..]),
         Draw::Wet => ("vs_main", "fs_probe_wet", &[][..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
@@ -508,6 +526,12 @@ fn render_told(
             view(15, shore.view()),
             buffer(16, &shore_params),
         ],
+        // (It does not ask for the planar capture.)
+        Draw::Under => [&both[..], &its_own]
+            .concat()
+            .into_iter()
+            .filter(|entry| entry.binding != 19)
+            .collect(),
         _ => [&both[..], &its_own].concat(),
     };
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -581,7 +605,7 @@ fn render_told(
         pass.set_vertex_buffer(1, draws.rows.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         match what {
-            Draw::Written => draws.draw(&mut pass),
+            Draw::Written | Draw::Under => draws.draw(&mut pass),
             Draw::WholeGrid => {
                 for row in 0..rows.len() as u32 {
                     pass.draw_indexed(0..index_count, 0, row..row + 1);
@@ -1152,8 +1176,7 @@ fn waves_break(is_round: bool) {
             maps: [Some(map), None],
         }]
     };
-    let often = 1.43f32;
-    let drawn = |first: [i64; 2], seconds: f32, high: f32, what: Draw| {
+    let waves = |often: f32, first: [i64; 2], seconds: f32, high: f32, what: Draw| {
         let beds = bed(first);
         let phase = often * seconds;
         let told = Told {
@@ -1169,6 +1192,7 @@ fn waves_break(is_round: bool) {
         let rounds = if is_round { &[round][..] } else { &[] };
         render_told(&gpu, &[row], rounds, told, 0.0, what).0
     };
+    let drawn = |first, seconds, high, what| waves(1.43, first, seconds, high, what);
     let image = |first, seconds, high| drawn(first, seconds, high, Draw::Written);
     // How high the surface is at places along the middle of the image.
     let heights = |image: &[[f32; 4]]| -> Vec<(f32, f32)> {
@@ -1208,14 +1232,23 @@ fn waves_break(is_round: bool) {
     let ground = Vec3::new(0.0, rest(60.0), -60.0);
     let below = pixel(ground) / SIZE as usize;
     let near = |index: usize, shown: &[f32; 4]| shown[0] > 0.0 && index / SIZE as usize >= below;
-    let pairs = was.iter().zip(&is).enumerate();
-    let pairs: Vec<_> = pairs
-        .filter(|(index, (was, _))| near(*index, was))
-        .map(|(_, pair)| pair)
-        .collect();
-    assert!(pairs.len() > 10_000, "{}", pairs.len());
-    for (was, is) in pairs {
-        assert!((was[1] - is[1]).abs() < 0.02, "{was:?} {is:?}");
+    let seen = was
+        .iter()
+        .enumerate()
+        .filter(|(index, was)| near(*index, was));
+    let seen: Vec<_> = seen.collect();
+    assert!(seen.len() > 10_000, "{}", seen.len());
+    for (index, was) in seen {
+        // (Or in the next pixel: a lip ends at one or the other by the last bit
+        // of a place.)
+        let row = SIZE as usize;
+        let beside = [index, index - 1, index + 1, index - row, index + row];
+        let mut beside = beside.iter().filter_map(|index| is.get(*index));
+        assert!(
+            beside.any(|is| (was[1] - is[1]).abs() < 0.02),
+            "{was:?} {:?}",
+            is[index]
+        );
     }
     // Nor does a storm lay the sand bare behind a crest, which would cut off
     // the water that ran up the shore.
@@ -1231,6 +1264,21 @@ fn waves_break(is_round: bool) {
     // Without a sea there is nothing to break.
     let calm = heights(&image([-64, -64], 20.0, 0.0));
     assert!(highest(&calm, -90.0, -15.0) < 0.02, "{calm:?}");
+
+    // A high crest throws its lip forward on its way in: water over water. A low
+    // one never does.
+    let under = |high: f32| -> Vec<[f32; 4]> {
+        (0..4)
+            .flat_map(|step| waves(0.8, [-64, -64], 20.0 + 2.0 * step as f32, high, Draw::Under))
+            .filter(|pixel| pixel[0] > 0.0)
+            .collect()
+    };
+    assert!(under(0.15).is_empty());
+    let lips = under(0.7);
+    assert!(lips.len() > 1000, "{}", lips.len());
+    // It is shaded as it is bent, but where a triangle goes round the lip's end.
+    let told = lips.iter().filter(|pixel| pixel[2] > 0.9).count();
+    assert!(told * 5 > lips.len() * 4, "{told} of {}", lips.len());
 
     // Spray leaves the crests, and falls where they break.
     let camera = camera();
@@ -1252,7 +1300,7 @@ fn waves_break(is_round: bool) {
         })
         .collect()
     };
-    let droplets = spray([-64, -64], 0.6);
+    let droplets = spray([-64, -64], 0.7);
     assert!(droplets.len() > 40, "{}", droplets.len());
     for at in &droplets {
         let over = at.y - rest(at.truncate().extend(0.0).x.hypot(at.z));
@@ -1264,6 +1312,7 @@ fn waves_break(is_round: bool) {
         );
     }
     // Its places are the land's too.
+    let droplets = spray([-64, -64], 0.6);
     let moved = spray([-48, -72], 0.6);
     let near = |at: &&Vec3| at.z < -20.0 && at.x.abs() < 10.0;
     let far: Vec<_> = droplets

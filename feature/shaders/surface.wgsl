@@ -152,14 +152,6 @@ fn water_tiling_xz(world_xz: vec2f, cascade: u32) -> vec2f {
     return world_xz + water.phase[cascade];
 }
 
-/// Sum displacement from the three geometric cascades. The 2.1 m capillary
-/// cascade supplies slope variance only; Ultra-Water intentionally excludes it
-/// from geometry and its Jacobian foam.
-fn water_cascade_displacement(world_xz: vec2f, cell_size: f32) -> vec3f {
-    return water_geometric_displacement(world_xz, cell_size, false);
-}
-
-
 /// The wind on the water at hand, m/s: between the gusts, and here. A volume
 /// may have its own, with no gusts in it. Set by `water_blow`.
 struct WaterWind {
@@ -212,7 +204,8 @@ fn water_wave_variance() -> f32 {
 /// in Ultra-Water's implicit texture() lookups. The displaced mesh cell size
 /// only controls geometric displacement; using it here overfilters fine waves
 /// across large triangles. `sea`: what `water_sea` says of that place.
-fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea) -> vec3f {
+/// (`cell_size` tells only how much the mesh there shows of a crest's curl.)
+fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea, cell_size: f32) -> vec3f {
     var total_slope = vec2f(0.0);
     for (var i = 0u; i < 4u; i++) {
         let patch_size = OCEAN_PATCH_SIZES[i];
@@ -222,7 +215,8 @@ fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea) -> vec3f {
     }
     total_slope += water_change_slope(world_xz);
     total_slope += sea.wave.slope;
-    return water_turn(world_xz) * normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
+    let curled = shore_curl_slope(sea.wave, cell_size, total_slope);
+    return water_turn(world_xz) * normalize(vec3f(-curled.x, curled.z, -curled.y));
 }
 
 /// How much of the surface is under a crust that has cooled on a fluid that
@@ -1232,15 +1226,17 @@ fn vs_main(
         xz = clamp(xz, water.lo - margin, water.hi + margin);
     }
     let cell_size = max(position.z, 1.0 / 16.0) * cell_scale * density_scale;
-    let displacement = water_cascade_displacement(xz, cell_size);
-    let h_sum = water_surface_height_offset(xz, cell_size, false);
-    let world = water_out(xz + displacement.xz, h_sum);
+    let sea = water_sea(xz);
+    let change = water_change(xz);
+    let moved = sea.wave.displacement + shore_curl(sea.wave, cell_size)
+        + water_wind_displacement(xz, sea.damp, cell_size, false);
+    let world = water_out(xz + moved.xz, moved.y + change.height);
     out.position  = cameras[0].view_proj * vec4f(world, 1.0);
     out.world_pos = world;
     out.cell_size = cell_size;
     out.surface_xz = xz;
     out.wave_variance = water_wave_variance();
-    out.foam = water_change(xz).foam;
+    out.foam = change.foam;
     return out;
 }
 
@@ -1360,7 +1356,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
 
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
     let sea       = water_sea(in.surface_xz);
-    var normal    = water_total_normal_fragment(in.surface_xz, sea);
+    var normal    = water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
     var falling   = 0.0;
     // Where the foam's pattern and the sun's glints are read: on the sheet,
     // where the water falls. (From above it is a line, all in one cell.)
@@ -1530,7 +1526,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     var reflected_ray = reflect(view_dir, normal);
     // The sky's tables end at the horizon, and a sheet or a ripple at a slant
     // can mirror below it.
-    if water_volume_is_mesh(vol) {
+    if water_volume_is_mesh(vol) || shore_curls(shore, in.cell_size) > 0.0 {
         let under = max(0.02 - dot(reflected_ray, water_up_here), 0.0);
         reflected_ray = normalize(reflected_ray + water_up_here * under);
     }
@@ -1593,7 +1589,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let ior_water = max(vol.sim_params.x, 1.0);
 
     let sea       = water_sea(in.surface_xz);
-    let normal    = -water_total_normal_fragment(in.surface_xz, sea);
+    let normal    = -water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
     let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
 
     let cascade_damp = sea.damp;
@@ -1686,7 +1682,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     }
     cam_above |= water_is_dry(eye);
     // Folded crests flip triangles: drop faces that cannot face the camera's
-    // side (the top face is the front face).
+    // side (the top face is the front face, under a lip too).
     if !mesh && cam_above != front { discard; }
     if mesh || cam_above {
         return water_finite(fs_above(in));

@@ -80,6 +80,11 @@ them come and go slowly where a map begins anew. They are as high and as frequen
 is, and the longest waves of the spectrum lose what they take. They are there in full up to
 240 m from the eye, and gone at 370 m.
 
+Close to the eye their crests curl over (`shore_curl` in `water_surface_shared.wgsl`): a
+lip is thrown forward and falls in as the wave comes to water about three times as deep as
+its amplitude. Only the drawn surface has it. What asks how high the water is, such as
+the eye, the sand and floating bodies, gets the wave without its lip.
+
 Their crests throw spray (`spray.rs`), and `WetShorePass` (`wet.rs`) wets the ground that
 they run up, over the G-buffer. Both ask the shader code that the surface draws them by.
 

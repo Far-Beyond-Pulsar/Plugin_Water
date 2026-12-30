@@ -100,6 +100,15 @@ map's edge may be nearer than the one that the map has.
   them further, so that no trough lays the sand bare behind a crest.
 - **Digging** makes the depths again there, and the breakers with them.
 
+- **They curl over.** Once a crest is 0.2 to 0.3 as high (its amplitude) as the
+  water under it is deep, it throws a lip forward, which arches over the hollowed
+  face and falls in when the depth has come down by a third or so (`shore_curl_at`).
+  The whole front of a wave goes by the depth under its crest. The points of the
+  mesh move, and the normal leans past the horizontal with them, so the lip has
+  an underside. The mesh shows it while a wave is ten of its cells long or
+  more over a radian of its phase, which is some tens of metres from a standing
+  eye, and fades it out by five. The lip is not in `ShoreWave::displacement`: who asks how high the
+  water is gets one answer. The authored shores have none.
 - **They throw spray** where they break (`spray.rs`). The places it comes from are
   made with the breakers, four for each point where the water is 0.3 to 10 m deep,
   from the number of that point on the land: a map that goes on with the eye has
@@ -107,7 +116,7 @@ map's edge may be nearer than the one that the map has.
   `WaterSpraySettings::max_distance`.
 
 Spray of both kinds asks `water_sea` what the wave does at its place. It leaves the
-top of the crest as that comes by, and is lit by the sky and the suns.
+top of the crest, or its lip, as that comes by, and is lit by the sky and the suns.
 
 ## Wet ground
 
