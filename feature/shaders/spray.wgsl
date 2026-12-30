@@ -200,10 +200,18 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     // How high the water stands where it left.
     let height = wind + sea.wave.displacement.y;
     if y < height - 0.3 { return out; }
+    // Nor is there any under the water where it is by now, or before an eye that
+    // is under it.
+    let over = y - water_surface_height_at(xz, 0.0, true, 1u);
+    if over < -0.3 { return out; }
+    let eye = water_at(cameras[0].position_near.xyz);
+    if eye.y < 0.5 + 2.0 * amplitude && eye.y < water_surface_height_at(eye.xz, 0.0, true, 2u) { return out; }
 
     let quad = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0));
     let q = quad[vertex % 6u];
-    let size = (0.2 + 0.4 * age) * (0.6 + 0.8 * fract(random_b * 5.3)) * spray_params.size * sqrt(max(amplitude / 0.5, 0.0));
+    // Large, and mostly empty: what lies in it is torn (`spray_covers`), and that of
+    // one place runs into that of the next.
+    let size = (0.42 + 0.5 * age) * (0.6 + 0.8 * fract(random_b * 5.3)) * spray_params.size * sqrt(max(amplitude / 0.5, 0.0));
     let world_pos = water_out(xz, y);
     let view_pos = cameras[0].view * vec4f(world_pos, 1.0);
     let billboard = view_pos + vec4f(q * size, 0.0, 0.0);
@@ -214,7 +222,7 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     out.spent = age / life;
     spray_seen(&out, world_pos, normalize(volumes[under].sun_direction.xyz));
     out.alpha = strength * spray_params.amount * smoothstep(0.0, 0.08, age) * (1.0 - out.spent)
-        * smoothstep(-0.3, 0.2, y - height)
+        * smoothstep(-0.3, 0.2, min(y - height, over))
         * (1.0 - smoothstep(spray_params.max_distance * 0.7, spray_params.max_distance, dist))
         * smoothstep(2.5, 10.0, out.view_z);
     return out;
@@ -258,7 +266,7 @@ fn vs_impact(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     let y = e.position_age.y + (vy + gravity / drag) * ex - gravity * age / drag;
     if y < e.position_age.y - 0.2 { return out; }
     let q = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0))[vertex % 6u];
-    let size = (0.05 + 0.25 * age) * (0.5 + r2) * spray_params.size;
+    let size = (0.1 + 0.35 * age) * (0.5 + r2) * spray_params.size;
     let world_pos = vec3f(xz.x, y, xz.y);
     let view_pos = cameras[0].view * vec4f(world_pos, 1.0);
     // Up, and the light, are those of the water that it fell into.
@@ -274,7 +282,7 @@ fn vs_impact(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 }
 
 /// Droplets across half of a sprite.
-const SPRAY_DROPS: f32 = 9.0;
+const SPRAY_DROPS: f32 = 16.0;
 /// The share of a sprite that they cover.
 const SPRAY_DROPS_COVER: f32 = 0.07;
 
@@ -303,11 +311,16 @@ fn spray_covers(in: VertexOutput) -> f32 {
     let drops = spray_drops(in.uv, in.seed, in.spent);
     if in.alpha <= 0.0 || r >= 1.0 { return 0.0; }
     let round = 1.0 - r * r;
-    // The mist between the droplets, which tears as it thins.
-    let torn = value_noise(in.uv * 2.2 + vec2f(in.seed * 17.0));
-    let thick = round * (0.4 + torn) - 0.2;
-    let mist = smoothstep(0.0, 0.6, thick - 0.6 * in.spent);
-    let covers = in.alpha * (0.55 * mist + 0.9 * drops * smoothstep(0.0, 0.3, thick));
+    // Shreds of mist with droplets in and round them, another in each sprite, that
+    // tear on as they thin. They end before the sprite does, so it has no edge.
+    let angle = in.seed * 2.0 * PI;
+    let turned = vec2f(cos(angle), sin(angle));
+    let at = vec2f(dot(in.uv, turned), dot(in.uv, vec2f(-turned.y, turned.x))) + in.seed * vec2f(31.0, 17.0);
+    let torn = 0.5 * value_noise(at * 2.7) + 0.3 * value_noise(at * 6.1 + vec2f(5.0, 0.0))
+        + 0.2 * value_noise(at * 14.3 + vec2f(0.0, 9.0));
+    let thick = 1.5 * torn + 0.55 * round - 1.0 - 0.35 * in.spent;
+    let ends = in.alpha * smoothstep(0.0, 0.35, round);
+    let covers = ends * (0.5 * smoothstep(0.0, 0.5, thick) + 0.9 * drops * smoothstep(-0.35, 0.1, thick));
 
     // Softly into what stands behind it, the water too.
     let pixel = vec2i(in.position.xy);

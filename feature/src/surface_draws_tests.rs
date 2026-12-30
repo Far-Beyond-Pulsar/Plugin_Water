@@ -53,7 +53,7 @@ fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
 const SPRAY_PROBE: &str = r#"
 @fragment
 fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
-    if in.alpha <= 0.02 || length(in.uv) > 0.2 { discard; }
+    if in.alpha <= 0.02 || length(in.uv) > 0.1 { discard; }
     return vec4f(1.0, in.view_z, in.alpha, in.light.y);
 }
 "#;
@@ -1214,14 +1214,18 @@ fn waves_break_on_a_round_shore() {
     }
     // Its places are the land's too.
     let moved = spray([-48, -72], 0.6);
-    let [was, is] = [&droplets, &moved].map(|droplets| {
-        let near = droplets
-            .iter()
-            .filter(|at| at.z < -20.0 && at.x.abs() < 10.0);
-        near.count()
-    });
+    let near = |at: &&Vec3| at.z < -20.0 && at.x.abs() < 10.0;
+    let far: Vec<_> = droplets
+        .iter()
+        .filter(near)
+        .map(|at| {
+            let far = moved.iter().map(|is| is.distance(*at));
+            (at, far.fold(f32::MAX, f32::min))
+        })
+        .collect();
+    let stay = far.iter().filter(|(_, far)| *far < 0.2).count();
     // (Two droplets in one pixel are one, or not, by the last bit of a place.)
-    assert!(was > 10 && was.abs_diff(is) <= 2, "{was} and {is}");
+    assert!(stay > 10 && stay + 2 >= far.len(), "{far:?}");
     assert!(spray([-64, -64], 0.0).is_empty());
 }
 
