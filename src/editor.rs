@@ -1,12 +1,20 @@
 //! What the water plugin registers for the editor (the `editor` feature):
-//! the environment mixer's water volume.
+//! the environment mixer's water volume and the Water tool mode.
 
-use ui_level_editor::extend::{CreateEntry, EnvironmentListing};
-use water_editor::{labels, level_editor};
+use ui_level_editor::extend::{CreateEntry, EnvironmentListing, ToolModeRegistration};
+use water_editor::{labels, level_editor, mode::WaterMode};
 
 /// Everything the water plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Level editor ────────────────────────────────────────────────────────
+
+    // Rivers along splines and the handles of a water volume's box.
+    p.add(ToolModeRegistration {
+        origin: p.origin(),
+        id: "water.edit",
+        order: 50,
+        make: || Box::new(WaterMode),
+    });
 
     // The environment mixer's "Water Volume": an object holding a default
     // volume.

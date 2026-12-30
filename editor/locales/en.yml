@@ -11,3 +11,13 @@ Water.Label.WaterVolume: "Water Volume"
 "Visual": "Visual"
 "Waves": "Waves"
 "Wind": "Wind"
+
+# The Water tool mode
+Water.Mode.Name: "Water"
+Water.Mode.Description: "Make rivers along splines and size water volumes"
+Water.Mode.Hint: "Select a spline to make a river along it, or a water volume to drag its box and surface."
+Water.Mode.Width: "Width"
+Water.Mode.Depth: "Depth"
+Water.Mode.MakeRiver: "Make River"
+Water.Mode.RebuildRiver: "Rebuild River"
+Water.Mode.Resize: "Resize Water"
