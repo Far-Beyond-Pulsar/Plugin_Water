@@ -120,6 +120,22 @@ fn spray_volume(surf: WaterSurf) -> u32 {
     return WATER_MAX_VOLUMES;
 }
 
+/// The volume whose surface lies nearest to `point`, or `WATER_MAX_VOLUMES`.
+fn spray_water(point: vec3f) -> u32 {
+    var nearest = WATER_MAX_VOLUMES;
+    var off = 1e30;
+    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
+        if !water_volume_holds(volumes[i]) { continue; }
+        water_take(volumes[i]);
+        let to = abs(water_at(point).y);
+        if to < off {
+            nearest = i;
+            off = to;
+        }
+    }
+    return nearest;
+}
+
 fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     var out: VertexOutput;
     out.position = vec4f(2.0, 2.0, 2.0, 1.0);
@@ -246,11 +262,13 @@ fn vs_impact(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     let size = (0.05 + 0.25 * age) * (0.5 + r2) * spray_params.size;
     let world_pos = vec3f(xz.x, y, xz.y);
     let view_pos = cameras[0].view * vec4f(world_pos, 1.0);
-    let first = volumes[0];
-    water_take(first);
+    // Up, and the light, are those of the water that it fell into.
+    let under = spray_water(e.position_age.xyz);
+    if under >= WATER_MAX_VOLUMES { return out; }
+    water_take(volumes[under]);
     out.position = cameras[0].proj * (view_pos + vec4f(q * size, 0.0, 0.0));
     out.uv = q; out.seed = r1; out.view_z = -view_pos.z; out.spent = age / life;
-    spray_seen(&out, world_pos, normalize(first.sun_direction.xyz));
+    spray_seen(&out, world_pos, normalize(volumes[under].sun_direction.xyz));
     out.alpha = spray_params.amount * 0.6 * smoothstep(0.0, 0.05, age) * (1.0 - out.spent)
         * smoothstep(-0.2, 0.1, y - e.position_age.y) * smoothstep(1.0, 4.0, out.view_z);
     return out;
