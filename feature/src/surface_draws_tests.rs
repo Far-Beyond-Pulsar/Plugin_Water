@@ -247,6 +247,7 @@ fn render_told(
     let device = &gpu.device;
     let (surface, mut snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
     snippets.push(crate::WATER_PICK_SNIPPET);
+    snippets.push(helio_frame_api::media::SNIPPET);
     if matches!(what, Draw::Wet) {
         snippets = crate::wet::SNIPPETS.to_vec();
     }
@@ -468,6 +469,18 @@ fn render_told(
         wgpu::TextureUsages::TEXTURE_BINDING,
     );
     let sky_view = sky_view.create_view(&Default::default());
+    let no_medium = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d::default(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let no_medium = no_medium.create_view(&Default::default());
     let entries = match what {
         Draw::Spray => vec![
             buffer(0, &cameras),
@@ -481,6 +494,8 @@ fn render_told(
             buffer(8, places),
             buffer(9, &params),
             view(11, maps.view()),
+            view(13, &no_medium),
+            buffer(14, &no_sky),
             view(15, shore.view()),
             buffer(16, &shore_params),
             buffer(20, &no_sky),

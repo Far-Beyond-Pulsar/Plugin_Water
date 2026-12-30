@@ -31,6 +31,7 @@ const NODES: &[(&str, &str, &str)] = &[
         "helio.water",
         "WaterReactivityPass",
     ),
+    ("helio.pass.water_spray", "helio.water", "WaterSprayPass"),
 ];
 
 /// A pipeline the plugin's nodes are placed in.
@@ -52,10 +53,16 @@ const CASES: &[Case] = &[Case {
         "helio.pass.water_transmission",
         "helio.pass.water_sim",
         "helio.pass.water_reactivity",
+        "helio.pass.water_spray",
     ],
     // The reactivity pass builds only when the frame resolves temporally,
     // which the default config does not.
-    passes: &["WetShorePass", "WaterTransmissionPass", "WaterSimPass"],
+    passes: &[
+        "WetShorePass",
+        "WaterTransmissionPass",
+        "WaterSimPass",
+        "WaterSprayPass",
+    ],
 }];
 
 /// The plugin gate is process-wide state and a wgpu device is one at a time

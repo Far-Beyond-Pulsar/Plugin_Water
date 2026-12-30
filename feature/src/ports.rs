@@ -56,6 +56,7 @@ pub(crate) struct WaterSimPorts {
     /// Where the waters lie, for every shader that asks.
     pub places: Port<Buffer>,
     pub changes: Port<Texture>,
+    pub spray: Port<Value<crate::spray_pass::WaterSpray>>,
 }
 
 impl Ports for WaterSimPorts {
@@ -128,6 +129,7 @@ impl Ports for WaterSimPorts {
             shore_params: io.publish("shore_params", crate::shoreline::SHORE_PARAMS),
             places: io.publish("places", PLACES),
             changes: io.publish("changes", CHANGES),
+            spray: io.publish("spray", crate::spray_pass::WATER_SPRAY),
         }
     }
 }
