@@ -8,6 +8,8 @@
 @group(1) @binding(3) var shadow_samp: sampler_comparison;
 
 fn water_light_reach(light: GpuLight, arrival: LightIncidence, p: vec3f) -> vec3f {
+    // The sun's faces lie round the frame's eye, not a portal's.
+    if helio_view != 0u { return vec3f(1.0); }
     // The stand-in: no shadow maps this frame.
     if textureDimensions(shadow_atlas).x <= 1u { return vec3f(1.0); }
     let face = shadow_map_face(light, p, cameras[0].position_near.xyz);

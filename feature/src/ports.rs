@@ -3,11 +3,35 @@
 use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, Ports, Texture, Value};
 use helio_frame_api::lighting::sky::{SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_VIEW};
 use helio_frame_api::{color, depth, gbuffer, media, wind};
+use helio_portal_api::LiveChain;
 
 use crate::beds::{WaterBed, WATER_BEDS};
 use crate::changes::{ChangedWater, CHANGED_WATERS, CHANGES};
 use crate::places::{PLACES, ROUND_WATERS};
 use crate::{RoundWater, WaterControl, WATER_CONTROL, WATER_VOLUMES};
+
+/// The frame's live portal chains (`helio_portal_api`): in a frame without any,
+/// only the mask may be there.
+#[derive(Clone, Copy)]
+pub(crate) struct PortalPorts {
+    pub live: Opt<Value<Vec<LiveChain>>>,
+    pub views: Opt<Buffer>,
+    pub chains: Port<Buffer>,
+    pub stages: Port<Buffer>,
+    pub mask: Opt<Texture>,
+}
+
+impl PortalPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            live: io.maybe("portal_live_chains", helio_portal_api::PORTAL_LIVE_CHAINS),
+            views: io.maybe("portal_views", helio_portal_api::PORTAL_VIEWS),
+            chains: io.optional("portal_chains", helio_portal_api::PORTAL_CHAINS),
+            stages: io.optional("portal_stages", helio_portal_api::PORTAL_STAGES),
+            mask: io.maybe("portal_mask", helio_portal_api::PORTAL_MASK),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct WaterSimPorts {
@@ -46,6 +70,7 @@ pub(crate) struct WaterSimPorts {
     pub shadow_atlas: Opt<Texture>,
     pub static_shadow_atlas: Opt<Texture>,
     pub sun_shadow_maps: Port<Value<()>>,
+    pub portals: PortalPorts,
     pub occluders: helio_mesh_api::RayOccluderPorts,
     /// Where this frame's surface is: the media end at it.
     pub surface_depth: Port<Texture>,
@@ -121,6 +146,7 @@ impl Ports for WaterSimPorts {
             shadow_atlas,
             static_shadow_atlas,
             sun_shadow_maps,
+            portals: PortalPorts::declare(io),
             occluders: helio_mesh_api::RayOccluderPorts::declare(io, meshes),
             surface_depth: io.publish("surface_depth", media::SURFACE),
             caustics: io.publish("caustics", helio_water_api::CAUSTICS),
