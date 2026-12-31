@@ -49,6 +49,23 @@ fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
     let told = water_turn(in.surface_xz) * normalize(vec3f(-in.slope.x, 1.0, -in.slope.y));
     return vec4f(f32(in.vol_index) + 1.0, in.world_pos.y, distance(face, told), water_falling(face));
 }
+
+@fragment
+fn fs_probe_beach(in: VertexOutput) -> @location(0) vec4f {
+    let vol = volumes[in.vol_index];
+    water_take(vol);
+    let sea = water_sea(in.surface_xz);
+    // The water stands level: all of its depth is under the pixel.
+    let foam = water_foam(max(sea.depth, 0.0), 0.01, in.surface_xz, sea, vol);
+    return vec4f(in.surface_xz, foam, water_shore_factor(max(sea.depth, 0.0), vol));
+}
+
+@fragment
+fn fs_probe_slope(in: VertexOutput) -> @location(0) vec4f {
+    water_take(volumes[in.vol_index]);
+    let normal = water_total_normal_fragment(in.surface_xz, water_sea(in.surface_xz));
+    return vec4f(in.surface_xz, -normal.xz / normal.y);
+}
 "#;
 
 /// What is drawn of the rows.
@@ -64,6 +81,11 @@ enum Draw<'a> {
     /// Flat surfaces in a debug view (`debug_views.rs`), over ground that is
     /// `GROUND` metres ahead of the camera everywhere.
     View(u32),
+    /// Flat surfaces. A pixel shows the place on the map and then the shore's foam
+    /// and how much the water has softened into the shore.
+    Beach,
+    /// Flat surfaces. A pixel shows the place on the map and the surface's slope.
+    Slope,
 }
 const GROUND: f32 = 130.0;
 
@@ -213,6 +235,8 @@ struct Told<'a> {
     beds: &'a [WaterBed],
     sea: [[f32; 4]; 2],
     high: f32,
+    /// How that patch slopes everywhere.
+    slope: [f32; 2],
     /// The time of their breakers.
     clock: GpuClock,
     /// Every patch of the spectrum has waves up to `high`, not one height.
@@ -245,6 +269,8 @@ fn render_told(
     let (vertex_stage, probe, buffers) = match what {
         Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
         Draw::View(_) => ("vs_main", "fs_view", &grid[..]),
+        Draw::Beach => ("vs_main", "fs_probe_beach", &grid[..]),
+        Draw::Slope => ("vs_main", "fs_probe_slope", &grid[..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
     };
     let constants = match what {
@@ -390,7 +416,22 @@ fn render_told(
             },
         );
     }
-    let (_, slopes) = view_of(4);
+    let (slope_moments, slopes) = view_of(4);
+    let slope = [told.slope[0], told.slope[1], 0.0, 0.0];
+    gpu.queue.write_texture(
+        slope_moments.as_image_copy(),
+        bytemuck::cast_slice(&[slope.map(|value| half::f16::from_f32(value).to_bits()); 16]),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(32),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+    );
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
@@ -474,8 +515,8 @@ fn render_told(
     };
     let its_own: Vec<_> = its_own
         .into_iter()
-        // (A debug view does not ask for the capture.)
-        .filter(|entry| entry.binding != 19 || of_view.is_empty())
+        // (Only these ask for the capture.)
+        .filter(|entry| entry.binding != 19 || matches!(what, Draw::Written | Draw::WholeGrid))
         .collect();
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -559,7 +600,7 @@ fn render_told(
         pass.set_vertex_buffer(1, draws.rows.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         match what {
-            Draw::Written | Draw::View(_) => draws.draw(&mut pass),
+            Draw::Written | Draw::View(_) | Draw::Beach | Draw::Slope => draws.draw(&mut pass),
             Draw::WholeGrid => {
                 for row in 0..rows.len() as u32 {
                     pass.draw_indexed(0..index_count, 0, row..row + 1);
@@ -1264,6 +1305,105 @@ fn waves_calm_down_over_shallow_ground() {
         }
         assert!(shares[0] == 0.0 && shares[5] > 0.2, "{shares:?}");
     }
+}
+
+/// On a beach of a known slope the foam is a line at the water's edge, the water
+/// softens into the sand, and its surface lies as flat as its waves have calmed
+/// down there.
+#[test]
+fn foam_and_slopes_follow_a_beach() {
+    use helio_water_api::shallow::{kept, Waves};
+    let Some(gpu) = gpu() else { return };
+    const WAVES: f32 = 0.5;
+    let mut row = low();
+    row.shape[2] = 0.0;
+    row.glow_source[3] = 5.0;
+    row.wave_params[0] = WAVES;
+    (row.bounds_min[1], row.bounds_max[1]) = (-5.0, 5.0);
+    let swell = Waves {
+        height: 2.0,
+        period: 12.0,
+    };
+    let peak = (std::f64::consts::TAU / swell.period) as f32;
+    // It falls a quarter of a metre for each one, across the picture.
+    let (sin, cos) = 0.3f64.sin_cos();
+    let out = DVec3::new(cos, 0.0, sin);
+    let middle = DVec3::new(0.0, 0.0, -25.0);
+    let map = BedMap {
+        anchor: middle,
+        at: [40.0, 64.0],
+        ways: [out, DVec3::new(-sin, 0.0, cos)].map(|way| way / 2.0),
+        depths: (0..SIDE * SIDE)
+            .map(|index| 0.5 * ((index % SIDE) as f32 - 40.0))
+            .collect(),
+        breakers: None,
+    };
+    let beds = [WaterBed {
+        row: 4,
+        maps: [Some(map), None],
+    }];
+    let slope = [0.2, -0.1];
+    let draw = |what| {
+        let told = Told {
+            beds: &beds,
+            sea: [[1.0, peak, 0.0, swell.height as f32], [1.0; 4]],
+            slope,
+            ..Told::default()
+        };
+        render_told(&gpu, &[row], &[], told, 0.0, what).0
+    };
+    // Each pixel of the water, with the depth there.
+    let depths = |image: Vec<[f32; 4]>| -> Vec<(f64, [f32; 2])> {
+        // (The grid goes on past the lake's box.)
+        let its = |pixel: &[f32; 4]| pixel[0].abs() < 20.0 && (-60.0..-10.0).contains(&pixel[1]);
+        let seen = image.into_iter().filter(its);
+        seen.map(|[x, z, a, b]| {
+            let place = DVec3::new(x.into(), 0.0, z.into());
+            (0.25 * out.dot(place - middle), [a, b])
+        })
+        .collect()
+    };
+    let smooth = |x: f64| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+
+    let (mut line, mut land, mut deep) = (0, 0, 0);
+    for (depth, [foam, softened]) in depths(draw(Draw::Beach)) {
+        let (foam, softened) = (f64::from(foam), f64::from(softened));
+        // White over 35 cm of water, so 1.4 m wide on this beach.
+        if depth > 0.01 {
+            let told = 0.9 * (1.0 - smooth(depth / 0.35));
+            assert!(
+                (foam - told).abs() < 0.02,
+                "{depth}: foam {foam}, not {told}"
+            );
+        }
+        // Whole again where it is three times as deep as the waves are high.
+        let told = smooth(depth / (3.0 * f64::from(WAVES)));
+        assert!(
+            (softened - told).abs() < 0.01,
+            "{depth}: {softened}, not {told}"
+        );
+        line += usize::from(foam > 0.45);
+        land += usize::from(depth < 0.0);
+        deep += usize::from(depth > 1.5);
+    }
+    println!("{line} pixels of foam, {land} of land, {deep} deep");
+    assert!(line > 100 && land > 100 && deep > 100);
+
+    let mut steepest = 0.0f64;
+    for (depth, seen) in depths(draw(Draw::Slope)) {
+        let [share] = kept([swell], depth);
+        for (seen, whole) in seen.into_iter().zip(slope) {
+            let told = share * f64::from(whole);
+            let off = (f64::from(seen) - told).abs();
+            assert!(off < 0.004, "{depth}: a slope of {seen}, not {told}");
+            steepest = steepest.max(told);
+        }
+    }
+    println!("the steepest is {steepest}");
+    assert!(steepest > 0.02);
 }
 
 /// Waves break on a planet's shore: they stand up where it gets shallow, run to
