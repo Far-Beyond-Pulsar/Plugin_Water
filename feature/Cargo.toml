@@ -30,9 +30,12 @@ wgpu = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 pulsar_scenedb = { workspace = true }
 glam = { workspace = true }
-half = "2"
-rayon = "1.12"
+half = { workspace = true }
+rayon = { workspace = true }
 
 [dev-dependencies]
-pollster = "=0.4.0"
-naga = { version = "31", features = ["wgsl-in"] }
+pollster = { workspace = true }
+naga = { workspace = true, features = ["wgsl-in"] }
+
+[lints]
+workspace = true
