@@ -216,4 +216,13 @@ mod tests {
         let loaded: WaterVolumeComponent = serde_json::from_value(saved).unwrap();
         assert!(loaded.use_global_wind);
     }
+
+    /// A volume saved before its water had a weight holds fresh water.
+    #[test]
+    fn a_volume_saved_without_a_weight_holds_fresh_water() {
+        let mut saved = serde_json::to_value(WaterVolumeComponent::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("liquid_density");
+        let loaded: WaterVolumeComponent = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.liquid_density, 1000.0);
+    }
 }
