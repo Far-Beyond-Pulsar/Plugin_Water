@@ -66,7 +66,6 @@ wgpu = { workspace = true }
 bytemuck = { workspace = true }
 pollster = { workspace = true }
 glam = { workspace = true }
-meshes_component = { workspace = true }
 meshes_plugin = { workspace = true }
 lights_component = { workspace = true }
 lights_plugin = { workspace = true }
