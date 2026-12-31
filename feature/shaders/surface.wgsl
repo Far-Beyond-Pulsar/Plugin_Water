@@ -1361,11 +1361,42 @@ fn water_falling(face: vec3f) -> f32 {
     return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, dot(face, water_up_here));
 }
 
-/// Where on screen a ray that enters the water at `uv` is once it has come
-/// `offset` metres off its straight course.
-fn water_refracted_uv(uv: vec2f, offset: vec2f, lens: vec2f) -> vec2f {
-    let limit = vec2f(REFRACTION_MAX_OFFSET);
-    return clamp(uv + clamp(offset, -limit, limit) * lens, vec2f(0.001), vec2f(0.999));
+/// How the water bends the ray of a pixel, in the camera's frame.
+struct WaterBend {
+    /// Where the ray enters the water.
+    enters: vec3f,
+    /// Its way, had it gone straight on.
+    straight: vec3f,
+    /// How far it comes off that way, for each metre along it.
+    off: vec3f,
+}
+
+/// The bend by Snell's law of a ray along `view_dir` that enters at `world_pos`
+/// a surface of this normal. `strength`: the share of it that is drawn, 1 being
+/// what water does. The off-course way is measured where the bent ray is as deep
+/// under the surface as the straight one: over even ground both are at the ground.
+fn water_bend(vol: WaterVolume, world_pos: vec3f, view_dir: vec3f, normal: vec3f, strength: f32) -> WaterBend {
+    let bent = refract(view_dir, normal, IOR_AIR / max(vol.sim_params.x, IOR_AIR));
+    let straight_down = max(-dot(view_dir, water_up_here), 0.0);
+    let bent_down = max(-dot(bent, water_up_here), 1e-3);
+    let off = bent * (straight_down / bent_down) - view_dir;
+    let view = cameras[0].view;
+    return WaterBend((view * vec4f(world_pos, 1.0)).xyz, (view * vec4f(view_dir, 0.0)).xyz,
+        (view * vec4f(off * strength, 0.0)).xyz);
+}
+
+/// Where on screen the ray that enters the water at the pixel `uv` is, once it
+/// went as deep as the straight one is `along` metres in.
+fn water_refracted_uv(uv: vec2f, bend: WaterBend, along: f32) -> vec2f {
+    let straight = bend.enters + bend.straight * along;
+    var off = bend.off * along;
+    off *= min(1.0, REFRACTION_MAX_OFFSET / max(length(off), 1e-4));
+    let bent = straight + off;
+    let least = cameras[0].position_near.w;
+    let moved = bent.xy / max(-bent.z, least) - straight.xy / max(-straight.z, least);
+    // View-space Y is up and UV Y is down.
+    let lens = vec2f(cameras[0].proj[0][0], -cameras[0].proj[1][1]) * 0.5;
+    return clamp(uv + moved * lens, vec2f(0.001), vec2f(0.999));
 }
 
 fn fs_above(in: VertexOutput) -> vec4f {
@@ -1426,31 +1457,19 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let path_direct = water_path_length(screen_uv, in.world_pos, vol);
 
     // ── Refraction ───────────────────────────────────────────────────────────
-    // Work out the lateral displacement in WORLD units first, then project it
-    // to screen. A ray entering a tilted surface deviates in proportion to the
-    // tilt and to how strongly the medium bends it, and that deviation
-    // accumulates over the distance it travels — so shallow water barely
-    // distorts and deep water distorts a lot, which a constant screen-space
-    // offset cannot express.
-    let view_pos = cameras[0].view * vec4f(in.world_pos, 1.0);
-    let view_z   = max(-view_pos.z, cameras[0].position_near.w);
-    let n_view   = (cameras[0].view * vec4f(normal, 0.0)).xyz;
-
-    let bend = 1.0 - 1.0 / max(vol.sim_params.x, 1.0);
-    let tilt = n_view.xy * bend * vol.reflection_refraction.y;
-
-    // World offset at `view_z` → screen offset. `proj[0][0]` / `proj[1][1]` carry
-    // the focal length and aspect, so dividing by view depth makes the
-    // distortion perspective-correct: it no longer grows as the camera walks
-    // away. View-space Y is up and UV Y is down, hence the flip.
-    let lens = vec2f(cameras[0].proj[0][0], -cameras[0].proj[1][1]) * 0.5 / view_z;
+    // A ray that enters the water turns toward the surface's normal, so what is
+    // seen through it lies nearer than straight on: the water looks shallower
+    // than it is. How far off that is grows with the way through the water, so
+    // it is worked out in metres and then taken to the screen.
+    let view_z = max(-(cameras[0].view * vec4f(in.world_pos, 1.0)).z, cameras[0].position_near.w);
+    let bend = water_bend(vol, in.world_pos, view_dir, normal, vol.reflection_refraction.y);
 
     // The ray is that far off only after `path_direct` metres. What the first
     // look finds nearer than that (a leg of a pier beside open water) the ray
     // passed before it had come so far: look again where it was by then.
-    let first_uv = water_refracted_uv(screen_uv, tilt * path_direct, lens);
+    let first_uv = water_refracted_uv(screen_uv, bend, path_direct);
     let first_path = water_path_length(first_uv, in.world_pos, vol);
-    var refract_uv = water_refracted_uv(screen_uv, tilt * min(path_direct, first_path), lens);
+    var refract_uv = water_refracted_uv(screen_uv, bend, min(path_direct, first_path));
 
     // Foreground rejection: if the offset landed on something nearer than the
     // water surface — a rock breaking the waterline, a hull, a character — that
@@ -1654,8 +1673,9 @@ fn water_finite(c: vec4f) -> vec4f {
     return select(c, vec4f(0.0), exponent == vec4<u32>(0x7f800000u));
 }
 
-@fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+/// Takes up the water of a fragment, and discards it where it shows none.
+/// Whether it is seen from above.
+fn water_shows(in: VertexOutput, front: bool) -> bool {
     water_take(volumes[in.vol_index]);
     water_up_here = water_up(in.world_pos);
     if water_is_round() {
@@ -1702,8 +1722,74 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // Folded crests flip triangles: drop faces that cannot face the camera's
     // side (the top face is the front face).
     if !mesh && cam_above != front { discard; }
-    if mesh || cam_above {
+    return mesh || cam_above;
+}
+
+@fragment
+fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    if water_shows(in, front) {
         return water_finite(fs_above(in));
     }
     return water_finite(fs_under(in));
+}
+
+// ── Debug views ──────────────────────────────────────────────────────────────
+// `debug_views.rs` lists them and has their scales, five colours each: those are
+// `WATER_VIEW_COLOURS`.
+
+override WATER_VIEW: u32 = 0u;
+const WATER_VIEW_DEPTH: u32 = 0u;
+const WATER_VIEW_FLOW: u32 = 1u;
+const WATER_VIEW_WAVES: u32 = 2u;
+
+/// `metres` on a scale of 0, 1, `step`, `step` squared and so on.
+fn water_view_scale(metres: f32, step: f32) -> f32 {
+    if metres < 1.0 { return max(metres, 0.0); }
+    return 1.0 + log2(metres) / log2(step);
+}
+
+/// Which of the bounds' colours a flat water has at a place where a pixel is
+/// `across` metres wide.
+fn water_view_bounds(xz: vec2f, across: f32) -> f32 {
+    let edge = min(xz - water.lo, water.hi - xz);
+    if water.bounded && min(edge.x, edge.y) < max(3.0 * across, 0.05) { return 4.0; }
+    let change = water_change(xz);
+    if abs(change.height) > 0.005 || change.foam > 0.01 || change.hole > 0.01 { return 3.0; }
+    if water_sea(xz).damp.x < 0.98 * water_calm { return 1.0; }
+    return select(0.0, 2.0, water_change_level(xz) >= 0);
+}
+
+fn water_view(in: VertexOutput, view_dir: vec3f, above: bool, across: f32) -> f32 {
+    let mesh = water_volume_is_mesh(volumes[in.vol_index]);
+    if WATER_VIEW == WATER_VIEW_DEPTH {
+        var depth = in.depth;
+        if !mesh && above {
+            let path = water_path_length(in.position.xy * viewport.zw, in.world_pos, volumes[in.vol_index]);
+            depth = path * max(-dot(view_dir, water_up_here), 0.0);
+        } else if !mesh {
+            depth = water_sea(in.surface_xz).depth;
+        }
+        return water_view_scale(depth, 4.0);
+    }
+    if WATER_VIEW == WATER_VIEW_FLOW {
+        return water_view_scale(select(0.0, length(in.flow), mesh), 2.0);
+    }
+    if WATER_VIEW == WATER_VIEW_WAVES {
+        return 2.0 + select(water_at(in.world_pos).y, 0.0, mesh);
+    }
+    return select(water_view_bounds(in.surface_xz, across), 0.0, mesh);
+}
+
+@fragment
+fn fs_view(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let across = max(length(fwidth(in.surface_xz)), 1e-4);
+    let above = water_shows(in, front);
+    let view_dir = normalize(in.world_pos - cameras[0].position_near.xyz);
+    let at = clamp(water_view(in, view_dir, above, across), 0.0, 4.0);
+    let first = min(u32(at), 3u);
+    let colours = WATER_VIEW_COLOURS;
+    let colour = mix(colours[5u * WATER_VIEW + first], colours[5u * WATER_VIEW + first + 1u], at - f32(first));
+    // A little shape, so that the waves are told apart.
+    let facing = abs(dot(water_face(in.world_pos), view_dir));
+    return vec4f(colour * mix(0.75, 1.0, facing), 1.0);
 }
