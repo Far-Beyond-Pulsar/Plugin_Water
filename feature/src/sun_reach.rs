@@ -173,7 +173,10 @@ fn surface_shader(
     let views = crate::debug_views::ramps();
     let surface = include_str!("../shaders/surface.wgsl");
     let (chains, shows) = if portals {
-        let chains = concat!("//!use portal_chain\n", include_str!("../shaders/surface_portals.wgsl"));
+        let chains = concat!(
+            "//!use portal_chain\n",
+            include_str!("../shaders/surface_portals.wgsl")
+        );
         (chains, helio_portal_api::PORTAL_SHOWS_SNIPPET)
     } else {
         ("", helio_portal_api::PORTAL_SHOWS_ALL_SNIPPET)
@@ -259,7 +262,11 @@ mod tests {
             ..Default::default()
         };
         let binding = helio_mats::MaterialBindingConfig::from_capabilities(features, limits);
-        for (rays, portals) in [None, Some(binding)].into_iter().zip([false, true]).chain([(None, true)]) {
+        for (rays, portals) in [None, Some(binding)]
+            .into_iter()
+            .zip([false, true])
+            .chain([(None, true)])
+        {
             let (source, snippets) = surface_shader(rays, portals);
             let source = helio_core::shader::resolve_with(&source, &snippets);
             let capabilities = naga::valid::Capabilities::all();

@@ -56,7 +56,8 @@ fn ask(degrees: [f32; RAYS]) -> Vec<[f32; 4]> {
         ..Default::default()
     }))
     .expect("GPU device");
-    let (surface, snippets) = crate::sun_reach::SunReach::maps(&device).surface_shader(&device, false);
+    let (surface, snippets) =
+        crate::sun_reach::SunReach::maps(&device).surface_shader(&device, false);
     let source = format!("{surface}\n{PROBE}");
     let shader = helio_core::shader::module_with(&device, "Refraction probe", &source, &snippets);
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

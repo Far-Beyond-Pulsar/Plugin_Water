@@ -262,7 +262,8 @@ fn render_told(
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
     let seen_from = told.eye.unwrap_or(EYE);
-    let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device, false);
+    let (surface, snippets) =
+        crate::sun_reach::SunReach::maps(device).surface_shader(device, false);
     let source = format!("{surface}\n{PROBE}");
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
     let (grid, mesh) = (super::vertex_buffers(), super::mesh_vertex_buffers());

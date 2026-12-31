@@ -1527,9 +1527,7 @@ impl RenderPass for WaterSimPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::TextureView(
-                            &self.caustics_near_view,
-                        ),
+                        resource: wgpu::BindingResource::TextureView(&self.caustics_near_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -1553,9 +1551,7 @@ impl RenderPass for WaterSimPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 10,
-                        resource: wgpu::BindingResource::TextureView(
-                            gbuffer_normal_view,
-                        ),
+                        resource: wgpu::BindingResource::TextureView(gbuffer_normal_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 11,
@@ -1563,15 +1559,11 @@ impl RenderPass for WaterSimPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 12,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.ocean_fft.slopes_view(),
-                        ),
+                        resource: wgpu::BindingResource::TextureView(self.ocean_fft.slopes_view()),
                     },
                     wgpu::BindGroupEntry {
                         binding: 13,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.changes.view(),
-                        ),
+                        resource: wgpu::BindingResource::TextureView(self.changes.view()),
                     },
                     wgpu::BindGroupEntry {
                         binding: 14,
@@ -1579,9 +1571,7 @@ impl RenderPass for WaterSimPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 15,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.shore_texture.view(),
-                        ),
+                        resource: wgpu::BindingResource::TextureView(self.shore_texture.view()),
                     },
                     wgpu::BindGroupEntry {
                         binding: 16,
@@ -1619,15 +1609,11 @@ impl RenderPass for WaterSimPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 23,
-                        resource: wgpu::BindingResource::TextureView(
-                            &self.caustics_deep_view,
-                        ),
+                        resource: wgpu::BindingResource::TextureView(&self.caustics_deep_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 24,
-                        resource: wgpu::BindingResource::Sampler(
-                            &self.caustics_sampler,
-                        ),
+                        resource: wgpu::BindingResource::Sampler(&self.caustics_sampler),
                     },
                     wgpu::BindGroupEntry {
                         binding: 25,
@@ -1647,9 +1633,7 @@ impl RenderPass for WaterSimPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 22,
-                        resource: wgpu::BindingResource::TextureView(
-                            aerial_transmittance_tex,
-                        ),
+                        resource: wgpu::BindingResource::TextureView(aerial_transmittance_tex),
                     },
                     wgpu::BindGroupEntry {
                         binding: 29,
