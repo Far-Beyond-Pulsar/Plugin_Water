@@ -60,6 +60,7 @@ impl pulsar_scenedb::handle_ledger::ContentAddressed for WaterSurfaceKey {
 )]
 #[removed("sun_direction", in = 2)]
 #[category("Bounds", category_color = "#3AA0FF")]
+#[category("Buoyancy", category_color = "#3AA0FF")]
 #[category("Waves", category_color = "#3AA0FF")]
 #[category("Wind", category_color = "#3AA0FF")]
 #[category("Visual", category_color = "#2FA88A")]
@@ -122,6 +123,14 @@ pub struct WaterVolumeComponent {
     /// ([`helio_water_api::LiveSurface::behind`]).
     #[serde(skip)]
     pub surface_behind: f32,
+
+    // ── Buoyancy ────────────────────────────────────────────────────────
+    /// What a cubic metre of it weighs, in kilograms: 1000 is fresh water,
+    /// 1025 the sea, about 1200 a salt lake. What is lighter floats in it, the
+    /// higher the heavier the water is. It does not change how the water looks
+    /// (`density` under Underwater is the fog's).
+    #[property(min = 1.0, max = 30000.0, step = 1.0, category = "Buoyancy")]
+    pub liquid_density: f32,
 
     // ── Waves ───────────────────────────────────────────────────────────
     /// Where the sky's weather is simulated, the waves are those that its wind
@@ -273,6 +282,7 @@ impl Default for WaterVolumeComponent {
             surface_indices: Arc::from([]),
             surface_reach: 0.0,
             surface_behind: 0.0,
+            liquid_density: 1000.0,
             follows_weather: true,
             share: None,
             wave_amplitude: 0.5,
