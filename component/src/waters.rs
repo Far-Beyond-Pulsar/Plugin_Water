@@ -106,7 +106,7 @@ pub fn chart(place: &Place, at: DVec3) -> Chart {
 /// What a volume is, and where.
 pub(crate) struct Placed<'a> {
     pub instance: Entity,
-    object: Entity,
+    pub object: Entity,
     pub volume: &'a WaterVolumeComponent,
     pub place: Place,
     /// Its surface is a mesh.
@@ -163,12 +163,14 @@ pub fn waters(world: &World, waters: &mut Liquids) {
 /// The volumes whose water is round, for the pass that draws them. The sea and
 /// the lakes of a planet wait for its ground
 /// ([`undrawn`](pulsar_solids::SolidSource::undrawn)): alone they would be a
-/// ball of water.
+/// ball of water. Also says what the Problems panel should about the level's
+/// water.
 #[cfg(feature = "gpu")]
 pub fn publish_rounds(
     world: &World,
     _problems: &mut Vec<String>,
 ) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    crate::findings::report(world);
     let mut rounds: Vec<_> = placed(world).filter_map(|placed| round(&placed)).collect();
     if rounds.is_empty() {
         return None;
