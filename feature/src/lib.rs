@@ -504,8 +504,7 @@ fn pack_shore_spray_emitters(map: &WaterShoreMap, target_count: u32) -> Vec<[f32
         return Vec::new();
     }
     let size = SHORE_MAP_SIZE as usize;
-    let mut eligible = Vec::<u32>::new();
-    eligible.reserve(map.shore.len() / 16);
+    let mut eligible = Vec::<u32>::with_capacity(map.shore.len() / 16);
     for (idx, field) in map.shore.iter().enumerate() {
         let depth = -field[0];
         if (0.3..=3.2).contains(&depth) && field[1] <= 150.0 {
@@ -940,8 +939,9 @@ impl RenderPass for WaterSimPass {
             .prepare(ctx.queue, ctx.time_delta.max(0.0), ocean_read && ocean_due);
         if self.spray_emitters_dirty {
             let limits = ctx.device.limits();
-            let binding_limit =
-                u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+            let binding_limit = limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size);
             let capacity = (binding_limit / WATER_SPRAY_EMITTER_STRIDE) as usize;
             let count = self.spray_emitters_pending.len().min(capacity);
             let packed = &self.spray_emitters_pending[..count];

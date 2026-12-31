@@ -570,7 +570,6 @@ fn build_terrain(
             row.base_color = tint;
         }
     }
-    let materials = materials;
     // Fine near the shore (2 m cells, 8 m tiles), coarse out to the horizon
     // (16 m cells, 64 m tiles) and a metre under the fine lattice at its edge.
     let fine = lattice(175, 4, 2.0, 0.0, 0.0);
