@@ -86,21 +86,25 @@ fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
         let comes = mix(0.6, 1.0, value_noise(surf.place * 0.02 + vec2f(wave * 7.3, wave * 3.1)));
         if place >= comes { continue; }
         let film = comes * wet_stands(phase) - place;
+        // A wave that only just gets here leaves little: nothing has an edge
+        // where one place is reached and the next is not.
+        let got = smoothstep(0.0, 0.1, comes - place);
         if ago == 0 && film > 0.0 {
             wet.film = saturate(film / 0.12);
-            wet.shine = 1.0;
+            wet.shine = got;
             // Foam along the front as it comes, then lace that thins out.
             let front = 1.0 - smoothstep(0.0, 0.15, film);
             let rises = 1.0 - smoothstep(0.9 * WET_RISES, 1.4 * WET_RISES, phase);
             let holes = value_noise(surf.fine * 1.7) * 0.6 + value_noise(surf.fine * 4.3) * 0.4;
             let lace = mix(0.25, smoothstep(0.5, 0.7, holes), near) * (1.0 - phase) * smoothstep(0.2, 0.5, runup);
-            wet.foam = max(front * rises * mix(1.0, 0.6 + 0.4 * holes, near), 0.6 * lace);
+            wet.foam = max(front * rises * mix(1.0, 0.6 + 0.4 * holes, near), 0.6 * lace)
+                * smoothstep(0.0, 0.02, film);
             break;
         }
         // Since when it is bare.
         let left = WET_RISES + (1.0 - WET_RISES) * sqrt(1.0 - max(place, 0.0) / comes);
         let since = phase - left + f32(ago);
-        if since > 0.0 { wet.shine = max(wet.shine, exp(-since * period / WET_DRIES)); }
+        if since > 0.0 { wet.shine = max(wet.shine, got * exp(-since * period / WET_DRIES)); }
     }
     // What is under the water at rest is seen through it.
     let under = smoothstep(-0.6, -0.1, height);
