@@ -153,7 +153,8 @@ impl SunReach {
 /// The surface shader over shadow maps, or over rays that read the materials
 /// through `rays`.
 fn surface_shader(rays: Option<helio_mats::MaterialBindingConfig>) -> (String, Vec<ShaderSnippet>) {
-    let surface = include_str!("../shaders/surface.wgsl");
+    let views = crate::debug_views::ramps();
+    let surface = include_str!("../shaders/surface.wgsl").to_owned() + &views;
     let mut snippets = vec![
         helio_frame_api::gbuffer::SURFACE_SNIPPET,
         helio_frame_api::gbuffer::BSDF_SNIPPET,

@@ -32,17 +32,17 @@ fn storage_read_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The surface's render pipeline from a vertex entry and its buffers: the shared `fs_main`,
-/// no culling (the camera's side is decided per fragment), and its own depth
+/// The surface's render pipeline from a vertex entry and its buffers, and a fragment entry
+/// (`fs_main`, or `fs_view` for a debug view) and its constants: no culling (the camera's side is decided per fragment), and its own depth
 /// so near swells hide far ones.
-fn surface_pipeline_for(
+pub(crate) fn surface_pipeline_for(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     label: &'static str,
     (vertex_entry, buffers): (&'static str, &[Option<wgpu::VertexBufferLayout<'_>>]),
-    constants: &[(&str, f64)],
+    (fragment_entry, constants): (&'static str, &[(&str, f64)]),
 ) -> helio_core::shader::DeferredRender {
     helio_core::shader::create_render_pipeline_deferred(
         device,
@@ -57,7 +57,7 @@ fn surface_pipeline_for(
             },
             fragment: Some(wgpu::FragmentState {
                 module: shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fragment_entry),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants,
                     ..Default::default()
@@ -1371,7 +1371,7 @@ impl WaterSimPass {
             surface_format,
             "Water Surface Pipeline",
             ("vs_main", &crate::surface_draws::vertex_buffers()),
-            &surface_constants,
+            ("fs_main", &surface_constants),
         );
         // The surfaces given as meshes: the same fragment stage and depth,
         // the vertices pulled from the surface pools (no vertex buffer).
@@ -1382,8 +1382,10 @@ impl WaterSimPass {
             surface_format,
             "Water Surface Mesh Pipeline",
             ("vs_mesh", &[]),
-            &surface_constants,
+            ("fs_main", &surface_constants),
         );
+        let views =
+            crate::debug_views::WaterViews::new(render_pl_layout, surface_shader, surface_format);
 
         let spray_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Water Spray BGL"),
@@ -1775,6 +1777,7 @@ impl WaterSimPass {
             caustics_pipeline: caustics.pipeline,
             surface_pipeline,
             surface_mesh_pipeline,
+            views,
             sun,
             internal_width,
             internal_height,
