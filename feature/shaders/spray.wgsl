@@ -171,7 +171,11 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     let amplitude = sea.wave.first_train.x;
     let omega = sea.wave.first_train.z;
     let phase = sea.wave.first_train.w;
-    let strength = smoothstep(0.35, 0.8, sea.wave.breaking) * smoothstep(0.08, 0.35, amplitude);
+    // On a map of depths only a crest well into its break throws any. The
+    // authored shore has its emitters in the surf zone only, and lower waves.
+    var breaking = sea.wave.breaking;
+    if its >= 0 { breaking = smoothstep(0.35, 0.8, breaking); }
+    let strength = breaking * smoothstep(0.08, 0.35, amplitude);
     if strength <= 0.01 { return out; }
     let random_a = emitter.z;
     let random_b = emitter.w;
