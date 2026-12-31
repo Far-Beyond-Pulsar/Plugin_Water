@@ -12,3 +12,13 @@
 "Wind": "Viento"
 
 Water.Label.WaterVolume: "Volumen de agua"
+
+# The Water tool mode
+Water.Mode.Name: "Agua"
+Water.Mode.Description: "Crear ríos a lo largo de splines y ajustar volúmenes de agua"
+Water.Mode.Hint: "Selecciona una spline para crear un río a lo largo de ella, o un volumen de agua para arrastrar su caja y su superficie."
+Water.Mode.Width: "Anchura"
+Water.Mode.Depth: "Profundidad"
+Water.Mode.MakeRiver: "Crear río"
+Water.Mode.RebuildRiver: "Rehacer río"
+Water.Mode.Resize: "Ajustar agua"

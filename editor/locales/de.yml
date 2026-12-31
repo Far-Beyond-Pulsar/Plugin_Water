@@ -12,3 +12,13 @@
 "Wind": "Wind"
 
 Water.Label.WaterVolume: "Wasservolumen"
+
+# The Water tool mode
+Water.Mode.Name: "Wasser"
+Water.Mode.Description: "Flüsse entlang von Splines anlegen und Wasservolumen anpassen"
+Water.Mode.Hint: "Einen Spline wählen, um einen Fluss daran anzulegen, oder ein Wasservolumen, um Kasten und Oberfläche zu ziehen."
+Water.Mode.Width: "Breite"
+Water.Mode.Depth: "Tiefe"
+Water.Mode.MakeRiver: "Fluss anlegen"
+Water.Mode.RebuildRiver: "Fluss neu erstellen"
+Water.Mode.Resize: "Wasser anpassen"
