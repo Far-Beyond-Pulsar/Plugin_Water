@@ -27,6 +27,10 @@ struct Wet {
     damp: f32,
     // How much of its shine it still has since the water drained.
     shine: f32,
+    // How much the ground shows that it was wet, once the film is off it: little
+    // where the waves run up no more than a hand's breadth, as on a lake, whose
+    // band would otherwise lie there dark and never move.
+    marks: f32,
 }
 
 /// How high above the sea at rest its waves run up, m: 2 in 100 come higher.
@@ -59,7 +63,7 @@ fn wet_surf(xz: vec2f) -> Surf {
 /// How wet ground is `height` metres above the water at rest, over the place `xz`
 /// of its map, seen from `far` metres.
 fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
-    let dry = Wet(0.0, 0.0, 0.0, 0.0);
+    let dry = Wet(0.0, 0.0, 0.0, 0.0, 0.0);
     let surf = wet_surf(xz);
     if surf.share <= 1e-4 { return dry; }
     let turn = 2.0 * HELIO_PI;
@@ -78,7 +82,8 @@ fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
     let near = 1.0 - smoothstep(40.0, 120.0, far);
     let waves = (surf.often * max(surf.travel, 0.0) + surf.phases.x + surf_bend(surf)) / turn;
     let phase = fract(waves);
-    var wet = Wet(0.0, 0.0, 1.0 - smoothstep(1.0, 1.4, place), 0.0);
+    var wet = Wet(0.0, 0.0, 1.0 - smoothstep(0.75, 1.4, place), 0.0,
+        mix(0.25, 1.0, smoothstep(0.1, 0.4, runup)));
     // This wave, and what the last one left.
     for (var ago = 0; ago < 2; ago++) {
         // Not every one comes as far.
@@ -108,7 +113,7 @@ fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
     }
     // What is under the water at rest is seen through it.
     let under = smoothstep(-0.6, -0.1, height);
-    return Wet(wet.film * under, wet.foam * under, wet.damp * under, wet.shine * under);
+    return Wet(wet.film * under, wet.foam * under, wet.damp * under, wet.shine * under, wet.marks);
 }
 
 /// The same at `point` in the world: by the first water whose waves reach it.
@@ -124,7 +129,7 @@ fn wet_at(point: vec3f, far: f32) -> Wet {
         let wet = wet_ground(at.xz, at.y, far);
         if wet.damp > 0.0 { return wet; }
     }
-    return Wet(0.0, 0.0, 0.0, 0.0);
+    return Wet(0.0, 0.0, 0.0, 0.0, 0.0);
 }
 
 /// Covers the picture where any water has breakers, and nothing else.
@@ -160,11 +165,11 @@ fn fs_main(@builtin(position) clip_pos: vec4<f32>) -> Over {
     if (textureLoad(gbuf_specular, pix, 0).x & GBUFFER_SPECULAR_NO_OVERLAYS) != 0u { discard; }
     // Sand that a wave was on lately is dark, up to where it came; what only the
     // highest reach is a little darker than the dry. It shines under the film.
-    let dark = mix(1.0, 0.55, max(wet.film, 0.25 * wet.damp + 0.75 * wet.shine));
+    let dark = mix(1.0, 0.55, max(wet.film, wet.marks * (0.25 * wet.damp + 0.75 * wet.shine)));
     let foam = 0.8 * wet.foam;
     // (A thin film follows what it lies on: as smooth as open water, each face of
     // blocky ground would mirror the sky by itself.)
-    let smooth_share = max(0.75 * wet.film, max(0.4 * wet.shine, 0.1 * wet.damp)) * (1.0 - foam);
+    let smooth_share = max(0.75 * wet.film, wet.marks * max(0.4 * wet.shine, 0.1 * wet.damp)) * (1.0 - foam);
     return Over(
         vec4<f32>(vec3<f32>(0.78, 0.84, 0.84) * foam, dark * (1.0 - foam)),
         vec4<f32>(0.0, 0.22 * smooth_share + 0.6 * foam, 0.0, (1.0 - smooth_share) * (1.0 - foam)),
