@@ -1534,7 +1534,11 @@ fn fs_above(in: VertexOutput) -> vec4f {
     }
 
     // ── Where there is foam ──────────────────────────────────────────────────
-    let shore = sea.wave;
+    var shore = sea.wave;
+    // A lip is water that is thrown: little of the white lies on it, and less
+    // under it, so that it stands off the foam below.
+    let thrown = shore_lip(sea.wave, in.cell_size);
+    shore.foam *= 1.0 - thrown * select(0.55, 0.85, dot(normal, water_up_here) < 0.0);
     let pixel = 2.0 * view_z * viewport.w / cameras[helio_view].proj[1][1];
     var foam_source = water_foam(max(refr_z - view_z, 0.0), pixel, in.surface_xz, sea, vol);
     // The wind's own whitecaps. Far off they are a share of each pixel.
