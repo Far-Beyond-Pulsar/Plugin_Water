@@ -3,7 +3,9 @@
 //! draw a volume row. Each takes the grid's rings that reach its volume's box,
 //! and `vs_main` pulls the vertices outside the box in to it, so a lake costs
 //! the area it covers. Where surfaces overlap on screen the surface pass's
-//! depth keeps the nearer.
+//! depth keeps the nearer. What portals show of them is drawn the same way,
+//! once more for each chain of portals that may show any
+//! (`helio_portal_api::PORTAL_VIEWS`).
 //!
 //! What the volumes share: the ocean spectrum (each scales it by its own wave
 //! amplitude), the foam material, the shore map, the caustics field and the one
@@ -23,6 +25,17 @@ const DRAW_BYTES: u64 = 20;
 pub(crate) struct SurfaceView {
     planes: [[f32; 4]; 6],
     eye: [f32; 4],
+    index: u32,
+    _pad: [u32; 3],
+}
+
+/// The most views water is drawn in: the frame's own, and portals' after it, the
+/// ones looked through directly first.
+pub(crate) const MOST_VIEWS: usize = 33;
+
+/// What `vs_mesh` reads: the draw's row alone.
+pub(crate) fn mesh_vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 1] {
+    [Some(DRAW_SLOT_LAYOUT)]
 }
 
 /// What `vs_main` reads: the grid, and the draw's row. Not its
@@ -36,9 +49,12 @@ pub(crate) struct SurfaceDraws {
     pipeline: helio_core::shader::DeferredCompute,
     layout: wgpu::BindGroupLayout,
     radii: wgpu::Buffer,
-    view: wgpu::Buffer,
+    /// [`Self::set_views`]'s.
+    views: wgpu::Buffer,
     draws: wgpu::Buffer,
     rows: wgpu::Buffer,
+    /// Which views those are.
+    drawn: Vec<u32>,
     bindings: Option<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
@@ -67,7 +83,7 @@ impl SurfaceDraws {
             entries: &[
                 entry(0, storage(true)),
                 entry(1, storage(true)),
-                entry(2, wgpu::BufferBindingType::Uniform),
+                entry(2, storage(true)),
                 entry(3, storage(false)),
                 entry(4, wgpu::BufferBindingType::Uniform),
             ],
@@ -93,35 +109,25 @@ impl SurfaceDraws {
             contents: bytemuck::cast_slice(radii),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let view = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Water Surface Draws View"),
-            size: std::mem::size_of::<SurfaceView>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let draws = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Water Surface Indirect Draws"),
-            size: u64::from(MAX_SIM_VOLUMES) * DRAW_BYTES,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let [views, draws] = room_for(device, 1);
         let rows = identity_buffer(device, "Water Surface Rows", MAX_SIM_VOLUMES);
         Self {
             pipeline,
             layout,
             radii,
-            view,
+            views,
             draws,
             rows,
+            drawn: Vec::new(),
             bindings: None,
         }
     }
 
-    /// The view the next [`Self::encode`] culls for: its frustum planes and
-    /// eye (frame space), and how far the spectrum moves a surface.
+    /// A view the next [`Self::encode`] culls for: its row of the shader's
+    /// cameras, its frustum planes and eye (frame space), and how far the
+    /// spectrum moves a surface.
     pub(crate) fn view_of(
+        index: u32,
         planes: &[[f32; 4]; 6],
         eye: [f32; 3],
         spectrum_reach: f32,
@@ -129,11 +135,28 @@ impl SurfaceDraws {
         SurfaceView {
             planes: *planes,
             eye: [eye[0], eye[1], eye[2], spectrum_reach],
+            index,
+            _pad: [0; 3],
         }
     }
 
-    pub(crate) fn view_buffer(&self) -> &wgpu::Buffer {
-        &self.view
+    /// Makes `views` the ones drawn, and gives the buffer they are to be
+    /// written to.
+    pub(crate) fn set_views(
+        &mut self,
+        device: &wgpu::Device,
+        views: &[SurfaceView],
+    ) -> &wgpu::Buffer {
+        self.drawn = views.iter().map(|view| view.index).collect();
+        if self.views.size() < std::mem::size_of_val(views) as u64 {
+            [self.views, self.draws] = room_for(device, views.len());
+            self.bindings = None;
+        }
+        let rows = (self.drawn.iter().max().map_or(0, |last| *last) + 1) * MAX_SIM_VOLUMES;
+        if self.rows.size() < u64::from(rows) * 4 {
+            self.rows = identity_buffer(device, "Water Surface Rows", rows);
+        }
+        &self.views
     }
 
     /// Writes the draws of the rows in `volumes`, whose waters lie at `places`
@@ -158,7 +181,7 @@ impl SurfaceDraws {
                 entries: &[
                     entry(0, volumes),
                     entry(1, &self.radii),
-                    entry(2, &self.view),
+                    entry(2, &self.views),
                     entry(3, &self.draws),
                     entry(4, places),
                 ],
@@ -174,17 +197,53 @@ impl SurfaceDraws {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(self.drawn.len() as u32, 1, 1);
     }
 
     /// Draws every flat surface with the pipeline, bind group and grid
     /// buffers already set on `pass`.
     pub(crate) fn draw(&self, pass: &mut helio_core::RenderCmds<'_>) {
         pass.set_vertex_buffer(1, self.rows.slice(..));
-        for row in 0..u64::from(MAX_SIM_VOLUMES) {
+        for row in 0..self.drawn.len() as u64 * u64::from(MAX_SIM_VOLUMES) {
             pass.draw_indexed_indirect(&self.draws, row * DRAW_BYTES);
         }
     }
+
+    /// Draws every volume whose surface is a mesh, with the pipeline and bind
+    /// group already set on `pass`: a vertex an index of the pool (`indices` of
+    /// them), each finding its volume by range.
+    pub(crate) fn draw_meshes(&self, pass: &mut helio_core::RenderCmds<'_>, indices: u32) {
+        pass.set_vertex_buffer(0, self.rows.slice(..));
+        for view in &self.drawn {
+            let row = view * MAX_SIM_VOLUMES;
+            pass.draw(0..indices, row..row + 1);
+        }
+    }
+}
+
+/// Buffers for `views` views, and their draws.
+fn room_for(device: &wgpu::Device, views: usize) -> [wgpu::Buffer; 2] {
+    let views = views as u64;
+    let buffer = |label, size, usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | usage,
+            mapped_at_creation: false,
+        })
+    };
+    [
+        buffer(
+            "Water Surface Draws Views",
+            views * std::mem::size_of::<SurfaceView>() as u64,
+            wgpu::BufferUsages::COPY_DST,
+        ),
+        buffer(
+            "Water Surface Indirect Draws",
+            views * u64::from(MAX_SIM_VOLUMES) * DRAW_BYTES,
+            wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC,
+        ),
+    ]
 }
 
 #[cfg(test)]

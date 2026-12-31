@@ -65,7 +65,8 @@ impl Probe {
             ..Default::default()
         }))
         .expect("GPU device");
-        let (surface, snippets) = crate::sun_reach::SunReach::maps(&device).surface_shader(&device);
+        let (surface, snippets) =
+            crate::sun_reach::SunReach::maps(&device).surface_shader(&device, false);
         let source = format!("{surface}\n{PROBE}");
         let shader =
             helio_core::shader::module_with(&device, "Wind on water probe", &source, &snippets);
