@@ -46,12 +46,15 @@ water_editor = { workspace = true, optional = true }
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
 pulsar_liquids = { workspace = true }
-# Level-record migrations (`pulsar_class::records`): the retired fields.
+# The replicated waves (`pulsar_class::replication`).
 pulsar_class = { workspace = true }
 # The editor's extension points.
 ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Loads old level records as the editor does (`tests/record_upgrade.rs`).
+pulsar_class = { workspace = true }
+serde_json = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_scene_model = { workspace = true }
 # The row join suite (`tests/scene_rows.rs`): the engine's join harness and
