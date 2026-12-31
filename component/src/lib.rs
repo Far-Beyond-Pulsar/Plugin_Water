@@ -35,6 +35,8 @@ pub mod clock;
 pub mod component;
 pub mod depths;
 #[cfg(feature = "gpu")]
+mod findings;
+#[cfg(feature = "gpu")]
 pub mod live;
 pub mod online;
 mod script;
