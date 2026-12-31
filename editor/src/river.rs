@@ -124,19 +124,18 @@ fn extent(mesh: &WaterSurfaceMesh) -> [f32; 3] {
     size
 }
 
-/// The file a rebuilt river writes: the other of two names, so the volume
-/// loads it and undo finds the one before as it was.
-fn file_for(object_id: &str, previous: &str) -> String {
+/// The file a river of these bytes is written to. It is named after them, so a
+/// rebuild never writes over the file that an earlier undo step names.
+fn file_for(object_id: &str, bytes: &[u8]) -> String {
     let name: String = object_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let first = format!("{FOLDER}/{name}_a.watersurface");
-    if previous == first {
-        format!("{FOLDER}/{name}_b.watersurface")
-    } else {
-        first
-    }
+    // FNV-1a: the same on every build of the editor.
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{FOLDER}/{name}_{hash:016x}.watersurface")
 }
 
 /// The object's water volume: its index in the object's component list and a
@@ -174,11 +173,12 @@ pub fn build(state: &mut LevelEditorState, object_id: &str, shape: Shape) -> Res
         Some((index, component)) => (Some(index), component),
         None => (None, WaterVolumeComponent::default()),
     };
-    let file = file_for(object_id, &component.surface_file);
+    let bytes = mesh.encode();
+    let file = file_for(object_id, &bytes);
     let path = std::path::Path::new(&root).join(&file);
     let folder = path.parent().ok_or("the file has no folder")?;
     engine_fs::virtual_fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    engine_fs::virtual_fs::write_file_atomically(&path, &mesh.encode())
+    engine_fs::virtual_fs::write_file_atomically(&path, &bytes)
         .map_err(|e| e.to_string())?;
     component.bounded = true;
     component.size = extent(&mesh);
@@ -238,12 +238,11 @@ mod tests {
     }
 
     #[test]
-    fn a_rebuild_writes_the_other_file() {
-        let first = file_for("object_3", "");
-        assert_eq!(first, "water/rivers/object_3_a.watersurface");
-        let second = file_for("object_3", &first);
-        assert_eq!(second, "water/rivers/object_3_b.watersurface");
-        assert_eq!(file_for("object_3", &second), first);
+    fn a_rebuild_never_writes_over_another_river() {
+        let first = file_for("object_3", b"one");
+        assert!(first.starts_with("water/rivers/object_3_"));
+        assert_eq!(file_for("object_3", b"one"), first);
+        assert_ne!(file_for("object_3", b"two"), first);
     }
 
     #[test]
