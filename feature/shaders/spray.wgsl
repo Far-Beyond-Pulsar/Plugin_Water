@@ -232,7 +232,8 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     out.view_z = -view_pos.z;
     out.spent = age / life;
     spray_seen(&out, world_pos, normalize(volumes[under].sun_direction.xyz));
-    out.alpha = strength * spray_params.amount * smoothstep(0.0, 0.08, age) * (1.0 - out.spent)
+    let thick = select(1.0, SPRAY_AUTHORED_THICK, its < 0);
+    out.alpha = thick * strength * spray_params.amount * smoothstep(0.0, 0.08, age) * (1.0 - out.spent)
         * smoothstep(-0.3, 0.2, min(y - height, over))
         * (1.0 - smoothstep(spray_params.max_distance * 0.7, spray_params.max_distance, dist))
         * smoothstep(2.5, 10.0, out.view_z);
@@ -242,6 +243,10 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
 /// How high the top of a crest stands above the rest, of its amplitude
 /// (`shore_wave`, where the phase is 0).
 const SPRAY_CREST: f32 = 1.22;
+/// How much thicker the spray of the authored shore is than its waves make it:
+/// they are low, and of a sprite that is mostly empty (`spray_covers`) so little
+/// would be left that nobody saw it.
+const SPRAY_AUTHORED_THICK: f32 = 2.5;
 
 @vertex
 fn vs_breaker(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
