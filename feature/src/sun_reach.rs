@@ -115,10 +115,24 @@ impl SunReach {
         }
     }
 
+    /// The storage buffers and the sampled textures of [`Self::layout`] (the
+    /// materials' are in binding arrays, which have limits of their own).
+    pub(crate) fn bindings(&self) -> (u32, u32) {
+        match self {
+            Self::Maps(_) => (1, 2),
+            Self::Rays(_) => (RayOccluders::STORAGE_BUFFERS, 0),
+        }
+    }
+
     /// The surface shader asking for the light this way, and what it includes.
-    pub(crate) fn surface_shader(&self, device: &wgpu::Device) -> (String, Vec<ShaderSnippet>) {
+    /// `portals`: it draws through them too.
+    pub(crate) fn surface_shader(
+        &self,
+        device: &wgpu::Device,
+        portals: bool,
+    ) -> (String, Vec<ShaderSnippet>) {
         let binding = || helio_mats::MaterialBindingConfig::for_device(device);
-        surface_shader(self.traces().then(binding))
+        surface_shader(self.traces().then(binding), portals)
     }
 
     pub(crate) fn bind_group(&self, ctx: &PassContext, ports: &WaterSimPorts) -> wgpu::BindGroup {
@@ -152,8 +166,22 @@ impl SunReach {
 
 /// The surface shader over shadow maps, or over rays that read the materials
 /// through `rays`.
-fn surface_shader(rays: Option<helio_mats::MaterialBindingConfig>) -> (String, Vec<ShaderSnippet>) {
+fn surface_shader(
+    rays: Option<helio_mats::MaterialBindingConfig>,
+    portals: bool,
+) -> (String, Vec<ShaderSnippet>) {
+    let views = crate::debug_views::ramps();
     let surface = include_str!("../shaders/surface.wgsl");
+    let (chains, shows) = if portals {
+        let chains = concat!(
+            "//!use portal_chain\n",
+            include_str!("../shaders/surface_portals.wgsl")
+        );
+        (chains, helio_portal_api::PORTAL_SHOWS_SNIPPET)
+    } else {
+        ("", helio_portal_api::PORTAL_SHOWS_ALL_SNIPPET)
+    };
+    let surface = format!("{surface}{chains}{views}");
     let mut snippets = vec![
         helio_frame_api::gbuffer::SURFACE_SNIPPET,
         helio_frame_api::gbuffer::BSDF_SNIPPET,
@@ -170,6 +198,8 @@ fn surface_shader(rays: Option<helio_mats::MaterialBindingConfig>) -> (String, V
         helio_light_api::LIGHT_LIST_SNIPPET,
         helio_light_api::LIGHT_ZBINS_SNIPPET,
         helio_light_api::SUN_OCCLUSION_SNIPPET,
+        helio_portal_api::PORTAL_CHAIN_SNIPPET,
+        shows,
     ];
     let Some(binding) = rays else {
         snippets.extend([
@@ -232,8 +262,12 @@ mod tests {
             ..Default::default()
         };
         let binding = helio_mats::MaterialBindingConfig::from_capabilities(features, limits);
-        for rays in [None, Some(binding)] {
-            let (source, snippets) = surface_shader(rays);
+        for (rays, portals) in [None, Some(binding)]
+            .into_iter()
+            .zip([false, true])
+            .chain([(None, true)])
+        {
+            let (source, snippets) = surface_shader(rays, portals);
             let source = helio_core::shader::resolve_with(&source, &snippets);
             let capabilities = naga::valid::Capabilities::all();
             let mut parser =

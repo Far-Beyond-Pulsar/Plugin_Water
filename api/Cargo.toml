@@ -17,5 +17,9 @@ glam = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 pulsar_scenedb = { workspace = true }
 
+[dev-dependencies]
+# The rows' WGSL twins (naga's layout).
+naga = { workspace = true, features = ["wgsl-in"] }
+
 [lints]
 workspace = true

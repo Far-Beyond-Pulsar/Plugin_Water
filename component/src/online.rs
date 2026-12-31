@@ -42,6 +42,10 @@ pub fn news(world: &World, anew: bool, say: &mut dyn FnMut(u64, Vec<u8>)) {
     let Some(now) = clock::seconds(world) else {
         return;
     };
+    // A world with no water has nothing to say, not even the time.
+    if told.waters.is_empty() && world.query::<&WaterVolumeComponent>().next().is_none() {
+        return;
+    }
     let is_due = |at: f64| !(0.0..CLOCK_EVERY).contains(&(now - at));
     if told.clock.is_none_or(is_due) {
         told.clock = Some(now);
@@ -110,4 +114,18 @@ pub fn hear(world: &mut World, key: u64, piece: &[u8]) -> Result<bool, String> {
         world.insert(instance, Raised::told(read(piece).ok_or_else(wrong)?));
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_world_without_water_tells_its_players_nothing() {
+        let mut world = World::new();
+        clock::set(&mut world, 1.0);
+        let mut said = 0;
+        news(&world, true, &mut |_, _| said += 1);
+        assert_eq!(said, 0);
+    }
 }

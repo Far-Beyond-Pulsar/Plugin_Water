@@ -19,9 +19,6 @@ use crate::WaterVolumeComponent;
 
 /// Which liquid it is.
 pub const WATER: Liquid = Liquid::named("water");
-/// What a cubic metre of fresh water weighs, kg.
-const FRESH: f64 = 1000.0;
-
 /// An object closer to a planet's centre than this share of its radius is the
 /// planet, not something on it.
 const INSIDE: f64 = 0.5;
@@ -106,7 +103,7 @@ pub fn chart(place: &Place, at: DVec3) -> Chart {
 /// What a volume is, and where.
 pub(crate) struct Placed<'a> {
     pub instance: Entity,
-    object: Entity,
+    pub object: Entity,
     pub volume: &'a WaterVolumeComponent,
     pub place: Place,
     /// Its surface is a mesh.
@@ -148,7 +145,7 @@ impl Placed<'_> {
             surface: self.place.surface,
             basin: self.place.basin,
             flow: DVec3::ZERO,
-            density: FRESH,
+            density: f64::from(self.volume.liquid_density),
         }
     }
 }
@@ -163,12 +160,14 @@ pub fn waters(world: &World, waters: &mut Liquids) {
 /// The volumes whose water is round, for the pass that draws them. The sea and
 /// the lakes of a planet wait for its ground
 /// ([`undrawn`](pulsar_solids::SolidSource::undrawn)): alone they would be a
-/// ball of water.
+/// ball of water. Also says what the Problems panel should about the level's
+/// water.
 #[cfg(feature = "gpu")]
 pub fn publish_rounds(
     world: &World,
     _problems: &mut Vec<String>,
 ) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    crate::findings::report(world);
     let mut rounds: Vec<_> = placed(world).filter_map(|placed| round(&placed)).collect();
     if rounds.is_empty() {
         return None;
@@ -297,6 +296,26 @@ mod tests {
         let flat = at(&ocean, DVec3::new(5.0, 10.0, 0.0), &Gravity::default());
         assert_eq!(flat.surface, Surface::Flat(12.0));
         assert_eq!(flat.basin, None);
+    }
+
+    #[test]
+    fn what_floats_is_told_how_heavy_the_water_is() {
+        let brine = WaterVolumeComponent {
+            liquid_density: 1200.0,
+            ..Default::default()
+        };
+        let weighs = |volume: &WaterVolumeComponent| {
+            let placed = Placed {
+                instance: Entity::DANGLING,
+                object: Entity::DANGLING,
+                volume,
+                place: at(volume, DVec3::ZERO, &Gravity::default()),
+                mesh: false,
+            };
+            placed.pool().density
+        };
+        assert_eq!(weighs(&brine), 1200.0);
+        assert_eq!(weighs(&WaterVolumeComponent::default()), 1000.0);
     }
 
     #[test]

@@ -16,6 +16,8 @@ requires = [
     { id = "pulsar.lights.api", optional = true },
     { id = "pulsar.meshes.api", optional = true },
     { id = "pulsar.materials.api", optional = true },
+    # What portals show of the surface. Without portals there is only the frame's own view.
+    { id = "pulsar.portals.api", optional = true },
     # The curve a river follows. Without splines there is none to select.
     { id = "pulsar.splines.api", optional = true },
 ]
