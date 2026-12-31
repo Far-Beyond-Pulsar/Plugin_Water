@@ -19,6 +19,7 @@ pub mod beds;
 mod capture_schedule;
 pub mod changes;
 pub mod components;
+pub mod debug_views;
 pub mod gpu_types;
 pub mod ocean_fft;
 pub mod places;
@@ -171,6 +172,32 @@ fn top_grid_radii() -> Vec<f32> {
     radii
 }
 
+/// The triangles of [`make_top_grid`]: a fan round vertex 0, then a band of
+/// quads from each of the `rings` to the next.
+fn top_grid_indices(rings: u32) -> Vec<u32> {
+    const ANGULAR: u32 = TOP_GRID_ANGULAR;
+    let mut indices = Vec::with_capacity(((rings * 6 + 3) * ANGULAR) as usize);
+    for a in 0..ANGULAR {
+        indices.extend_from_slice(&[0, 1 + (a + 1) % ANGULAR, 1 + a]);
+    }
+    for ring in 0..rings.saturating_sub(1) {
+        let inner = 1 + ring * ANGULAR;
+        let outer = inner + ANGULAR;
+        for a in 0..ANGULAR {
+            let next = (a + 1) % ANGULAR;
+            indices.extend_from_slice(&[
+                inner + a,
+                inner + next,
+                outer + a,
+                inner + next,
+                outer + next,
+                outer + a,
+            ]);
+        }
+    }
+    indices
+}
+
 /// The static camera-centred polar grid. Rings grow geometrically so their
 /// cells stay close to square; the last ring is a flat far-field skirt. A fan
 /// and rings of quads, in the order `surface_draws.wgsl` takes them. A vertex
@@ -200,26 +227,7 @@ fn make_top_grid(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
         previous_radius = *radius;
     }
 
-    let mut indices =
-        Vec::<u32>::with_capacity((radii.len() * ANGULAR as usize * 6) + (ANGULAR as usize * 3));
-    for a in 0..ANGULAR {
-        indices.extend_from_slice(&[0, 1 + (a + 1) % ANGULAR, 1 + a]);
-    }
-    for ring in 0..radii.len().saturating_sub(1) {
-        let inner = 1 + ring as u32 * ANGULAR;
-        let outer = inner + ANGULAR;
-        for a in 0..ANGULAR {
-            let next = (a + 1) % ANGULAR;
-            indices.extend_from_slice(&[
-                inner + a,
-                inner + next,
-                outer + a,
-                inner + next,
-                outer + next,
-                outer + a,
-            ]);
-        }
-    }
+    let indices = top_grid_indices(radii.len() as u32);
     let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Water Top Grid VB"),
         contents: bytemuck::cast_slice(&verts),
@@ -362,6 +370,9 @@ pub struct WaterSimPass {
 
     pub(crate) caustics_render_bgl: wgpu::BindGroupLayout,
     pub(crate) render_bgl: wgpu::BindGroupLayout,
+    /// Of a frame without portals; nothing where the device has no room to draw
+    /// through any (`portals_fit`).
+    pub(crate) no_portal_mask: Option<wgpu::TextureView>,
     pub(crate) render_bg: helio_core::CachedBindGroup,
     pub(crate) underwater_tint_bg: helio_core::CachedBindGroup,
     pub(crate) underwater_back_bg: helio_core::CachedBindGroup,
@@ -372,6 +383,8 @@ pub struct WaterSimPass {
     /// pulls every volume's triangles from the surface pools in one draw,
     /// shaded by the same `fs_main`.
     pub(crate) surface_mesh_pipeline: helio_core::shader::DeferredRender,
+    /// What paints them instead while a debug view is on.
+    pub(crate) views: debug_views::WaterViews,
     /// What cuts the sun on the surface.
     pub(crate) sun: sun_reach::SunReach,
 
@@ -852,6 +865,22 @@ impl RenderPass for WaterSimPass {
         }
     }
 
+    fn set_debug_mode(&mut self, mode: u32) {
+        self.views.set_mode(mode);
+    }
+
+    fn debug_views(&self) -> &'static [helio_core::DebugViewDescriptor] {
+        debug_views::VIEWS
+    }
+
+    fn debug_view_legend(&self, debug_mode: u32) -> Option<helio_core::DebugViewLegend> {
+        debug_views::legend(debug_mode)
+    }
+
+    fn debug_view_category(&self, _debug_mode: u32) -> &'static str {
+        debug_views::CATEGORY
+    }
+
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         let changes = std::mem::take(&mut *self.control.0.lock().unwrap());
         for change in changes {
@@ -933,15 +962,41 @@ impl RenderPass for WaterSimPass {
             .water_in_view
             .reach(rounds, &planes, ctx.world_origin, near, margin_of)
             .or(places::reach(rounds, &planes, from, margin_of));
-        ctx.write_buffer(
-            self.surface_draws.view_buffer(),
-            0,
-            bytemuck::bytes_of(&surface_draws::SurfaceDraws::view_of(
-                &planes,
-                [eye[0], eye[1], eye[2]],
-                reach::displacement_reach(&spectrum, 0.0) as f32,
-            )),
-        );
+        // And of what portals show of it. (Not the medium: that is about where
+        // the eye is.)
+        let spectrum_reach = reach::displacement_reach(&spectrum, 0.0) as f32;
+        let view_of = |index, planes: &_, eye: glam::Vec3| {
+            surface_draws::SurfaceDraws::view_of(index, planes, eye.to_array(), spectrum_reach)
+        };
+        let mut views = vec![view_of(0, &planes, near)];
+        let chains = ctx.try_value(self.io.portals.live);
+        let chains = chains.filter(|_| self.no_portal_mask.is_some());
+        for (chain, index) in chains.iter().flat_map(|chains| chains.iter().zip(1..)) {
+            // Waters stand in the open world.
+            if chain.destination_space != 0 || views.len() == surface_draws::MOST_VIEWS {
+                continue;
+            }
+            let map = chain.content_to_drawn.as_dmat4();
+            let seen = helio_portal_api::view_through(ctx.camera_data, map, map, 0);
+            let planes = helio_core::depth::frustum_planes(seen.view_proj);
+            let eye = chain.content_eye;
+            let from = places::From {
+                origin: ctx.world_origin,
+                eye: ctx.world_origin + eye.as_dvec3(),
+            };
+            let there = self
+                .water_in_view
+                .reach(rounds, &planes, ctx.world_origin, eye, margin_of)
+                .or(places::reach(rounds, &planes, from, margin_of));
+            if there.surface {
+                self.reach.surface = true;
+                self.reach.caustics |= there.caustics;
+                self.reach.aside |= there.aside;
+                views.push(view_of(index, &planes, eye));
+            }
+        }
+        let buffer = self.surface_draws.set_views(ctx.device, &views);
+        ctx.write_buffer(buffer, 0, bytemuck::cast_slice(&views));
         let spray_live = self.spray_settings.enabled
             && (!self.spray_emitters_pending.is_empty() || !self.spray_impacts.is_empty());
         // Flat water (`WaterSettings::skip_flat_ocean`): the surface
@@ -1508,6 +1563,198 @@ impl RenderPass for WaterSimPass {
                 };
 
                 let sun_bg = self.sun.bind_group(ctx, &self.io);
+                let portals = self.io.portals;
+                let views = ctx.try_buffer(portals.views);
+                let views = views.as_ref().filter(|_| self.no_portal_mask.is_some());
+                let portal_mask = ctx.try_view(portals.mask);
+                let portal_rows = [portals.chains, portals.stages].map(|port| ctx.buffer(port));
+                let mut entries = vec![
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: views.unwrap_or(ctx.camera).as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: vols_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(
+                            self.ocean_fft.displacement_view(),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.output_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&self.caustics_near_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(scene_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: self.viewport_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(gbuffer_normal_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(&hiz_nearest_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(self.ocean_fft.slopes_view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: wgpu::BindingResource::TextureView(self.changes.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: self.places.buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::TextureView(self.shore_texture.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: self.shore_params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 26,
+                        resource: wgpu::BindingResource::TextureView(self.beds.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 17,
+                        resource: wgpu::BindingResource::TextureView(&self.foam_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 18,
+                        resource: wgpu::BindingResource::Sampler(&self.foam_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 19,
+                        resource: self
+                            .reflection_capture
+                            .as_ref()
+                            .expect("reflection capture created in prepare")
+                            .camera_buffer()
+                            .as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 20,
+                        resource: wgpu::BindingResource::TextureView(
+                            self.reflection_capture
+                                .as_ref()
+                                .expect("reflection capture created in prepare")
+                                .reflection_view(),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 23,
+                        resource: wgpu::BindingResource::TextureView(&self.caustics_deep_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 24,
+                        resource: wgpu::BindingResource::Sampler(&self.caustics_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 25,
+                        resource: atmosphere_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 27,
+                        resource: wgpu::BindingResource::TextureView(sky_view_tex),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 28,
+                        resource: lights_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 21,
+                        resource: wgpu::BindingResource::TextureView(aerial_tex),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 22,
+                        resource: wgpu::BindingResource::TextureView(aerial_transmittance_tex),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 29,
+                        resource: surface_vertices
+                            .unwrap_or(&self.fallback_lights)
+                            .as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: surface_indices
+                            .unwrap_or(&self.fallback_lights)
+                            .as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 31,
+                        resource: surface_vertex_handles
+                            .unwrap_or(&self.fallback_lights)
+                            .as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 32,
+                        resource: surface_index_handles
+                            .unwrap_or(&self.fallback_lights)
+                            .as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 33,
+                        resource: zbin_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 34,
+                        resource: wgpu::BindingResource::TextureView(sun_maps),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 35,
+                        resource: sun_pages.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 36,
+                        resource: sun_frame.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 37,
+                        resource: wind.as_entire_binding(),
+                    },
+                ];
+                if let Some(no_mask) = &self.no_portal_mask {
+                    let mask = portal_mask.as_ref().unwrap_or(no_mask);
+                    for (binding, rows) in (38..).zip(&portal_rows) {
+                        entries.push(wgpu::BindGroupEntry {
+                            binding,
+                            resource: rows.as_entire_binding(),
+                        });
+                    }
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 40,
+                        resource: wgpu::BindingResource::TextureView(mask),
+                    });
+                }
                 // Rebuilt whenever anything it binds changes.
                 let render_bg = self
                     .render_bg
@@ -1516,196 +1763,7 @@ impl RenderPass for WaterSimPass {
                         &wgpu::BindGroupDescriptor {
                             label: Some("Water Render BG"),
                             layout: &self.render_bgl,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: ctx.camera.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: vols_buf.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 2,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        self.ocean_fft.displacement_view(),
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 3,
-                                    resource: wgpu::BindingResource::Sampler(&self.output_sampler),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 4,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        &self.caustics_near_view,
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 5,
-                                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 6,
-                                    resource: wgpu::BindingResource::TextureView(scene_view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 7,
-                                    resource: self.viewport_buf.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 8,
-                                    resource: wgpu::BindingResource::TextureView(depth_view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 9,
-                                    resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 10,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        gbuffer_normal_view,
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 11,
-                                    resource: wgpu::BindingResource::TextureView(&hiz_nearest_view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 12,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        self.ocean_fft.slopes_view(),
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 13,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        self.changes.view(),
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 14,
-                                    resource: self.places.buffer().as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 15,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        self.shore_texture.view(),
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 16,
-                                    resource: self.shore_params.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 26,
-                                    resource: wgpu::BindingResource::TextureView(self.beds.view()),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 17,
-                                    resource: wgpu::BindingResource::TextureView(&self.foam_view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 18,
-                                    resource: wgpu::BindingResource::Sampler(&self.foam_sampler),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 19,
-                                    resource: self
-                                        .reflection_capture
-                                        .as_ref()
-                                        .expect("reflection capture created in prepare")
-                                        .camera_buffer()
-                                        .as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 20,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        self.reflection_capture
-                                            .as_ref()
-                                            .expect("reflection capture created in prepare")
-                                            .reflection_view(),
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 23,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        &self.caustics_deep_view,
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 24,
-                                    resource: wgpu::BindingResource::Sampler(
-                                        &self.caustics_sampler,
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 25,
-                                    resource: atmosphere_buf.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 27,
-                                    resource: wgpu::BindingResource::TextureView(sky_view_tex),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 28,
-                                    resource: lights_buf.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 21,
-                                    resource: wgpu::BindingResource::TextureView(aerial_tex),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 22,
-                                    resource: wgpu::BindingResource::TextureView(
-                                        aerial_transmittance_tex,
-                                    ),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 29,
-                                    resource: surface_vertices
-                                        .unwrap_or(&self.fallback_lights)
-                                        .as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 30,
-                                    resource: surface_indices
-                                        .unwrap_or(&self.fallback_lights)
-                                        .as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 31,
-                                    resource: surface_vertex_handles
-                                        .unwrap_or(&self.fallback_lights)
-                                        .as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 32,
-                                    resource: surface_index_handles
-                                        .unwrap_or(&self.fallback_lights)
-                                        .as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 33,
-                                    resource: zbin_buf.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 34,
-                                    resource: wgpu::BindingResource::TextureView(sun_maps),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 35,
-                                    resource: sun_pages.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 36,
-                                    resource: sun_frame.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 37,
-                                    resource: wind.as_entire_binding(),
-                                },
-                            ],
+                            entries: &entries,
                         },
                     )
                     .clone();
@@ -1755,18 +1813,21 @@ impl RenderPass for WaterSimPass {
                     // reactivity pass reads); no draw while no surface can show.
                     self.surface_depth_dirty = self.reach.surface;
                     if self.reach.surface {
-                        pass.set_pipeline(&self.surface_pipeline);
+                        let (flat, mesh) = match self.views.pipelines(ctx.device) {
+                            Some([flat, mesh]) => (flat, mesh),
+                            None => (&self.surface_pipeline, &self.surface_mesh_pipeline),
+                        };
+                        pass.set_pipeline(flat);
                         pass.set_bind_group(0, &render_bg, &[]);
                         pass.set_bind_group(sun_reach::GROUP, &sun_bg, &[]);
                         pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
                         pass.set_index_buffer(self.top_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         self.seen.begin(&mut pass);
                         self.surface_draws.draw(&mut pass);
-                        // Every volume whose surface is a mesh, in one draw: a
-                        // vertex a pool index, each finding its volume by range.
                         if surface_index_count > 0 {
-                            pass.set_pipeline(&self.surface_mesh_pipeline);
-                            pass.draw(0..surface_index_count, 0..1);
+                            pass.set_pipeline(mesh);
+                            self.surface_draws
+                                .draw_meshes(&mut pass, surface_index_count);
                         }
                         self.seen.end(&mut pass);
                     }
@@ -2030,6 +2091,9 @@ impl RenderPass for WaterSimPass {
 
 #[cfg(test)]
 mod wind_on_water_tests;
+
+#[cfg(test)]
+mod refraction_tests;
 
 #[cfg(test)]
 mod surface_mesh_tests {
