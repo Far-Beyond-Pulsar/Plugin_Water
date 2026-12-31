@@ -83,7 +83,7 @@ fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
     for (var ago = 0; ago < 2; ago++) {
         // Not every one comes as far.
         let wave = floor(waves) - f32(ago);
-        let comes = mix(0.6, 1.0, value_noise(surf.place * 0.02 + vec2f(wave * 7.3, wave * 3.1)));
+        let comes = mix(0.45, 1.0, value_noise(surf.place * 0.02 + vec2f(wave * 7.3, wave * 3.1)));
         if place >= comes { continue; }
         let film = comes * wet_stands(phase) - place;
         // A wave that only just gets here leaves little: nothing has an edge
@@ -96,8 +96,8 @@ fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
             let front = 1.0 - smoothstep(0.0, 0.15, film);
             let rises = 1.0 - smoothstep(0.9 * WET_RISES, 1.4 * WET_RISES, phase);
             let holes = value_noise(surf.fine * 1.7) * 0.6 + value_noise(surf.fine * 4.3) * 0.4;
-            let lace = mix(0.25, smoothstep(0.5, 0.7, holes), near) * (1.0 - phase) * smoothstep(0.2, 0.5, runup);
-            wet.foam = max(front * rises * mix(1.0, 0.6 + 0.4 * holes, near), 0.6 * lace)
+            let lace = mix(0.1, smoothstep(0.5, 0.7, holes), near) * (1.0 - phase) * smoothstep(0.2, 0.5, runup);
+            wet.foam = max(front * rises * mix(1.0, smoothstep(0.25, 0.65, holes), near), 0.6 * lace)
                 * smoothstep(0.0, 0.02, film);
             break;
         }
@@ -158,12 +158,15 @@ fn fs_main(@builtin(position) clip_pos: vec4<f32>) -> Over {
     let wet = wet_at(point, far);
     if wet.damp <= 0.0 { discard; }
     if (textureLoad(gbuf_specular, pix, 0).x & GBUFFER_SPECULAR_NO_OVERLAYS) != 0u { discard; }
-    // Wet sand is dark for long, and like a mirror only under the film.
-    let dark = mix(1.0, 0.6, max(wet.film, 0.75 * wet.damp + 0.25 * wet.shine));
+    // Sand that a wave was on lately is dark, up to where it came; what only the
+    // highest reach is a little darker than the dry. It shines under the film.
+    let dark = mix(1.0, 0.55, max(wet.film, 0.25 * wet.damp + 0.75 * wet.shine));
     let foam = 0.8 * wet.foam;
-    let smooth_share = max(wet.film, max(0.45 * wet.shine, 0.15 * wet.damp)) * (1.0 - foam);
+    // (A thin film follows what it lies on: as smooth as open water, each face of
+    // blocky ground would mirror the sky by itself.)
+    let smooth_share = max(0.75 * wet.film, max(0.4 * wet.shine, 0.1 * wet.damp)) * (1.0 - foam);
     return Over(
         vec4<f32>(vec3<f32>(0.78, 0.84, 0.84) * foam, dark * (1.0 - foam)),
-        vec4<f32>(0.0, 0.09 * smooth_share + 0.6 * foam, 0.0, (1.0 - smooth_share) * (1.0 - foam)),
+        vec4<f32>(0.0, 0.22 * smooth_share + 0.6 * foam, 0.0, (1.0 - smooth_share) * (1.0 - foam)),
     );
 }
