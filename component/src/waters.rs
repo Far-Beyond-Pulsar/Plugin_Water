@@ -19,9 +19,6 @@ use crate::WaterVolumeComponent;
 
 /// Which liquid it is.
 pub const WATER: Liquid = Liquid::named("water");
-/// What a cubic metre of fresh water weighs, kg.
-const FRESH: f64 = 1000.0;
-
 /// An object closer to a planet's centre than this share of its radius is the
 /// planet, not something on it.
 const INSIDE: f64 = 0.5;
@@ -148,7 +145,7 @@ impl Placed<'_> {
             surface: self.place.surface,
             basin: self.place.basin,
             flow: DVec3::ZERO,
-            density: FRESH,
+            density: f64::from(self.volume.liquid_density),
         }
     }
 }
@@ -267,6 +264,26 @@ mod tests {
         let flat = at(&ocean, DVec3::new(5.0, 10.0, 0.0), &Gravity::default());
         assert_eq!(flat.surface, Surface::Flat(12.0));
         assert_eq!(flat.basin, None);
+    }
+
+    #[test]
+    fn what_floats_is_told_how_heavy_the_water_is() {
+        let brine = WaterVolumeComponent {
+            liquid_density: 1200.0,
+            ..Default::default()
+        };
+        let weighs = |volume: &WaterVolumeComponent| {
+            let placed = Placed {
+                instance: Entity::DANGLING,
+                object: Entity::DANGLING,
+                volume,
+                place: at(volume, DVec3::ZERO, &Gravity::default()),
+                mesh: false,
+            };
+            placed.pool().density
+        };
+        assert_eq!(weighs(&brine), 1200.0);
+        assert_eq!(weighs(&WaterVolumeComponent::default()), 1000.0);
     }
 
     #[test]
