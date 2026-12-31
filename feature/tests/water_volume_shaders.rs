@@ -37,10 +37,6 @@ fn the_water_shaders_validate_with_the_volume_row() {
             "change_maps.wgsl",
             include_str!("../shaders/change_maps.wgsl"),
         ),
-        (
-            "surface_draws.wgsl",
-            include_str!("../shaders/surface_draws.wgsl"),
-        ),
     ] {
         validate(name, text, &volume_only);
     }
@@ -51,6 +47,11 @@ fn the_water_shaders_validate_with_the_volume_row() {
         atmosphere,
         WATER_SKY_SNIPPET,
     ]);
+    validate(
+        "surface_draws.wgsl",
+        include_str!("../shaders/surface_draws.wgsl"),
+        &with_waves,
+    );
     validate(
         "spray.wgsl",
         include_str!("../shaders/spray.wgsl"),

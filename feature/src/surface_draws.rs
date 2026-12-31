@@ -38,11 +38,25 @@ pub(crate) fn mesh_vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>
     [Some(DRAW_SLOT_LAYOUT)]
 }
 
-/// What `vs_main` reads: the grid, and the draw's row. Not its
+/// What `vs_main` reads: the grid, the draw's row, and the surface over the eye
+/// of that row. The row is not its
 /// `instance_index`, which is 0 for each of these draws on DX12
 /// (`helio_mesh_api::draw_slots`): every water was drawn as the first row's.
-pub(crate) fn vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
-    [Some(crate::vec4_vbl()), Some(DRAW_SLOT_LAYOUT)]
+pub(crate) fn vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+    let eye_surface = wgpu::VertexBufferLayout {
+        array_stride: 4,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32,
+            offset: 0,
+            shader_location: 14,
+        }],
+    };
+    [
+        Some(crate::vec4_vbl()),
+        Some(DRAW_SLOT_LAYOUT),
+        Some(eye_surface),
+    ]
 }
 
 pub(crate) struct SurfaceDraws {
@@ -53,9 +67,12 @@ pub(crate) struct SurfaceDraws {
     views: wgpu::Buffer,
     draws: wgpu::Buffer,
     rows: wgpu::Buffer,
+    /// The surface over the eye by row, for the frame's own view. As long as
+    /// `rows`, since the draws read it by instance.
+    eye_surfaces: wgpu::Buffer,
     /// Which views those are.
     drawn: Vec<u32>,
-    bindings: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    bindings: helio_core::CachedBindGroup,
 }
 
 impl SurfaceDraws {
@@ -65,7 +82,13 @@ impl SurfaceDraws {
             device,
             "Water Surface Draws",
             helio_core::include_wgsl!("../shaders/surface_draws.wgsl"),
-            &[crate::WATER_VOLUME_SNIPPET, crate::WATER_PLACE_SNIPPET],
+            &[
+                crate::WATER_VOLUME_SNIPPET,
+                crate::WATER_PLACE_SNIPPET,
+                crate::WATER_CHANGE_SNIPPET,
+                crate::pipeline::WATER_SURF_SNIPPET,
+                crate::pipeline::WATER_SHORE_SNIPPET,
+            ],
         );
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -78,6 +101,22 @@ impl SurfaceDraws {
             count: None,
         };
         let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
+        let other = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty,
+            count: None,
+        };
+        let layers = |binding, filterable| {
+            other(
+                binding,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+            )
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Water Surface Draws BGL"),
             entries: &[
@@ -86,6 +125,17 @@ impl SurfaceDraws {
                 entry(2, storage(true)),
                 entry(3, storage(false)),
                 entry(4, wgpu::BufferBindingType::Uniform),
+                // The waves, for the surface over the eye.
+                layers(5, true),
+                other(
+                    6,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                layers(7, true),
+                entry(8, storage(false)),
+                layers(15, false),
+                entry(16, wgpu::BufferBindingType::Uniform),
+                layers(26, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -111,6 +161,7 @@ impl SurfaceDraws {
         });
         let [views, draws] = room_for(device, 1);
         let rows = identity_buffer(device, "Water Surface Rows", MAX_SIM_VOLUMES);
+        let eye_surfaces = eye_surfaces_for(device, MAX_SIM_VOLUMES);
         Self {
             pipeline,
             layout,
@@ -118,9 +169,15 @@ impl SurfaceDraws {
             views,
             draws,
             rows,
+            eye_surfaces,
             drawn: Vec::new(),
-            bindings: None,
+            bindings: Default::default(),
         }
+    }
+
+    /// The surface over the eye by row, as the last [`Self::encode`] found it.
+    pub(crate) fn eye_surfaces(&self) -> &wgpu::Buffer {
+        &self.eye_surfaces
     }
 
     /// A view the next [`Self::encode`] culls for: its row of the shader's
@@ -150,47 +207,48 @@ impl SurfaceDraws {
         self.drawn = views.iter().map(|view| view.index).collect();
         if self.views.size() < std::mem::size_of_val(views) as u64 {
             [self.views, self.draws] = room_for(device, views.len());
-            self.bindings = None;
         }
         let rows = (self.drawn.iter().max().map_or(0, |last| *last) + 1) * MAX_SIM_VOLUMES;
         if self.rows.size() < u64::from(rows) * 4 {
             self.rows = identity_buffer(device, "Water Surface Rows", rows);
+            self.eye_surfaces = eye_surfaces_for(device, rows);
         }
         &self.views
     }
 
-    /// Writes the draws of the rows in `volumes`, whose waters lie at `places`
-    /// (one buffer as long as these draws live).
+    /// Writes the draws of the rows in `volumes`, whose waters lie at `places`,
+    /// and the surface over the eye of each. `waves`: what the shader asks the
+    /// waves with, at its bindings 5 to 7, 15, 16 and 26.
     pub(crate) fn encode(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut helio_core::CommandRecorder<'_>,
         volumes: &wgpu::Buffer,
         places: &wgpu::Buffer,
+        waves: [(u32, wgpu::BindingResource<'_>); 6],
     ) {
-        if self.bindings.as_ref().is_none_or(|(key, _)| key != volumes) {
-            fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-                wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
-                }
-            }
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let buffers = [
+            (0, volumes),
+            (1, &self.radii),
+            (2, &self.views),
+            (3, &self.draws),
+            (4, places),
+            (8, &self.eye_surfaces),
+        ];
+        let entries: Vec<_> = buffers
+            .into_iter()
+            .map(|(binding, buffer)| (binding, buffer.as_entire_binding()))
+            .chain(waves)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        let group = self.bindings.get_or_create(
+            device,
+            &wgpu::BindGroupDescriptor {
                 label: Some("Water Surface Draws BG"),
                 layout: &self.layout,
-                entries: &[
-                    entry(0, volumes),
-                    entry(1, &self.radii),
-                    entry(2, &self.views),
-                    entry(3, &self.draws),
-                    entry(4, places),
-                ],
-            });
-            self.bindings = Some((volumes.clone(), group));
-        }
-        let Some((_, group)) = &self.bindings else {
-            return;
-        };
+                entries: &entries,
+            },
+        );
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Water Surface Draws"),
             timestamp_writes: None,
@@ -204,6 +262,7 @@ impl SurfaceDraws {
     /// buffers already set on `pass`.
     pub(crate) fn draw(&self, pass: &mut helio_core::RenderCmds<'_>) {
         pass.set_vertex_buffer(1, self.rows.slice(..));
+        pass.set_vertex_buffer(2, self.eye_surfaces.slice(..));
         for row in 0..self.drawn.len() as u64 * u64::from(MAX_SIM_VOLUMES) {
             pass.draw_indexed_indirect(&self.draws, row * DRAW_BYTES);
         }
@@ -219,6 +278,16 @@ impl SurfaceDraws {
             pass.draw(0..indices, row..row + 1);
         }
     }
+}
+
+/// The surface over the eye of `rows` rows.
+fn eye_surfaces_for(device: &wgpu::Device, rows: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Water Surface Over The Eye"),
+        size: u64::from(rows) * 4,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    })
 }
 
 /// Buffers for `views` views, and their draws.

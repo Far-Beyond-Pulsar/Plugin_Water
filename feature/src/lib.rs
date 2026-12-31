@@ -701,6 +701,7 @@ impl WaterSimPass {
             breakers,
             impacts,
             emitter_rows: self.spray_emitters_buf.clone(),
+            eye_surfaces: self.surface_draws.eye_surfaces().clone(),
             impact_rows: self.spray_impacts_buf.clone(),
             params: self.spray_params_buf.clone(),
             shore_params: self.shore_params.clone(),
@@ -1753,12 +1754,24 @@ impl RenderPass for WaterSimPass {
                 {
                     let mut cmds = ctx.graphics_cmds();
                     ctx.begin_gpu_scope(&mut cmds, "Water: surface");
-                    if self.reach.surface {
+                    // (The breakers' spray reads the surface over the eye too.)
+                    let spray = self.spray_settings.enabled && self.spray_live_emitter_count > 0;
+                    if self.reach.surface || spray {
+                        use wgpu::BindingResource::{Sampler, TextureView};
+                        let waves = [
+                            (5, TextureView(self.ocean_fft.displacement_view())),
+                            (6, Sampler(&self.output_sampler)),
+                            (7, TextureView(self.changes.view())),
+                            (15, TextureView(self.shore_texture.view())),
+                            (16, self.shore_params.as_entire_binding()),
+                            (26, TextureView(self.beds.view())),
+                        ];
                         self.surface_draws.encode(
                             ctx.device,
                             &mut cmds,
                             vols_buf,
                             self.places.buffer(),
+                            waves,
                         );
                     }
                     let queries = self.reach.surface.then(|| self.seen.queries()).flatten();

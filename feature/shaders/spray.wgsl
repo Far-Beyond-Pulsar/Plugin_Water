@@ -43,6 +43,8 @@ struct VertexOutput {
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<storage, read> spray_emitters: array<SprayEmitter>;
+// The surface over the eye of each water's row (`surface_draws.wgsl`).
+@group(0) @binding(2) var<storage, read> eye_surfaces: array<f32>;
 @group(0) @binding(4) var<storage, read> impacts: array<Impact>;
 @group(0) @binding(5) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(6) var ocean_displacement: texture_2d_array<f32>;
@@ -214,7 +216,7 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     let over = y - water_surface_height_at(xz, 0.0, true, 1u);
     if over < -0.3 { return out; }
     let eye = water_at(cameras[0].position_near.xyz);
-    if eye.y < 0.5 + 2.0 * amplitude && eye.y < water_surface_for_eye(eye.xz, eye.y, 2u) { return out; }
+    if eye.y < 0.5 + 2.0 * amplitude && eye.y < eye_surfaces[under] { return out; }
 
     let quad = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0));
     let q = quad[vertex % 6u];

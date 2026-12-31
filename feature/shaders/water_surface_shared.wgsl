@@ -402,6 +402,10 @@ fn shore_curled_surface(wave: ShoreWave, curls: f32, base: f32, y: f32) -> f32 {
     return select(highest_under, lowest_over, (over & 1u) == 1u);
 }
 
+/// How near the water at rest an eye has to be, m, for the waves to say which
+/// side of it the eye is on.
+const WATER_EYE_NEAR: f32 = 24.0;
+
 /// `shore_curled_surface` at the place `world_xz` of the map: what every test of
 /// which side of the water an eye is on goes by.
 fn water_surface_for_eye(world_xz: vec2f, y: f32, inversion_steps: u32) -> f32 {

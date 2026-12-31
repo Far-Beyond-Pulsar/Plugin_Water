@@ -22,6 +22,8 @@ pub(crate) struct WaterSpray {
     /// How many of `impact_rows` are live.
     pub impacts: u32,
     pub emitter_rows: wgpu::Buffer,
+    /// The surface over the eye by the volume's row (`surface_draws`).
+    pub eye_surfaces: wgpu::Buffer,
     pub impact_rows: wgpu::Buffer,
     pub params: wgpu::Buffer,
     pub shore_params: wgpu::Buffer,
@@ -149,6 +151,7 @@ impl WaterSprayPass {
             entries: &[
                 entry(0, both, buffer(rows, 0)),
                 entry(1, vertex, buffer(rows, 0)),
+                entry(2, vertex, buffer(rows, 0)),
                 entry(4, vertex, buffer(rows, 0)),
                 entry(5, vertex, buffer(rows, 0)),
                 entry(6, vertex, texture(sampled, layers)),
@@ -327,6 +330,7 @@ impl RenderPass for WaterSprayPass {
             let buffers = [
                 (0, ctx.camera),
                 (1, &spray.emitter_rows),
+                (2, &spray.eye_surfaces),
                 (4, &spray.impact_rows),
                 (5, volumes),
                 (8, &places),

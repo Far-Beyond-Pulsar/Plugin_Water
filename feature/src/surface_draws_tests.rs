@@ -616,10 +616,12 @@ fn render_told(
         // (Only these ask for the capture.)
         .filter(|entry| entry.binding != 19 || matches!(what, Draw::Written | Draw::WholeGrid))
         .collect();
+    let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
     let entries = match what {
         Draw::Spray => vec![
             buffer(0, &cameras),
             buffer(1, &droplets),
+            buffer(2, &draws.eye_surfaces),
             buffer(5, &volumes),
             view(6, &displacement),
             wgpu::BindGroupEntry {
@@ -652,7 +654,6 @@ fn render_told(
     });
 
     let (vertices, indices, index_count) = crate::make_top_grid(device);
-    let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
     let planes = helio_core::depth::frustum_planes(camera.view_proj);
     let view = SurfaceDraws::view_of(0, &planes, seen_from.to_array(), 0.0);
     gpu.queue.write_buffer(
@@ -683,7 +684,16 @@ fn render_told(
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut commands = CommandRecorder::from_encoder(&mut encoder);
     maps.draw(device, &mut commands, &volumes, places);
-    draws.encode(device, &mut commands, &volumes, places);
+    use wgpu::BindingResource::{Sampler, TextureView};
+    let asked = [
+        (5, TextureView(&displacement)),
+        (6, Sampler(&sampler)),
+        (7, TextureView(maps.view())),
+        (15, TextureView(shore.view())),
+        (16, shore_params.as_entire_binding()),
+        (26, TextureView(beds.view())),
+    ];
+    draws.encode(device, &mut commands, &volumes, places, asked);
     drop(commands);
     encoder.copy_buffer_to_buffer(&draws.draws, 0, &written, 0, written.size());
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -726,6 +736,7 @@ fn render_told(
         pass.set_bind_group(0, &group, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_vertex_buffer(1, draws.rows.slice(..));
+        pass.set_vertex_buffer(2, draws.eye_surfaces.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         match what {
             Draw::Written | Draw::Under | Draw::View(_) | Draw::Beach | Draw::Slope => {
@@ -910,6 +921,28 @@ fn on_the_scale(mode: u32, pixel: [f32; 4]) -> f32 {
     let place = places.min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
     assert!(off(&place) < 0.02, "{pixel:?} is no colour of {mode}");
     place
+}
+
+/// Near the water the waves over the eye say which side of them it is on, and
+/// the faces of that side are drawn. Level with a sea at rest that is raised or
+/// lowered past it, the side is the other one.
+#[test]
+fn the_waves_over_the_eye_say_which_side_it_is_on() {
+    let Some(gpu) = gpu() else { return };
+    let mut ocean = low();
+    ocean.shape[2] = 0.0;
+    ocean.wave_params[0] = 1.0;
+    for (height, high) in [(2.0, 0.0), (2.0, 4.0), (-2.0, 0.0), (-2.0, -4.0)] {
+        let told = Told {
+            high,
+            eye: Some(Vec3::new(0.0, height, 0.0)),
+            ..Told::default()
+        };
+        let view = Draw::View(WATER_WAVES_VIEW);
+        let (image, _) = render_told(&gpu, &[ocean], &[], told, 0.0, view);
+        let drawn = image.iter().filter(|pixel| pixel[3] > 0.0).count();
+        assert!(drawn > 0, "eye at {height} m, sea at {high} m");
+    }
 }
 
 /// The debug views tell what the water is, in the colours of their legends.

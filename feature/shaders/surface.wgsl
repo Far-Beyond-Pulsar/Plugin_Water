@@ -125,6 +125,9 @@ struct VertexOutput {
     @location(8) foam: f32,
     // The view it is drawn in (`helio_view`).
     @location(9) @interpolate(flat) view: u32,
+    // Of the flat grid, the surface over the eye of the frame's own view
+    // (`surface_draws.wgsl`).
+    @location(10) @interpolate(flat) eye_surface: f32,
 }
 
 // A mesh surface's vertex (`helio_water_api::SurfaceVertex`), its flow and
@@ -1215,10 +1218,12 @@ fn vs_main(
     // The draw's row (`surface_draws::vertex_buffers`), which `instance_index`
     // is not on DX12: the volume's, after those of the views before.
     @location(15) flat_index: u32,
+    @location(14) eye_surface: f32,
 ) -> VertexOutput {
     var out: VertexOutput;
     helio_view = flat_index / WATER_MAX_VOLUMES;
     out.view = helio_view;
+    out.eye_surface = eye_surface;
     out.vol_index = flat_index % WATER_MAX_VOLUMES;
     let vol = volumes[out.vol_index];
     water_take(vol);
@@ -1761,8 +1766,12 @@ fn water_shows(in: VertexOutput, front: bool) -> bool {
     }
     let eye = water_at(cam);
     var cam_above = eye.y > 0.0 || !water_contains(eye);
-    if !mesh && abs(eye.y) < 24.0 {
-        cam_above = eye.y > water_surface_for_eye(eye.xz, eye.y, 4u);
+    if !mesh && abs(eye.y) < WATER_EYE_NEAR {
+        // The frame's own view has one eye, so its surface was found once. Each
+        // sight line through a portal comes in at a place of its own.
+        var surface = in.eye_surface;
+        if helio_view != 0u { surface = water_surface_for_eye(eye.xz, eye.y, 4u); }
+        cam_above = eye.y > surface;
     }
     cam_above |= water_is_dry(eye);
     // Folded crests flip triangles: drop faces that cannot face the camera's
