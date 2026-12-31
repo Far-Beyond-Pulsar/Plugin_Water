@@ -2064,6 +2064,8 @@ impl RenderPass for WaterSimPass {
 mod wind_on_water_tests;
 
 #[cfg(test)]
+mod curl_tests;
+#[cfg(test)]
 mod refraction_tests;
 
 #[cfg(test)]
