@@ -18,7 +18,6 @@ use common::{
     SurfaceCapture, WaterVolumeDescriptor,
 };
 use helio::{Camera, Renderer, RendererBuilder, RendererConfig};
-use helio_pass_water_sim::WATER_CONTROL;
 use pulsar_scenedb::{Entity, SceneDb};
 
 /// Small authored objects placed at the waterline for reflection and refraction

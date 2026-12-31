@@ -885,7 +885,7 @@ impl WaterSimPass {
             immediate_size: 0,
         });
         let blit_pipeline = helio_core::shader::create_render_pipeline_deferred(
-            &device,
+            device,
             wgpu::RenderPipelineDescriptor {
                 label: Some("Water Blit Pipeline"),
                 layout: Some(&blit_pl_layout),
@@ -1365,7 +1365,7 @@ impl WaterSimPass {
             f64::from(u8::from(inputs == InputsOrder::AfterLighting)),
         )];
         let surface_pipeline = surface_pipeline_for(
-            &device,
+            device,
             &render_pl_layout,
             &surface_shader,
             surface_format,
@@ -1376,7 +1376,7 @@ impl WaterSimPass {
         // The surfaces given as meshes: the same fragment stage and depth,
         // the vertices pulled from the surface pools (no vertex buffer).
         let surface_mesh_pipeline = surface_pipeline_for(
-            &device,
+            device,
             &render_pl_layout,
             &surface_shader,
             surface_format,

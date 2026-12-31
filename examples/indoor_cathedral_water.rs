@@ -92,9 +92,7 @@ const PEW_COUNT: usize = 6;
 
 /// Metres a second of wind over the pool.
 const POOL_BREEZE: f32 = 4.0;
-const BALL_RADIUS: f32 = 0.5;
 const WATER_SURFACE: f32 = 1.8;
-const POOL_HALF_XZ: f32 = 6.0;
 
 fn initial_ball_position() -> glam::Vec3 {
     glam::Vec3::new(0.0, WATER_SURFACE + 4.0, 0.0)
@@ -808,7 +806,7 @@ impl ApplicationHandler for App {
                     PerfOverlayMode::TileLightCount => PerfOverlayMode::PassOutput,
                     PerfOverlayMode::PassOutput => PerfOverlayMode::Disabled,
                 };
-                if let Ok(mut renderer) = state.renderer.lock() {
+                if let Ok(renderer) = state.renderer.lock() {
                     if let Some(pass) = renderer.offered(helio_pass_perf_overlay::PERF_OVERLAY) {
                         pass.0.lock().unwrap().set_mode(state.perf_overlay_mode);
                     }
@@ -827,7 +825,7 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 state.debug_overlay_enabled = !state.debug_overlay_enabled;
-                if let Ok(mut renderer) = state.renderer.lock() {
+                if let Ok(renderer) = state.renderer.lock() {
                     if let Some(pass) = renderer.offered(helio_pass_debug_overlay::DEBUG_OVERLAY) {
                         pass.0.lock().unwrap().enabled = state.debug_overlay_enabled;
                     }
