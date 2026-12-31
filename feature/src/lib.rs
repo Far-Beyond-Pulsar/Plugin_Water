@@ -19,6 +19,7 @@ pub mod beds;
 mod capture_schedule;
 pub mod changes;
 pub mod components;
+pub mod debug_views;
 pub mod gpu_types;
 pub mod ocean_fft;
 pub mod places;
@@ -166,6 +167,32 @@ fn top_grid_radii() -> Vec<f32> {
     radii
 }
 
+/// The triangles of [`make_top_grid`]: a fan round vertex 0, then a band of
+/// quads from each of the `rings` to the next.
+fn top_grid_indices(rings: u32) -> Vec<u32> {
+    const ANGULAR: u32 = TOP_GRID_ANGULAR;
+    let mut indices = Vec::with_capacity(((rings * 6 + 3) * ANGULAR) as usize);
+    for a in 0..ANGULAR {
+        indices.extend_from_slice(&[0, 1 + (a + 1) % ANGULAR, 1 + a]);
+    }
+    for ring in 0..rings.saturating_sub(1) {
+        let inner = 1 + ring * ANGULAR;
+        let outer = inner + ANGULAR;
+        for a in 0..ANGULAR {
+            let next = (a + 1) % ANGULAR;
+            indices.extend_from_slice(&[
+                inner + a,
+                inner + next,
+                outer + a,
+                inner + next,
+                outer + next,
+                outer + a,
+            ]);
+        }
+    }
+    indices
+}
+
 /// The static camera-centred polar grid. Rings grow geometrically so their
 /// cells stay close to square; the last ring is a flat far-field skirt. A fan
 /// and rings of quads, in the order `surface_draws.wgsl` takes them. A vertex
@@ -195,26 +222,7 @@ fn make_top_grid(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
         previous_radius = *radius;
     }
 
-    let mut indices =
-        Vec::<u32>::with_capacity((radii.len() * ANGULAR as usize * 6) + (ANGULAR as usize * 3));
-    for a in 0..ANGULAR {
-        indices.extend_from_slice(&[0, 1 + (a + 1) % ANGULAR, 1 + a]);
-    }
-    for ring in 0..radii.len().saturating_sub(1) {
-        let inner = 1 + ring as u32 * ANGULAR;
-        let outer = inner + ANGULAR;
-        for a in 0..ANGULAR {
-            let next = (a + 1) % ANGULAR;
-            indices.extend_from_slice(&[
-                inner + a,
-                inner + next,
-                outer + a,
-                inner + next,
-                outer + next,
-                outer + a,
-            ]);
-        }
-    }
+    let indices = top_grid_indices(radii.len() as u32);
     let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Water Top Grid VB"),
         contents: bytemuck::cast_slice(&verts),
@@ -367,6 +375,8 @@ pub struct WaterSimPass {
     /// pulls every volume's triangles from the surface pools in one draw,
     /// shaded by the same `fs_main`.
     pub(crate) surface_mesh_pipeline: helio_core::shader::DeferredRender,
+    /// What paints them instead while a debug view is on.
+    pub(crate) views: debug_views::WaterViews,
     /// What cuts the sun on the surface.
     pub(crate) sun: sun_reach::SunReach,
 
@@ -756,6 +766,22 @@ impl RenderPass for WaterSimPass {
                 demands.demand(self.io.sun_shadow_maps);
             }
         }
+    }
+
+    fn set_debug_mode(&mut self, mode: u32) {
+        self.views.set_mode(mode);
+    }
+
+    fn debug_views(&self) -> &'static [helio_core::DebugViewDescriptor] {
+        debug_views::VIEWS
+    }
+
+    fn debug_view_legend(&self, debug_mode: u32) -> Option<helio_core::DebugViewLegend> {
+        debug_views::legend(debug_mode)
+    }
+
+    fn debug_view_category(&self, _debug_mode: u32) -> &'static str {
+        debug_views::CATEGORY
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -1693,7 +1719,11 @@ impl RenderPass for WaterSimPass {
                     // reactivity pass reads); no draw while no surface can show.
                     self.surface_depth_dirty = self.reach.surface;
                     if self.reach.surface {
-                        pass.set_pipeline(&self.surface_pipeline);
+                        let (flat, mesh) = match self.views.pipelines(ctx.device) {
+                            Some([flat, mesh]) => (flat, mesh),
+                            None => (&self.surface_pipeline, &self.surface_mesh_pipeline),
+                        };
+                        pass.set_pipeline(flat);
                         pass.set_bind_group(0, &render_bg, &[]);
                         pass.set_bind_group(sun_reach::GROUP, &sun_bg, &[]);
                         pass.set_vertex_buffer(0, self.top_vbuf.slice(..));
@@ -1703,7 +1733,7 @@ impl RenderPass for WaterSimPass {
                         // Every volume whose surface is a mesh, in one draw: a
                         // vertex a pool index, each finding its volume by range.
                         if surface_index_count > 0 {
-                            pass.set_pipeline(&self.surface_mesh_pipeline);
+                            pass.set_pipeline(mesh);
                             pass.draw(0..surface_index_count, 0..1);
                         }
                         self.seen.end(&mut pass);
@@ -2076,6 +2106,9 @@ impl RenderPass for WaterSimPass {
 
 #[cfg(test)]
 mod wind_on_water_tests;
+
+#[cfg(test)]
+mod refraction_tests;
 
 #[cfg(test)]
 mod surface_mesh_tests {
