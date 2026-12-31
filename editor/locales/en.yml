@@ -4,6 +4,7 @@ Water.Label.WaterVolume: "Water Volume"
 
 # Property categories (keyed by the English text)
 "Bounds": "Bounds"
+"Buoyancy": "Buoyancy"
 "Caustics": "Caustics"
 "Reflection": "Reflection"
 "Shadow": "Shadow"

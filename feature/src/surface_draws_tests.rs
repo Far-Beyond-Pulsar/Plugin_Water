@@ -12,6 +12,9 @@ use wgpu::util::DeviceExt;
 use super::SurfaceDraws;
 use crate::beds::{BedMap, Beds, WaterBed, SIDE};
 use crate::changes::{ChangeMaps, ChangedWater};
+use crate::debug_views::{
+    legend, WATER_BOUNDS_VIEW, WATER_DEPTH_VIEW, WATER_FLOW_VIEW, WATER_WAVES_VIEW,
+};
 use crate::places::{Extent, From, RoundWater, Shores, WaterPlaces};
 use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
 use crate::surf::{Breakers, GpuClock, Surf};
@@ -45,6 +48,23 @@ fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
     let face = water_face(in.world_pos);
     let told = water_turn(in.surface_xz) * normalize(vec3f(-in.slope.x, 1.0, -in.slope.y));
     return vec4f(f32(in.vol_index) + 1.0, in.world_pos.y, distance(face, told), water_falling(face));
+}
+
+@fragment
+fn fs_probe_beach(in: VertexOutput) -> @location(0) vec4f {
+    let vol = volumes[in.vol_index];
+    water_take(vol);
+    let sea = water_sea(in.surface_xz);
+    // The water stands level: all of its depth is under the pixel.
+    let foam = water_foam(max(sea.depth, 0.0), 0.01, in.surface_xz, sea, vol);
+    return vec4f(in.surface_xz, foam, water_shore_factor(max(sea.depth, 0.0), vol));
+}
+
+@fragment
+fn fs_probe_slope(in: VertexOutput) -> @location(0) vec4f {
+    water_take(volumes[in.vol_index]);
+    let normal = water_total_normal_fragment(in.surface_xz, water_sea(in.surface_xz));
+    return vec4f(in.surface_xz, -normal.xz / normal.y);
 }
 "#;
 
@@ -86,7 +106,16 @@ enum Draw<'a> {
     Spray,
     /// The wet ground, by [`WET_PROBE`].
     Wet,
+    /// Flat surfaces in a debug view (`debug_views.rs`), over ground that is
+    /// `GROUND` metres ahead of the camera everywhere.
+    View(u32),
+    /// Flat surfaces. A pixel shows the place on the map and then the shore's foam
+    /// and how much the water has softened into the shore.
+    Beach,
+    /// Flat surfaces. A pixel shows the place on the map and the surface's slope.
+    Slope,
 }
+const GROUND: f32 = 130.0;
 
 fn lake(x: [f32; 2], z: [f32; 2], rest: f32, color: f32) -> GpuWaterVolume {
     let mut row = GpuWaterVolume::zeroed();
@@ -107,13 +136,22 @@ fn high() -> GpuWaterVolume {
 }
 
 fn camera() -> GpuCameraUniforms {
-    let view = glam::camera::rh::view::look_at_mat4(EYE, Vec3::new(0.0, 0.0, -40.0), Vec3::Y);
+    camera_from(EYE)
+}
+
+fn camera_from(eye: Vec3) -> GpuCameraUniforms {
+    let ahead = eye + Vec3::new(0.0, -10.0, -40.0);
+    let view = glam::camera::rh::view::look_at_mat4(eye, ahead, Vec3::Y);
     let proj = helio_core::depth::perspective(1.0, 1.0, 0.1);
-    GpuCameraUniforms::new(view, proj, EYE, 0.1, 1000.0, 0, [0.0; 2], proj * view)
+    GpuCameraUniforms::new(view, proj, eye, 0.1, 1000.0, 0, [0.0; 2], proj * view)
 }
 
 fn pixel(point: Vec3) -> usize {
-    let clip = Mat4::from_cols_array(&camera().view_proj) * Vec4::from((point, 1.0));
+    pixel_from(EYE, point)
+}
+
+fn pixel_from(eye: Vec3, point: Vec3) -> usize {
+    let clip = Mat4::from_cols_array(&camera_from(eye).view_proj) * Vec4::from((point, 1.0));
     let ndc = clip.truncate() / clip.w;
     assert!(
         ndc.x.abs() < 1.0 && ndc.y.abs() < 1.0,
@@ -225,8 +263,14 @@ struct Told<'a> {
     beds: &'a [WaterBed],
     sea: [[f32; 4]; 2],
     high: f32,
+    /// How that patch slopes everywhere.
+    slope: [f32; 2],
     /// The time of their breakers.
     clock: GpuClock,
+    /// Every patch of the spectrum has waves up to `high`, not one height.
+    rough: bool,
+    /// Where they are seen from, if not from `EYE`.
+    eye: Option<Vec3>,
 }
 
 fn done(changed: &[ChangedWater]) -> Told<'_> {
@@ -245,7 +289,9 @@ fn render_told(
     what: Draw,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
-    let (surface, mut snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
+    let seen_from = told.eye.unwrap_or(EYE);
+    let (surface, mut snippets) =
+        crate::sun_reach::SunReach::maps(device).surface_shader(device, false);
     snippets.push(crate::WATER_PICK_SNIPPET);
     snippets.push(helio_frame_api::media::SNIPPET);
     if matches!(what, Draw::Wet) {
@@ -257,12 +303,19 @@ fn render_told(
         _ => format!("{surface}\n{PROBE}"),
     };
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
-    let grid = super::vertex_buffers();
+    let (grid, mesh) = (super::vertex_buffers(), super::mesh_vertex_buffers());
     let (vertex_stage, probe, buffers) = match what {
-        Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
+        Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &mesh[..]),
+        Draw::View(_) => ("vs_main", "fs_view", &grid[..]),
+        Draw::Beach => ("vs_main", "fs_probe_beach", &grid[..]),
+        Draw::Slope => ("vs_main", "fs_probe_slope", &grid[..]),
         Draw::Spray => ("vs_breaker", "fs_probe_spray", &[][..]),
         Draw::Wet => ("vs_main", "fs_probe_wet", &[][..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
+    };
+    let constants = match what {
+        Draw::View(mode) => vec![("WATER_VIEW", f64::from(mode - WATER_DEPTH_VIEW))],
+        _ => Vec::new(),
     };
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
@@ -276,7 +329,10 @@ fn render_told(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some(probe),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                ..Default::default()
+            },
             targets: &[Some(wgpu::TextureFormat::Rgba32Float.into())],
         }),
         primitive: wgpu::PrimitiveState::default(),
@@ -305,16 +361,16 @@ fn render_told(
     let mut table = [GpuWaterVolume::zeroed(); MAX_SIM_VOLUMES as usize];
     table[..rows.len()].copy_from_slice(rows);
     let volumes = storage(bytemuck::cast_slice(&table));
-    let camera = camera();
+    let camera = camera_from(seen_from);
     let cameras = storage(bytemuck::cast_slice(&[camera, camera]));
     let mut mirrored = camera;
-    mirrored.position_near[1] = 2.0 * plane - EYE.y;
+    mirrored.position_near[1] = 2.0 * plane - seen_from.y;
     let reflection = storage(bytemuck::cast_slice(&[mirrored, mirrored]));
     let origin = DVec3::ZERO;
     let mut places = WaterPlaces::new(device);
     let from = From {
         origin,
-        eye: origin + EYE.as_dvec3(),
+        eye: origin + seen_from.as_dvec3(),
     };
     let mut maps = ChangeMaps::new(device);
     let mapped = maps.prepare((device, &gpu.queue), told.changed, from);
@@ -372,10 +428,42 @@ fn render_told(
     };
     // A flat sea, or one as high everywhere, and zeroed shore fields.
     let (waves, displacement) = view_of(4);
-    let up = [0.0, told.high, 0.0, 0.0].map(half::f16::from_f32);
+    for layer in 0..if told.rough { 4 } else { 1 } {
+        // (Any numbers that go up and down from one texel to the next.)
+        let texels: [_; 16] = std::array::from_fn(|texel| {
+            let high = match (told.rough, (texel * 7 + layer * 5) % 16) {
+                (true, step) => told.high * (step as f32 / 7.5 - 1.0),
+                (false, _) => told.high,
+            };
+            [0.0, high, 0.0, 0.0].map(|value| half::f16::from_f32(value).to_bits())
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer as u32,
+                },
+                ..waves.as_image_copy()
+            },
+            bytemuck::cast_slice(&texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(32),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    let (slope_moments, slopes) = view_of(4);
+    let slope = [told.slope[0], told.slope[1], 0.0, 0.0];
     gpu.queue.write_texture(
-        waves.as_image_copy(),
-        bytemuck::cast_slice(&[up.map(half::f16::to_bits); 16]),
+        slope_moments.as_image_copy(),
+        bytemuck::cast_slice(&[slope.map(|value| half::f16::from_f32(value).to_bits()); 16]),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(32),
@@ -387,7 +475,6 @@ fn render_told(
             depth_or_array_layers: 1,
         },
     );
-    let (_, slopes) = view_of(4);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
@@ -481,6 +568,35 @@ fn render_told(
         texture_binding_view_dimension: None,
     });
     let no_medium = no_medium.create_view(&Default::default());
+    let size = SIZE as f32;
+    let viewport = storage(bytemuck::cast_slice(&[size, size, 1.0 / size, 1.0 / size]));
+    let ground = texture(
+        device,
+        SIZE,
+        1,
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    )
+    .create_view(&Default::default());
+    let nearest = device.create_sampler(&Default::default());
+    let air = storage(&[0u8; helio_frame_api::wind::FRAME_BYTES as usize]);
+    let of_view = match what {
+        Draw::View(_) => vec![
+            buffer(7, &viewport),
+            view(8, &ground),
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::Sampler(&nearest),
+            },
+            buffer(37, &air),
+        ],
+        _ => Vec::new(),
+    };
+    let its_own: Vec<_> = its_own
+        .into_iter()
+        // (Only these ask for the capture.)
+        .filter(|entry| entry.binding != 19 || matches!(what, Draw::Written | Draw::WholeGrid))
+        .collect();
     let entries = match what {
         Draw::Spray => vec![
             buffer(0, &cameras),
@@ -508,7 +624,7 @@ fn render_told(
             view(15, shore.view()),
             buffer(16, &shore_params),
         ],
-        _ => [&both[..], &its_own].concat(),
+        _ => [&both[..], &its_own, &of_view].concat(),
     };
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -519,10 +635,11 @@ fn render_told(
     let (vertices, indices, index_count) = crate::make_top_grid(device);
     let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
     let planes = helio_core::depth::frustum_planes(camera.view_proj);
+    let view = SurfaceDraws::view_of(0, &planes, seen_from.to_array(), 0.0);
     gpu.queue.write_buffer(
-        draws.view_buffer(),
+        draws.set_views(device, &[view]),
         0,
-        bytemuck::bytes_of(&SurfaceDraws::view_of(&planes, EYE.to_array(), 0.0)),
+        bytemuck::bytes_of(&view),
     );
 
     let color = texture(
@@ -550,6 +667,17 @@ fn render_told(
     draws.encode(device, &mut commands, &volumes, places);
     drop(commands);
     encoder.copy_buffer_to_buffer(&draws.draws, 0, &written, 0, written.size());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &ground,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(camera.proj[14] / GROUND),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
     {
         let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -581,14 +709,14 @@ fn render_told(
         pass.set_vertex_buffer(1, draws.rows.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         match what {
-            Draw::Written => draws.draw(&mut pass),
+            Draw::Written | Draw::View(_) | Draw::Beach | Draw::Slope => draws.draw(&mut pass),
             Draw::WholeGrid => {
                 for row in 0..rows.len() as u32 {
                     pass.draw_indexed(0..index_count, 0, row..row + 1);
                 }
             }
-            Draw::Mesh(_, indices) => pass.draw(0..indices.len() as u32, 0..1),
             Draw::Wet => pass.draw(0..3, 0..1),
+            Draw::Mesh(_, indices) => draws.draw_meshes(&mut pass, indices.len() as u32),
             Draw::Spray => near.iter().for_each(|near| pass.draw(0..6, near.clone())),
         }
     }
@@ -660,6 +788,194 @@ fn the_rings_of_a_box_draw_what_the_whole_grid_draws() {
     let differing = clipped.iter().zip(&whole).filter(|(a, b)| a != b).count();
     assert_eq!(differing, 0);
     assert!(counts[0] > 0 && counts[1] > 0);
+}
+
+/// The grid's rings, each coarser than the one inside it, share their vertices:
+/// no edge of a triangle ends in the middle of another's, where a wave would
+/// open a crack. The same holds where `vs_main` takes every other column.
+#[test]
+fn the_rings_of_the_grid_meet_without_a_gap() {
+    let columns = crate::TOP_GRID_ANGULAR;
+    let rings = crate::top_grid_radii().len() as u32;
+    let all = crate::top_grid_indices(rings);
+    for halved in [false, true] {
+        let place = |vertex: u32| match vertex {
+            0 => 0,
+            _ if halved => {
+                let column = (vertex - 1) % columns;
+                vertex - column + (column & !1)
+            }
+            _ => vertex,
+        };
+        // How often each way along each edge is gone.
+        let mut edges = std::collections::HashMap::new();
+        for corners in all.chunks_exact(3) {
+            let [a, b, c] = [corners[0], corners[1], corners[2]].map(place);
+            if a == b || b == c || c == a {
+                continue;
+            }
+            for way in [(a, b), (b, c), (c, a)] {
+                *edges.entry(way).or_insert(0u32) += 1;
+            }
+        }
+        let rim = 1 + (rings - 1) * columns;
+        let mut around = 0;
+        for (&(from, to), &times) in &edges {
+            assert_eq!(times, 1, "{from} to {to} is drawn over itself");
+            if !edges.contains_key(&(to, from)) {
+                assert!(from >= rim && to >= rim, "a gap from {from} to {to}");
+                around += 1;
+            }
+        }
+        assert_eq!(around, if halved { columns / 2 } else { columns });
+    }
+}
+
+/// A rough sea has no hole in it from any height, and the grid's step to half
+/// its columns, 60 metres up, moves it by less than a tenth of its waves.
+#[test]
+fn a_rough_sea_is_whole_as_the_grid_changes_with_height() {
+    let Some(gpu) = gpu() else { return };
+    // (The probe keeps to the box, so that has to hold what is seen.)
+    let mut sea = lake([-9000.0, 9000.0], [-9000.0, 9000.0], 0.0, 0.5);
+    sea.shape[2] = 0.0;
+    sea.wave_params[0] = 1.0;
+    let seen = |height: f32| {
+        let told = Told {
+            high: 0.8,
+            rough: true,
+            eye: Some(Vec3::new(3.0, height, -2.0)),
+            ..Told::default()
+        };
+        render_told(&gpu, &[sea], &[], told, 0.0, Draw::Written).0
+    };
+    // The horizon is a quarter of the slope 10 in 40 above the middle.
+    let horizon = (SIZE / 2 - SIZE / 8) as usize;
+    let under = |image: &[[f32; 4]]| image[(horizon + 6) * SIZE as usize..].to_vec();
+    for height in [4.0, 25.0, 59.9, 60.1, 400.0] {
+        let image = under(&seen(height));
+        let holes = image.iter().filter(|pixel| pixel[0] != 1.0).count();
+        assert_eq!(holes, 0, "from {height} m");
+        let (low, high) = image.iter().fold((0.0f32, 0.0f32), |(low, high), pixel| {
+            (low.min(pixel[1]), high.max(pixel[1]))
+        });
+        println!("from {height} m: {low} to {high}");
+        assert!(low < -0.1 && high > 0.1, "it is rough");
+    }
+    let (before, after) = (under(&seen(59.99)), under(&seen(60.01)));
+    let moved = before.iter().zip(&after).map(|(a, b)| (a[1] - b[1]).abs());
+    let most = moved.clone().fold(0.0, f32::max);
+    let mean = moved.sum::<f32>() / before.len() as f32;
+    println!("the step moves it by {mean} m, {most} at most");
+    assert!(mean < 0.1 * 3.3, "{mean} m");
+}
+
+/// Where a pixel's colour is on a debug view's scale: 0 is its first stop.
+fn on_the_scale(mode: u32, pixel: [f32; 4]) -> f32 {
+    let colour = Vec3::from_slice(&pixel);
+    assert!(colour.length() > 0.0, "nothing is drawn there");
+    let stops = legend(mode).expect("a scale").stops;
+    let stop = |index: usize| {
+        let linear = |byte: u8| ((f32::from(byte) / 255.0 + 0.055) / 1.055).powf(2.4);
+        Vec3::from(stops[index].color.map(linear))
+    };
+    let off = |at: &f32| {
+        let first = (*at as usize).min(stops.len() - 2);
+        let told = stop(first).lerp(stop(first + 1), at - first as f32);
+        // (The surface's shape darkens a colour as a whole.)
+        told.normalize().distance(colour.normalize()) + 0.01 * told.distance(colour)
+    };
+    let places = (0..=400).map(|step| step as f32 / 100.0);
+    let place = places.min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
+    assert!(off(&place) < 0.02, "{pixel:?} is no colour of {mode}");
+    place
+}
+
+/// The debug views tell what the water is, in the colours of their legends.
+#[test]
+fn the_debug_views_show_depth_flow_waves_and_bounds() {
+    let Some(gpu) = gpu() else { return };
+    // (Higher than 24 m, where the shader does not ask how high the waves are at
+    // the eye: Mesa's lavapipe crashes on that lookup in a fragment stage.)
+    let eye = Vec3::new(0.0, 26.0, 60.0);
+    let mut row = low();
+    row.wave_params[0] = 1.0;
+    let told = |high| Told {
+        high,
+        eye: Some(eye),
+        ..Told::default()
+    };
+    let view = |mode, high| render_told(&gpu, &[row], &[], told(high), 0.0, Draw::View(mode)).0;
+    let middle = Vec3::new(2.0, 0.0, -30.0);
+
+    // The ground is a wall across the view: the ray through a place meets it as
+    // much farther on as the wall is farther off than the place.
+    let camera = Mat4::from_cols_array(&camera_from(eye).view);
+    let depth = view(WATER_DEPTH_VIEW, 0.0);
+    for place in [
+        middle,
+        Vec3::new(-8.0, 0.0, -20.0),
+        Vec3::new(5.0, 0.0, -52.0),
+    ] {
+        let ahead = -camera.transform_point3(place).z;
+        let under = eye.y * (GROUND / ahead - 1.0);
+        let told = if under < 1.0 {
+            under
+        } else {
+            1.0 + under.log(4.0)
+        };
+        let shown = on_the_scale(WATER_DEPTH_VIEW, depth[pixel_from(eye, place)]);
+        println!("{under} m of water at {place}: {shown} of {told}");
+        assert!((shown - told).abs() < 0.05);
+    }
+
+    let flow = view(WATER_FLOW_VIEW, 0.0);
+    assert_eq!(
+        on_the_scale(WATER_FLOW_VIEW, flow[pixel_from(eye, middle)]),
+        0.0
+    );
+
+    // Raised by its waves as high as the surface is drawn.
+    let drawn = render_told(&gpu, &[row], &[], told(0.4), 0.0, Draw::Written).0;
+    let raised = drawn[pixel_from(eye, middle)][1];
+    assert!(raised > 0.2);
+    for (high, stands) in [(0.0, 0.0), (0.4, raised), (-0.4, -raised)] {
+        let waves = view(WATER_WAVES_VIEW, high);
+        let shown = on_the_scale(WATER_WAVES_VIEW, waves[pixel_from(eye, middle)]) - 2.0;
+        println!("waves of {stands} m: {shown}");
+        assert!((shown - stands).abs() < 0.05);
+    }
+
+    let bounds = view(WATER_BOUNDS_VIEW, 0.0);
+    assert_eq!(
+        on_the_scale(WATER_BOUNDS_VIEW, bounds[pixel_from(eye, middle)]),
+        0.0
+    );
+    let edge = Vec3::new(2.0, 0.0, -10.1);
+    assert_eq!(
+        on_the_scale(WATER_BOUNDS_VIEW, bounds[pixel_from(eye, edge)]),
+        4.0
+    );
+    // Where something changes the water its surface may change around it.
+    let mut row = row;
+    row.glow_source[3] = 7.0;
+    let changed = [ChangedWater {
+        row: 6,
+        position: DVec3::new(0.0, 0.0, -25.0),
+        rotation: glam::DQuat::IDENTITY,
+        squares: [a_bank(|x, z, height| DVec3::new(x, height, z))].into(),
+        behind: 0.0,
+    }];
+    let view = Draw::View(WATER_BOUNDS_VIEW);
+    let told = Told {
+        changed: &changed,
+        ..told(0.0)
+    };
+    let bounds = render_told(&gpu, &[row], &[], told, 0.0, view).0;
+    for (place, is) in [([0.0, 1.0, -25.0], 3.0), ([-12.0, 0.0, -25.0], 2.0)] {
+        let shown = bounds[pixel_from(eye, Vec3::from(place))];
+        assert_eq!(on_the_scale(WATER_BOUNDS_VIEW, shown), is, "{place:?}");
+    }
 }
 
 #[test]
@@ -1100,6 +1416,105 @@ fn waves_calm_down_over_shallow_ground() {
         }
         assert!(shares[0] == 0.0 && shares[5] > 0.2, "{shares:?}");
     }
+}
+
+/// On a beach of a known slope the foam is a line at the water's edge, the water
+/// softens into the sand, and its surface lies as flat as its waves have calmed
+/// down there.
+#[test]
+fn foam_and_slopes_follow_a_beach() {
+    use helio_water_api::shallow::{kept, Waves};
+    let Some(gpu) = gpu() else { return };
+    const WAVES: f32 = 0.5;
+    let mut row = low();
+    row.shape[2] = 0.0;
+    row.glow_source[3] = 5.0;
+    row.wave_params[0] = WAVES;
+    (row.bounds_min[1], row.bounds_max[1]) = (-5.0, 5.0);
+    let swell = Waves {
+        height: 2.0,
+        period: 12.0,
+    };
+    let peak = (std::f64::consts::TAU / swell.period) as f32;
+    // It falls a quarter of a metre for each one, across the picture.
+    let (sin, cos) = 0.3f64.sin_cos();
+    let out = DVec3::new(cos, 0.0, sin);
+    let middle = DVec3::new(0.0, 0.0, -25.0);
+    let map = BedMap {
+        anchor: middle,
+        at: [40.0, 64.0],
+        ways: [out, DVec3::new(-sin, 0.0, cos)].map(|way| way / 2.0),
+        depths: (0..SIDE * SIDE)
+            .map(|index| 0.5 * ((index % SIDE) as f32 - 40.0))
+            .collect(),
+        breakers: None,
+    };
+    let beds = [WaterBed {
+        row: 4,
+        maps: [Some(map), None],
+    }];
+    let slope = [0.2, -0.1];
+    let draw = |what| {
+        let told = Told {
+            beds: &beds,
+            sea: [[1.0, peak, 0.0, swell.height as f32], [1.0; 4]],
+            slope,
+            ..Told::default()
+        };
+        render_told(&gpu, &[row], &[], told, 0.0, what).0
+    };
+    // Each pixel of the water, with the depth there.
+    let depths = |image: Vec<[f32; 4]>| -> Vec<(f64, [f32; 2])> {
+        // (The grid goes on past the lake's box.)
+        let its = |pixel: &[f32; 4]| pixel[0].abs() < 20.0 && (-60.0..-10.0).contains(&pixel[1]);
+        let seen = image.into_iter().filter(its);
+        seen.map(|[x, z, a, b]| {
+            let place = DVec3::new(x.into(), 0.0, z.into());
+            (0.25 * out.dot(place - middle), [a, b])
+        })
+        .collect()
+    };
+    let smooth = |x: f64| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+
+    let (mut line, mut land, mut deep) = (0, 0, 0);
+    for (depth, [foam, softened]) in depths(draw(Draw::Beach)) {
+        let (foam, softened) = (f64::from(foam), f64::from(softened));
+        // White over 35 cm of water, so 1.4 m wide on this beach.
+        if depth > 0.01 {
+            let told = 0.9 * (1.0 - smooth(depth / 0.35));
+            assert!(
+                (foam - told).abs() < 0.02,
+                "{depth}: foam {foam}, not {told}"
+            );
+        }
+        // Whole again where it is three times as deep as the waves are high.
+        let told = smooth(depth / (3.0 * f64::from(WAVES)));
+        assert!(
+            (softened - told).abs() < 0.01,
+            "{depth}: {softened}, not {told}"
+        );
+        line += usize::from(foam > 0.45);
+        land += usize::from(depth < 0.0);
+        deep += usize::from(depth > 1.5);
+    }
+    println!("{line} pixels of foam, {land} of land, {deep} deep");
+    assert!(line > 100 && land > 100 && deep > 100);
+
+    let mut steepest = 0.0f64;
+    for (depth, seen) in depths(draw(Draw::Slope)) {
+        let [share] = kept([swell], depth);
+        for (seen, whole) in seen.into_iter().zip(slope) {
+            let told = share * f64::from(whole);
+            let off = (f64::from(seen) - told).abs();
+            assert!(off < 0.004, "{depth}: a slope of {seen}, not {told}");
+            steepest = steepest.max(told);
+        }
+    }
+    println!("the steepest is {steepest}");
+    assert!(steepest > 0.02);
 }
 
 /// Waves break on a planet's shore: they stand up where it gets shallow, run to

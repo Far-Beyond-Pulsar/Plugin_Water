@@ -19,9 +19,6 @@ use crate::WaterVolumeComponent;
 
 /// Which liquid it is.
 pub const WATER: Liquid = Liquid::named("water");
-/// What a cubic metre of fresh water weighs, kg.
-const FRESH: f64 = 1000.0;
-
 /// An object closer to a planet's centre than this share of its radius is the
 /// planet, not something on it.
 const INSIDE: f64 = 0.5;
@@ -106,7 +103,7 @@ pub fn chart(place: &Place, at: DVec3) -> Chart {
 /// What a volume is, and where.
 pub(crate) struct Placed<'a> {
     pub instance: Entity,
-    object: Entity,
+    pub object: Entity,
     pub volume: &'a WaterVolumeComponent,
     pub place: Place,
     /// Its surface is a mesh.
@@ -148,7 +145,7 @@ impl Placed<'_> {
             surface: self.place.surface,
             basin: self.place.basin,
             flow: DVec3::ZERO,
-            density: FRESH,
+            density: f64::from(self.volume.liquid_density),
         }
     }
 }
@@ -160,15 +157,25 @@ pub fn waters(world: &World, waters: &mut Liquids) {
     waters.still.extend(still.map(|placed| placed.pool()));
 }
 
-/// The volumes whose water is round, for the pass that draws them.
+/// The volumes whose water is round, for the pass that draws them. The sea and
+/// the lakes of a planet wait for its ground
+/// ([`undrawn`](pulsar_solids::SolidSource::undrawn)): alone they would be a
+/// ball of water. Also says what the Problems panel should about the level's
+/// water.
 #[cfg(feature = "gpu")]
 pub fn publish_rounds(
     world: &World,
     _problems: &mut Vec<String>,
 ) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    let rounds: Vec<_> = placed(world).filter_map(|placed| round(&placed)).collect();
+    crate::findings::report(world);
+    let mut rounds: Vec<_> = placed(world).filter_map(|placed| round(&placed)).collect();
     if rounds.is_empty() {
         return None;
+    }
+    for (_, solid) in pulsar_solids::sources(world) {
+        if let Some(ground) = solid.source.undrawn() {
+            rounds.iter_mut().for_each(|water| wait(water, &ground));
+        }
     }
     Some(std::sync::Arc::new(rounds))
 }
@@ -201,6 +208,28 @@ pub fn publish_changes(
         })
         .collect();
     (!changed.is_empty()).then(|| std::sync::Arc::new(changed) as _)
+}
+
+/// Leaves nothing to draw of `water` if it is on the planet whose ground will
+/// be in `ground`: it becomes a lake without a size, since a volume that is left
+/// out is drawn flat. What a mesh shows (a river) stays.
+#[cfg(feature = "gpu")]
+fn wait(water: &mut helio_pass_water_sim::RoundWater, ground: &pulsar_solids::Region) {
+    use helio_pass_water_sim::{Extent, Lake};
+    // (Not of a ground without an end, which has no middle.)
+    let middle = (ground.min + ground.max) * 0.5;
+    let on_it = middle.distance(water.centre) < INSIDE * water.radius;
+    let rotation = match water.extent {
+        Extent::Sea => DQuat::IDENTITY,
+        Extent::Lake(lake) => lake.rotation,
+        Extent::Mesh(_) => return,
+    };
+    if on_it {
+        let half = glam::DVec2::ZERO;
+        water.extent = Extent::Lake(Lake { rotation, half });
+        (water.below, water.above) = (0.0, 0.0);
+        water.caustics = false;
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -270,6 +299,26 @@ mod tests {
     }
 
     #[test]
+    fn what_floats_is_told_how_heavy_the_water_is() {
+        let brine = WaterVolumeComponent {
+            liquid_density: 1200.0,
+            ..Default::default()
+        };
+        let weighs = |volume: &WaterVolumeComponent| {
+            let placed = Placed {
+                instance: Entity::DANGLING,
+                object: Entity::DANGLING,
+                volume,
+                place: at(volume, DVec3::ZERO, &Gravity::default()),
+                mesh: false,
+            };
+            placed.pool().density
+        };
+        assert_eq!(weighs(&brine), 1200.0);
+        assert_eq!(weighs(&WaterVolumeComponent::default()), 1000.0);
+    }
+
+    #[test]
     fn a_turned_flat_lake_is_the_box_it_fits_in() {
         let lake = WaterVolumeComponent {
             bounded: true,
@@ -324,6 +373,44 @@ mod tests {
         let at = DMat4::from_rotation_translation(turn, middle);
         let basin = super::place(&lake, at, &planet()).basin.unwrap();
         assert!(basin.rotation.angle_between(turn) < 1e-6);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_sea_waits_for_the_ground_of_its_own_planet() {
+        use helio_pass_water_sim::{Extent, RoundWater};
+        use pulsar_solids::Region;
+        let centre = planet().wells[0].centre;
+        let sea = RoundWater {
+            row: 3,
+            centre,
+            radius: RADIUS,
+            below: 100.0,
+            above: 100.0,
+            extent: Extent::Sea,
+            waves: 1.0,
+            caustics: true,
+        };
+        let waits_for = |ground: Region| {
+            let mut water = sea;
+            wait(&mut water, &ground);
+            assert_eq!(water.row, sea.row, "it stays round");
+            match water.extent {
+                Extent::Lake(lake) => {
+                    assert_eq!((lake.half, water.below, water.caustics), Default::default());
+                    true
+                }
+                _ => {
+                    assert_eq!(water, sea);
+                    false
+                }
+            }
+        };
+        assert!(waits_for(Region::around(centre, DVec3::splat(RADIUS))));
+        // A moon's ground, and a plain without an end.
+        let moon = centre + DVec3::X * 60.0 * RADIUS;
+        assert!(!waits_for(Region::around(moon, DVec3::splat(RADIUS))));
+        assert!(!waits_for(Region::EVERYWHERE));
     }
 
     #[cfg(feature = "gpu")]
