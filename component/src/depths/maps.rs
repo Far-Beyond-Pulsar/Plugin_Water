@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
@@ -138,6 +138,9 @@ struct Map {
     asked: Option<Asked>,
     /// Something changed where no source knew.
     is_new: bool,
+    /// The job for what was asked ended without an answer: not asked again until another
+    /// place is wanted.
+    lost: bool,
     /// Seconds until the same places may be asked for again.
     rests: f64,
 }
@@ -166,6 +169,8 @@ struct Bed {
 struct Coming {
     /// None in it where a source does not know its ground yet.
     answer: Arc<OnceLock<Option<Made>>>,
+    /// Gone when the job has ended.
+    job: Weak<()>,
     stale: u64,
 }
 
@@ -320,8 +325,11 @@ impl Coming {
     fn begin(asked: Asked, ground: Ground, old: Option<Bed>) -> Self {
         let answer = Arc::new(OnceLock::new());
         let waits = Arc::downgrade(&answer);
+        let alive = Arc::new(());
+        let running = Arc::downgrade(&alive);
         let job = helio_tasks::JobSpec::new("Depth of the water").owner("water");
         helio_tasks::submit(job, move |_| {
+            let _alive = alive;
             profiling::profile_scope!("Water::Depth");
             let is_wanted = || waits.strong_count() > 0;
             let depths = asked.depths(&ground, old.as_ref(), &is_wanted);
@@ -339,7 +347,11 @@ impl Coming {
                 let _ = answer.set(made);
             }
         });
-        Self { answer, stale: 0 }
+        Self {
+            answer,
+            job: running,
+            stale: 0,
+        }
     }
 }
 
@@ -357,7 +369,14 @@ impl Map {
         self.rests -= seconds;
         if let (Some(coming), Some(asked)) = (&self.next, self.asked) {
             let is_same = asked.land.is_same(&land) && land.is_over(&asked.grid, eye, cell);
+            // Asked first: a job that ends in between has set its answer by then.
+            let has_ended = coming.job.strong_count() == 0;
+            std::sync::atomic::fence(Ordering::Acquire);
             match coming.answer.get() {
+                None if is_same && has_ended => {
+                    tracing::warn!("water: the depth of the water was not made");
+                    (self.lost, self.is_new) = (true, false);
+                }
                 None if is_same => return,
                 None => {}
                 Some(answer) => {
@@ -387,7 +406,8 @@ impl Map {
         }
         let wanted = Asked::from(land, water, cell, eye, self.asked.as_ref());
         let goes = self.asked.is_none_or(|asked| !asked.is_there(&wanted));
-        if goes || (self.rests <= 0.0 && self.is_stale(&wanted)) {
+        if goes || (!self.lost && self.rests <= 0.0 && self.is_stale(&wanted)) {
+            self.lost = false;
             self.asked = Some(wanted);
             self.is_new = false;
             self.next = Some(Coming::begin(wanted, ground(), self.shown.clone()));
@@ -557,6 +577,28 @@ mod tests {
     use super::super::tests::{Coast, at_the_coast};
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn a_map_whose_job_died_is_not_waited_for_nor_asked_again() {
+        let (told, _) = at_the_coast(&Arc::new(Coast::default()));
+        let (land, water) = (told.land, told.water);
+        let asked = Asked::from(land, water, 8.0, DVec3::ZERO, None);
+        let mut map = Map {
+            next: Some(Coming {
+                answer: Arc::default(),
+                job: Weak::new(),
+                stale: 0,
+            }),
+            asked: Some(asked),
+            is_new: true,
+            ..Map::default()
+        };
+        for _ in 0..3 {
+            let ground = || panic!("asked again");
+            map.go_on(8.0, (land, water), ground, DVec3::ZERO, AGAIN);
+            assert!(map.next.is_none() && map.lost);
+        }
+    }
 
     /// A map of the coast says what is under each place, on a ball as on flat
     /// ground, goes along with the eye, and is made again where someone dug.
