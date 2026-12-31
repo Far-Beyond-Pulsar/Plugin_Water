@@ -340,9 +340,12 @@ pub struct WaterSimPass {
     pub(crate) _caustics_near_tex: wgpu::Texture,
     pub(crate) caustics_near_view: wgpu::TextureView,
     pub(crate) caustics_near_mip_views: Vec<wgpu::TextureView>,
+    /// What draws each level below the first from the one above it.
+    pub(crate) caustics_near_mip_bgs: Vec<wgpu::BindGroup>,
     pub(crate) _caustics_deep_tex: wgpu::Texture,
     pub(crate) caustics_deep_view: wgpu::TextureView,
     pub(crate) caustics_deep_mip_views: Vec<wgpu::TextureView>,
+    pub(crate) caustics_deep_mip_bgs: Vec<wgpu::BindGroup>,
     pub(crate) caustics_mip_pipeline: helio_core::shader::DeferredRender,
 
     pub(crate) caustics_sampler: wgpu::Sampler,
@@ -1266,22 +1269,6 @@ impl RenderPass for WaterSimPass {
                 // and deep data in separate textures avoids bilinear/mip
                 // bleeding between packed depth slices.
                 for mip in 1..self.caustics_near_mip_views.len() {
-                    let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Water Near Caustics Mip BG"),
-                        layout: &self.foam_mip_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.caustics_near_mip_views[mip - 1],
-                                ),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.caustics_sampler),
-                            },
-                        ],
-                    });
                     let attachments = [Some(wgpu::RenderPassColorAttachment {
                         view: &self.caustics_near_mip_views[mip],
                         resolve_target: None,
@@ -1301,26 +1288,10 @@ impl RenderPass for WaterSimPass {
                     };
                     let mut pass = ctx.begin_render_pass(&desc);
                     pass.set_pipeline(&self.caustics_mip_pipeline);
-                    pass.set_bind_group(0, &bind_group, &[]);
+                    pass.set_bind_group(0, &self.caustics_near_mip_bgs[mip - 1], &[]);
                     pass.draw(0..3, 0..1);
                 }
                 for mip in 1..self.caustics_deep_mip_views.len() {
-                    let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Water Deep Caustics Mip BG"),
-                        layout: &self.foam_mip_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.caustics_deep_mip_views[mip - 1],
-                                ),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.caustics_sampler),
-                            },
-                        ],
-                    });
                     let attachments = [Some(wgpu::RenderPassColorAttachment {
                         view: &self.caustics_deep_mip_views[mip],
                         resolve_target: None,
@@ -1340,7 +1311,7 @@ impl RenderPass for WaterSimPass {
                     };
                     let mut pass = ctx.begin_render_pass(&desc);
                     pass.set_pipeline(&self.caustics_mip_pipeline);
-                    pass.set_bind_group(0, &bind_group, &[]);
+                    pass.set_bind_group(0, &self.caustics_deep_mip_bgs[mip - 1], &[]);
                     pass.draw(0..3, 0..1);
                 }
                 ctx.end_gpu_scope(&mut cmds, "Water: caustics");
