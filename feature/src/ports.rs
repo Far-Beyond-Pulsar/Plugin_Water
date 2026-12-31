@@ -17,6 +17,8 @@ pub(crate) struct WaterSimPorts {
     pub color: Port<Texture>,
     pub normal: Port<Texture>,
     pub depth: Port<Texture>,
+    /// Where the view passes through a portal; water behind it is cut.
+    pub opening: Opt<Texture>,
     /// The min-depth pyramid the surface's reflections march.
     pub hiz: Port<Texture>,
     pub sky_frame: Opt<Buffer>,
@@ -65,6 +67,7 @@ impl Ports for WaterSimPorts {
         let normal = io.optional("normal", gbuffer::NORMAL);
         let depth = io.read("depth", gbuffer::DEPTH);
         let hiz = io.read("hiz_nearest", depth::HIZ_NEAREST);
+        let opening = io.maybe("opening", media::OPENING);
         let sky_frame = io.maybe("sky_frame", SKY_FRAME);
         let sky_view = io.maybe("sky_view", SKY_VIEW);
         let aerial = io.maybe("sky_aerial", SKY_AERIAL);
@@ -96,6 +99,7 @@ impl Ports for WaterSimPorts {
             color,
             normal,
             depth,
+            opening,
             hiz,
             sky_frame,
             sky_view,

@@ -68,6 +68,9 @@
 @group(0) @binding(35) var<storage, read> sun_occlusion_pages: array<u32>;
 @group(0) @binding(36) var<uniform> sun_occlusion_frame: SunOcclusionFrame;
 @group(0) @binding(37) var<uniform> frame_wind: FrameWind;
+// The frame's aperture mask (`media::OPENING`): `r` is not 0 where the view
+// passes through an opening into another place, `g` the opening's depth bits.
+@group(0) @binding(38) var opening_mask: texture_2d<u32>;
 fn water_sky_lut(uv: vec2f) -> vec3f {
     return textureSampleLevel(sky_view_lut, shared_samp, uv, 0.0).rgb;
 }
@@ -301,6 +304,18 @@ fn water_surface_occluded(position: vec4f) -> bool {
     }
     return water_behind(helio_view_depth(cameras[0].proj, position.z),
         helio_view_depth(cameras[0].proj, scene_depth));
+}
+
+/// Whether the pixel shows another place through an opening (a portal) and the
+/// water stands behind that opening. The scene's depth there is the other
+/// place's, which may lie behind the water or be the sky, so
+/// `water_surface_occluded` does not cut it. Water in front of the opening
+/// still shows.
+fn water_behind_opening(position: vec4f) -> bool {
+    let last = vec2i(textureDimensions(opening_mask)) - vec2i(1);
+    let opening = textureLoad(opening_mask, clamp(vec2i(position.xy), vec2i(0), last), 0);
+    return opening.r != 0u && water_behind(helio_view_depth(cameras[0].proj, position.z),
+        helio_view_depth(cameras[0].proj, bitcast<f32>(opening.g)));
 }
 
 /// The displaced surface's height above the water at rest, at any place of its
@@ -1664,7 +1679,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // drawn too, by who moves it, and begins at that edge.)
     if !mesh && water_change(in.surface_xz).hole > WATER_HOLE { discard; }
     // Resolve opaque occlusion before evaluating waves, normals and optics.
-    if water_surface_occluded(in.position) { discard; }
+    if water_surface_occluded(in.position) || water_behind_opening(in.position) { discard; }
     let cam = cameras[0].position_near.xyz;
     // A mesh surface (a river falling along its course) has no one rest
     // height and no medium the camera can be in: it is seen from above.

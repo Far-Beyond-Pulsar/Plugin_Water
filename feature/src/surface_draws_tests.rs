@@ -1120,3 +1120,394 @@ fn a_draws_row_does_not_come_from_its_instance_index() {
         helio_mesh_api::draw_slots::DRAW_SLOT_LOCATION
     )));
 }
+
+/// What the surface pass keeps of a water fragment, by the same two tests as
+/// `fs_main`: the opaque scene in front of it and an opening (a portal) before
+/// it.
+const CUT_PROBE: &str = r#"
+@fragment
+fn fs_cut(in: VertexOutput) -> @location(0) vec4f {
+    water_take(volumes[in.vol_index]);
+    if !water_covers(in.surface_xz) { discard; }
+    if water_surface_occluded(in.position) || water_behind_opening(in.position) { discard; }
+    return vec4f(1.0);
+}
+"#;
+
+/// A flat quad of the scene from four corners.
+fn quad(corners: [Vec3; 4]) -> [[f32; 3]; 6] {
+    let [a, b, c, d] = corners.map(|corner| corner.to_array());
+    [a, b, c, a, c, d]
+}
+
+/// Draws a lake at height 0 over the depth of the opaque `scene` (triangles),
+/// seen through `opening` if there is one (a quad in the world). Returns which
+/// pixels show water.
+fn water_over(gpu: &Gpu, scene: &[[f32; 3]], opening: Option<[Vec3; 4]>) -> Vec<bool> {
+    let device = &gpu.device;
+    let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
+    let source = format!("{surface}\n{CUT_PROBE}");
+    let water = helio_core::shader::module_with(device, "Water cut probe", &source, &snippets);
+    let solid = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "@group(0) @binding(0) var<uniform> view_proj: mat4x4f;
+             @vertex fn vs(@location(0) at: vec3f) -> @builtin(position) vec4f {
+                 return view_proj * vec4f(at, 1.0);
+             }"
+            .into(),
+        ),
+    });
+    let depth_state = Some(wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(helio_core::depth::NEARER),
+        stencil: Default::default(),
+        bias: Default::default(),
+    });
+    let solid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &solid,
+            entry_point: Some("vs"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
+            compilation_options: Default::default(),
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: depth_state.clone(),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let grid = super::vertex_buffers();
+    let water_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &water,
+            entry_point: Some("vs_main"),
+            buffers: &grid,
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &water,
+            entry_point: Some("fs_cut"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::TextureFormat::Rgba32Float.into())],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: depth_state,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let init = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let uniform = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM;
+    let camera = camera();
+    let view_proj = init(bytemuck::cast_slice(&camera.view_proj), uniform);
+    let cameras = init(bytemuck::cast_slice(&[camera, camera]), uniform);
+    let mut table = [GpuWaterVolume::zeroed(); MAX_SIM_VOLUMES as usize];
+    table[0] = lake([-30.0, 30.0], [-60.0, -5.0], 0.0, 0.5);
+    let volumes = init(bytemuck::cast_slice(&table), uniform);
+    let origin = DVec3::ZERO;
+    let from = From {
+        origin,
+        eye: origin + EYE.as_dvec3(),
+    };
+    let mut maps = ChangeMaps::new(device);
+    let mapped = maps.prepare((device, &gpu.queue), &[], from);
+    let mut places = WaterPlaces::new(device);
+    let mut shore = ShoreTexture::new(device, AUTHORED_LAYERS);
+    let mut surf = Surf::default();
+    let surf_time = (origin, from.eye);
+    let (its, _) = surf.prepare((device, &gpu.queue), &mut shore, &[], surf_time, 0.0);
+    let mut beds = Beds::new(device);
+    let deep = beds.prepare((device, &gpu.queue), &[], origin);
+    places.prepare(
+        &gpu.queue,
+        &[],
+        &mapped,
+        from,
+        (|_| 0.0, [0.0; 2]),
+        Shores {
+            sea: Default::default(),
+            beds: deep,
+            surf: its,
+            surf_clock: Default::default(),
+        },
+    );
+    let flat = texture(
+        device,
+        4,
+        4,
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureUsages::TEXTURE_BINDING,
+    )
+    .create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let sampler = device.create_sampler(&Default::default());
+    let shore_params = init(&[0u8; 32], uniform);
+    let viewport = init(
+        bytemuck::cast_slice(&[SIZE as f32, SIZE as f32, 0.0, 0.0]),
+        uniform,
+    );
+
+    let target = |format, usage| texture(device, SIZE, 1, format, usage);
+    let scene_depth = target(
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    )
+    .create_view(&Default::default());
+    // The mask as the portals' pass leaves it: the opening's id and the depth
+    // of its plane.
+    let mask = target(
+        wgpu::TextureFormat::Rg32Uint,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    if let Some(corners) = opening {
+        let inverse = Mat4::from_cols_array(&camera.view_proj).inverse();
+        let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+        let mut texels = vec![[0u32; 2]; (SIZE * SIZE) as usize];
+        for (i, texel) in texels.iter_mut().enumerate() {
+            let ndc = |at: u32| (at as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let (x, y) = (i as u32 % SIZE, i as u32 / SIZE);
+            let far = inverse.project_point3(Vec3::new(ndc(x), -ndc(y), 0.5));
+            let ray = far - EYE;
+            let hit = EYE + ray * (corners[0] - EYE).dot(normal) / ray.dot(normal);
+            let inside = (0..4).all(|side| {
+                let (a, b) = (corners[side], corners[(side + 1) % 4]);
+                (b - a).cross(hit - a).dot(normal) >= 0.0
+            });
+            if inside {
+                let clip = Mat4::from_cols_array(&camera.view_proj) * Vec4::from((hit, 1.0));
+                *texel = [1, (clip.z / clip.w).to_bits()];
+            }
+        }
+        gpu.queue.write_texture(
+            mask.as_image_copy(),
+            bytemuck::cast_slice(&texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE * 8),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    let mask = mask.create_view(&Default::default());
+
+    fn buffer(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        }
+    }
+    fn view(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        }
+    }
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &water_pipeline.get_bind_group_layout(0),
+        entries: &[
+            buffer(0, &cameras),
+            buffer(1, &volumes),
+            view(2, &flat),
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+            buffer(7, &viewport),
+            view(8, &scene_depth),
+            view(12, &flat),
+            view(13, maps.view()),
+            buffer(14, places.buffer()),
+            view(15, shore.view()),
+            buffer(16, &shore_params),
+            view(26, beds.view()),
+            view(38, &mask),
+        ],
+    });
+    let solid_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &solid_pipeline.get_bind_group_layout(0),
+        entries: &[buffer(0, &view_proj)],
+    });
+    let scene_vertices = init(bytemuck::cast_slice(scene), wgpu::BufferUsages::VERTEX);
+
+    let (vertices, indices, _) = crate::make_top_grid(device);
+    let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
+    let planes = helio_core::depth::frustum_planes(camera.view_proj);
+    gpu.queue.write_buffer(
+        draws.view_buffer(),
+        0,
+        bytemuck::bytes_of(&SurfaceDraws::view_of(&planes, EYE.to_array(), 0.0)),
+    );
+    let color = target(
+        wgpu::TextureFormat::Rgba32Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let color_view = color.create_view(&Default::default());
+    let water_depth = target(
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    )
+    .create_view(&Default::default());
+    let pixels = readback(device, u64::from(SIZE * SIZE) * 16);
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut commands = CommandRecorder::from_encoder(&mut encoder);
+    draws.encode(device, &mut commands, &volumes, places.buffer());
+    drop(commands);
+    let attach = |view| {
+        Some(wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(helio_core::depth::CLEAR),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        })
+    };
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[],
+            depth_stencil_attachment: attach(&scene_depth),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&solid_pipeline);
+        pass.set_bind_group(0, &solid_group, &[]);
+        pass.set_vertex_buffer(0, scene_vertices.slice(..));
+        pass.draw(0..scene.len() as u32, 0..1);
+    }
+    {
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: attach(&water_depth),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let mut pass = RenderCmds::from_wgpu(pass);
+        pass.set_pipeline(&water_pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_vertex_buffer(1, draws.rows.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        draws.draw(&mut pass);
+    }
+    encoder.copy_texture_to_buffer(
+        color.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &pixels,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE * 16),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let image: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&read(gpu, &pixels));
+    image.iter().map(|pixel| pixel[0] != 0.0).collect()
+}
+
+/// A sea bed that slopes up out of the water (the terrain) and a post that
+/// stands in it (a mesh): the water ends at each where it is nearer, and
+/// covers what of them is under it.
+#[test]
+fn water_ends_at_the_ground_and_at_a_mesh_that_stand_out_of_it() {
+    let Some(gpu) = gpu() else { return };
+    // 4 m down at 10 m away, 3 m up at 45 m: the shore is at 30 m.
+    let ground = |x: f32, z: f32| Vec3::new(x, -4.0 + (-z - 10.0) * 0.2, z);
+    let mut scene = quad([
+        ground(-30.0, -10.0),
+        ground(30.0, -10.0),
+        ground(30.0, -45.0),
+        ground(-30.0, -45.0),
+    ])
+    .to_vec();
+    // A post 2 m wide, its front face 18 m away, from the bed to 3 m up.
+    scene.extend(quad([
+        Vec3::new(-1.0, -4.0, -18.0),
+        Vec3::new(1.0, -4.0, -18.0),
+        Vec3::new(1.0, 3.0, -18.0),
+        Vec3::new(-1.0, 3.0, -18.0),
+    ]));
+    let water = water_over(&gpu, &scene, None);
+    let at = |point: Vec3| water[pixel(point)];
+    // Over the submerged ground, and over the post's foot.
+    assert!(at(ground(6.0, -20.0)), "over the sea bed");
+    assert!(at(Vec3::new(0.0, -1.0, -18.0)), "over the post under water");
+    // Not over what stands out of it.
+    assert!(!at(ground(6.0, -40.0)), "over the beach");
+    assert!(!at(Vec3::new(0.0, 1.5, -18.0)), "over the post");
+    // Nor behind the post: this is the water's own place there, seen through it.
+    let behind = EYE + (Vec3::new(0.0, 1.0, -18.0) - EYE) * (EYE.y / (EYE.y - 1.0));
+    assert!(behind.z < -18.0 && behind.y.abs() < 1e-4);
+    assert!(!at(behind), "through the post");
+}
+
+/// Water behind a wall with a portal in it does not show inside the opening,
+/// where the scene's depth is the other place's (here the sky); water in front
+/// of the opening still does.
+#[test]
+fn water_behind_an_opening_does_not_show_in_it() {
+    let Some(gpu) = gpu() else { return };
+    // A window 8 m wide, 20 m away, reaching from under the water to 4 m up.
+    let opening = [
+        Vec3::new(-4.0, -3.0, -20.0),
+        Vec3::new(4.0, -3.0, -20.0),
+        Vec3::new(4.0, 4.0, -20.0),
+        Vec3::new(-4.0, 4.0, -20.0),
+    ];
+    let open = water_over(&gpu, &[[0.0; 3]; 3], None);
+    let cut = water_over(&gpu, &[[0.0; 3]; 3], Some(opening));
+    let (behind, before, beside) = (
+        pixel(Vec3::new(0.0, 0.0, -30.0)),
+        pixel(Vec3::new(0.0, 0.0, -16.0)),
+        pixel(Vec3::new(14.0, 0.0, -30.0)),
+    );
+    assert!(open[behind] && open[before] && open[beside]);
+    assert!(!cut[behind], "through the opening");
+    assert!(cut[before], "in front of the opening");
+    assert!(cut[beside], "beside the opening");
+}
