@@ -750,8 +750,27 @@ impl WaterSimPass {
                 storage_read_entry(35),
                 uniform_buffer_entry(36, helio_light_api::SUN_OCCLUSION_FRAME_BYTES),
                 uniform_buffer_entry(37, helio_frame_api::wind::FRAME_BYTES),
+                texture_entry(
+                    38,
+                    wgpu::TextureSampleType::Uint,
+                    wgpu::TextureViewDimension::D2,
+                ),
             ],
         });
+        // wgpu zeroes it: no opening anywhere.
+        let fallback_opening = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Water No Opening"),
+                size: wgpu::Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg32Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
         let fallback_sky_view_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Water No Sky View"),
             size: wgpu::Extent3d {
@@ -1756,6 +1775,7 @@ impl WaterSimPass {
             fallback_lights,
             fallback_zbin_data,
             fallback_sun_maps,
+            fallback_opening,
             fallback_sun_pages,
             fallback_sun_frame,
             _fallback_sky_view_tex: fallback_sky_view_tex,

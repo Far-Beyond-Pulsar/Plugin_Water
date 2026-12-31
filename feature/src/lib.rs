@@ -338,6 +338,8 @@ pub struct WaterSimPass {
     pub(crate) fallback_lights: wgpu::Buffer,
     pub(crate) fallback_zbin_data: wgpu::Buffer,
     pub(crate) fallback_sun_maps: wgpu::TextureView,
+    /// Stands in for the aperture mask in a frame without one.
+    pub(crate) fallback_opening: wgpu::TextureView,
     pub(crate) fallback_sun_pages: wgpu::Buffer,
     pub(crate) fallback_sun_frame: wgpu::Buffer,
     pub(crate) _fallback_sky_view_tex: wgpu::Texture,
@@ -1388,6 +1390,8 @@ impl RenderPass for WaterSimPass {
                 let depth_view = &ctx.view(self.io.depth);
                 let hiz_nearest_view = ctx.view(self.io.hiz);
 
+                let opening = ctx.try_view(self.io.opening);
+                let opening = opening.as_ref().unwrap_or(&self.fallback_opening);
                 let atmosphere_buf = ctx.try_buffer(self.io.sky_frame);
                 let atmosphere_buf = atmosphere_buf.as_ref().unwrap_or(&self.fallback_atmosphere);
                 let sky_view_tex = ctx.try_view(self.io.sky_view);
@@ -1642,6 +1646,10 @@ impl RenderPass for WaterSimPass {
                                 wgpu::BindGroupEntry {
                                     binding: 37,
                                     resource: wind.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 38,
+                                    resource: wgpu::BindingResource::TextureView(opening),
                                 },
                             ],
                         },
