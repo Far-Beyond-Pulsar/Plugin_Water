@@ -35,6 +35,35 @@ fn storage_read_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 /// The surface's render pipeline from a vertex entry and its buffers, and a fragment entry
 /// (`fs_main`, or `fs_view` for a debug view) and its constants: no culling (the camera's side is decided per fragment), and its own depth
 /// so near swells hide far ones.
+/// Whether the surface's fragment stage has room on `device` for what draws it
+/// through portals, beside `entries` and the storage buffers and textures that
+/// it asks the sun's light with (`sun`). Without, water shows in the frame's
+/// own view alone.
+fn portals_fit(
+    device: &wgpu::Device,
+    entries: &[wgpu::BindGroupLayoutEntry],
+    sun: (u32, u32),
+) -> bool {
+    let (mut buffers, mut textures) = sun;
+    for entry in entries {
+        if !entry.visibility.contains(wgpu::ShaderStages::FRAGMENT) {
+            continue;
+        }
+        match entry.ty {
+            wgpu::BindingType::Texture { .. } => textures += 1,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { .. },
+                ..
+            } => buffers += 1,
+            _ => {}
+        }
+    }
+    let limits = device.limits();
+    buffers + helio_portal_api::SHOWS_STORAGE_BUFFERS <= limits.max_storage_buffers_per_shader_stage
+        && textures + helio_portal_api::SHOWS_SAMPLED_TEXTURES
+            <= limits.max_sampled_textures_per_shader_stage
+}
+
 pub(crate) fn surface_pipeline_for(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -485,9 +514,7 @@ impl WaterSimPass {
             ..Default::default()
         });
 
-        let render_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Water Render BGL"),
-            entries: &[
+        let mut render_entries = vec![
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
@@ -750,7 +777,23 @@ impl WaterSimPass {
                 storage_read_entry(35),
                 uniform_buffer_entry(36, helio_light_api::SUN_OCCLUSION_FRAME_BYTES),
                 uniform_buffer_entry(37, helio_frame_api::wind::FRAME_BYTES),
-            ],
+        ];
+        let no_portal_mask = portals_fit(device, &render_entries, sun.bindings())
+            .then(|| helio_portal_api::empty_aperture_mask(device));
+        if no_portal_mask.is_some() {
+            render_entries.extend([
+                storage_read_entry(38),
+                storage_read_entry(39),
+                texture_entry(
+                    40,
+                    wgpu::TextureSampleType::Uint,
+                    wgpu::TextureViewDimension::D2,
+                ),
+            ]);
+        }
+        let render_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Water Render BGL"),
+            entries: &render_entries,
         });
         let fallback_sky_view_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Water No Sky View"),
@@ -1213,7 +1256,7 @@ impl WaterSimPass {
         // the vertex stage and every helper, so the surface can only be shaded
         // one way. They used to be separate files with the whole coordinate and
         // SSR apparatus duplicated between them.
-        let (source, snippets) = sun.surface_shader(device);
+        let (source, snippets) = sun.surface_shader(device, no_portal_mask.is_some());
         let surface_shader =
             helio_core::shader::module_with(device, "Water Surface Shader", &source, &snippets);
 
@@ -1381,7 +1424,7 @@ impl WaterSimPass {
             &surface_shader,
             surface_format,
             "Water Surface Mesh Pipeline",
-            ("vs_mesh", &[]),
+            ("vs_mesh", &crate::surface_draws::mesh_vertex_buffers()),
             ("fs_main", &surface_constants),
         );
         let views =
@@ -1774,6 +1817,7 @@ impl WaterSimPass {
             foam_baked: false,
             caustics_render_bgl: caustics.bind_group_layout,
             render_bgl,
+            no_portal_mask,
             caustics_pipeline: caustics.pipeline,
             surface_pipeline,
             surface_mesh_pipeline,

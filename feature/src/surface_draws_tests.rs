@@ -262,12 +262,12 @@ fn render_told(
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
     let seen_from = told.eye.unwrap_or(EYE);
-    let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device);
+    let (surface, snippets) = crate::sun_reach::SunReach::maps(device).surface_shader(device, false);
     let source = format!("{surface}\n{PROBE}");
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
-    let grid = super::vertex_buffers();
+    let (grid, mesh) = (super::vertex_buffers(), super::mesh_vertex_buffers());
     let (vertex_stage, probe, buffers) = match what {
-        Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &[][..]),
+        Draw::Mesh(..) => ("vs_mesh", "fs_probe_mesh", &mesh[..]),
         Draw::View(_) => ("vs_main", "fs_view", &grid[..]),
         Draw::Beach => ("vs_main", "fs_probe_beach", &grid[..]),
         Draw::Slope => ("vs_main", "fs_probe_slope", &grid[..]),
@@ -527,10 +527,11 @@ fn render_told(
     let (vertices, indices, index_count) = crate::make_top_grid(device);
     let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
     let planes = helio_core::depth::frustum_planes(camera.view_proj);
+    let view = SurfaceDraws::view_of(0, &planes, seen_from.to_array(), 0.0);
     gpu.queue.write_buffer(
-        draws.view_buffer(),
+        draws.set_views(device, &[view]),
         0,
-        bytemuck::bytes_of(&SurfaceDraws::view_of(&planes, seen_from.to_array(), 0.0)),
+        bytemuck::bytes_of(&view),
     );
 
     let color = texture(
@@ -606,7 +607,7 @@ fn render_told(
                     pass.draw_indexed(0..index_count, 0, row..row + 1);
                 }
             }
-            Draw::Mesh(_, indices) => pass.draw(0..indices.len() as u32, 0..1),
+            Draw::Mesh(_, indices) => draws.draw_meshes(&mut pass, indices.len() as u32),
         }
     }
     encoder.copy_texture_to_buffer(

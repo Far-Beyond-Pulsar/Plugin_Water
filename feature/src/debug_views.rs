@@ -158,7 +158,8 @@ impl WaterViews {
         if self.made.as_ref().is_none_or(|(made, _)| *made != view) {
             let constants = [("WATER_VIEW", view as f64)];
             let grid = crate::surface_draws::vertex_buffers();
-            let made = [("vs_main", &grid[..]), ("vs_mesh", &[][..])].map(|vertex| {
+            let mesh = crate::surface_draws::mesh_vertex_buffers();
+            let made = [("vs_main", &grid[..]), ("vs_mesh", &mesh[..])].map(|vertex| {
                 surface_pipeline_for(
                     device,
                     &self.layout,
