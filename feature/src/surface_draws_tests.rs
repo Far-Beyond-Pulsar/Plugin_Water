@@ -1740,10 +1740,9 @@ fn waves_break(is_round: bool) {
         );
     }
     let moved = wet([-48, -72], 20.0, 0.6);
-    for (was, is) in times[0].iter().zip(&moved) {
-        for (was, is) in was.iter().zip(is) {
-            assert!((was - is).abs() < 0.05, "{was} {is}");
-        }
+    for (index, (was, is)) in times[0].iter().zip(&moved).enumerate() {
+        let near = was.iter().zip(is).all(|(was, is)| (was - is).abs() < 0.05);
+        assert!(near, "{was:?} {is:?} {} m up, pixel {index}", height(index));
     }
     let calm = wet([-64, -64], 20.0, 0.0);
     assert!(calm.iter().all(|wet| wet == &[0.0; 4]));
