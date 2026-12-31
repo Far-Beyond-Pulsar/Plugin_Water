@@ -23,7 +23,7 @@ fn a_level_saved_with_a_sun_direction_loses_it_and_is_marked_current() {
     );
     assert_eq!(
         level["components"]["lake"][0]["data"],
-        json!({ "size": [10.0, 4.0, 10.0], "__version": 2 })
+        json!({ "size": [10.0, 4.0, 10.0], "__version": 3 })
     );
     assert!(!migrate_component_records(&mut level).changed());
 }
