@@ -210,7 +210,7 @@ fn emitter_vertex(vertex: u32, instance: u32) -> VertexOutput {
     let over = y - water_surface_height_at(xz, 0.0, true, 1u);
     if over < -0.3 { return out; }
     let eye = water_at(cameras[0].position_near.xyz);
-    if eye.y < 0.5 + 2.0 * amplitude && eye.y < water_surface_height_at(eye.xz, 0.0, true, 2u) { return out; }
+    if eye.y < 0.5 + 2.0 * amplitude && eye.y < water_surface_for_eye(eye.xz, eye.y, 2u) { return out; }
 
     let quad = array<vec2f, 6>(vec2f(-1.0,-1.0), vec2f(1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,-1.0), vec2f(1.0,1.0), vec2f(-1.0,1.0));
     let q = quad[vertex % 6u];

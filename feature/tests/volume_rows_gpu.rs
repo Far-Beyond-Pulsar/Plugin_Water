@@ -422,6 +422,7 @@ var<private> cameras: array<Camera, 2>;
 fn water_take(vol: WaterVolume) { water = water_place(vol); }
 // A crest of two metres everywhere, and a dry room.
 fn water_surface_height_at(xz: vec2f, cell: f32, finest: bool, steps: u32) -> f32 { return 2.0; }
+fn water_surface_for_eye(xz: vec2f, y: f32, steps: u32) -> f32 { return 2.0; }
 fn water_is_dry(at: vec3f) -> bool { return at.x > 5.0; }
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3u) {

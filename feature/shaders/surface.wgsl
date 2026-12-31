@@ -1762,7 +1762,7 @@ fn water_shows(in: VertexOutput, front: bool) -> bool {
     let eye = water_at(cam);
     var cam_above = eye.y > 0.0 || !water_contains(eye);
     if !mesh && abs(eye.y) < 24.0 {
-        cam_above = eye.y > water_surface_at(eye.xz);
+        cam_above = eye.y > water_surface_for_eye(eye.xz, eye.y, 4u);
     }
     cam_above |= water_is_dry(eye);
     // Folded crests flip triangles: drop faces that cannot face the camera's

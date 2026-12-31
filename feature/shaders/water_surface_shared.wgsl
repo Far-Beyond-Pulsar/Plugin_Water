@@ -340,10 +340,73 @@ fn water_surface_height_at(
     force_lod0: bool,
     inversion_steps: u32,
 ) -> f32 {
+    let param_xz = water_surface_from(world_xz, cell_size, force_lod0, inversion_steps);
+    return water_surface_height_offset(param_xz, cell_size, force_lod0);
+}
+
+/// The place of still water whose water the surface at `world_xz` is, but for
+/// a curl.
+fn water_surface_from(
+    world_xz: vec2f,
+    cell_size: f32,
+    force_lod0: bool,
+    inversion_steps: u32,
+) -> vec2f {
     var param_xz = world_xz;
     for (var step = 0u; step < inversion_steps; step++) {
         let displacement = water_geometric_displacement(param_xz, cell_size, force_lod0);
         param_xz = world_xz - displacement.xz;
     }
-    return water_surface_height_offset(param_xz, cell_size, force_lod0);
+    return param_xz;
+}
+
+/// How many pieces the curled surface is cut into to ask what is over an eye.
+const SHORE_CURL_PIECES: i32 = 32;
+
+/// The point of the curled surface that began `x` metres along the wave's way
+/// from where it is `base` high without the curl: how far along, and how high.
+fn shore_curled_point(wave: ShoreWave, curls: f32, base: f32, x: f32) -> vec2f {
+    let here = shore_phase(wave);
+    let phase = here - x * wave.first_train.y / wave.drawn_out;
+    let curl = shore_curl_at(wave, curls, atan2(sin(phase), cos(phase)));
+    let rise = 2.0 * (pow(max(0.5 + 0.5 * cos(phase), 1e-4), 1.6)
+        - pow(max(0.5 + 0.5 * cos(here), 1e-4), 1.6));
+    return vec2f(x + curl.x, base + wave.first_train.x * rise + curl.y);
+}
+
+/// The height that says whether an eye at height `y` is under the water, where
+/// it is `base` high without the curl: the first surface over an eye that is
+/// in the water, else the highest one under it. A curl folds the surface, so
+/// there can be water, air under its lip and water again, one over the other.
+fn shore_curled_surface(wave: ShoreWave, curls: f32, base: f32, y: f32) -> f32 {
+    if curls <= 0.0 { return base; }
+    let reach = 2.5 * wave.first_train.x * curls;
+    var last = shore_curled_point(wave, curls, base, -reach);
+    var over = 0u;
+    var lowest_over = 1e9;
+    var highest_under = -1e9;
+    for (var i = 1; i <= SHORE_CURL_PIECES; i++) {
+        let next = shore_curled_point(wave, curls, base,
+            reach * (2.0 * f32(i) / f32(SHORE_CURL_PIECES) - 1.0));
+        if (last.x <= 0.0) != (next.x <= 0.0) {
+            let height = mix(last.y, next.y, -last.x / (next.x - last.x));
+            if height > y {
+                over += 1u;
+                lowest_over = min(lowest_over, height);
+            } else {
+                highest_under = max(highest_under, height);
+            }
+        }
+        last = next;
+    }
+    return select(highest_under, lowest_over, (over & 1u) == 1u);
+}
+
+/// `shore_curled_surface` at the place `world_xz` of the map: what every test of
+/// which side of the water an eye is on goes by.
+fn water_surface_for_eye(world_xz: vec2f, y: f32, inversion_steps: u32) -> f32 {
+    let param_xz = water_surface_from(world_xz, 0.0, true, inversion_steps);
+    let base = water_surface_height_offset(param_xz, 0.0, true);
+    let wave = water_sea(param_xz).wave;
+    return shore_curled_surface(wave, shore_curls(wave, 0.0), base, y);
 }
