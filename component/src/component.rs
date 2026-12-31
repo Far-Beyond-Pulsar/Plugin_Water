@@ -47,10 +47,11 @@ impl pulsar_scenedb::handle_ledger::ContentAddressed for WaterSurfaceKey {
 
 /// Heightfield-simulation water volume, centered on the owning object.
 ///
-/// Saved data is version 2. Version 1 had a `sun_direction`; the volume takes
-/// its sun from the level's directional light now (#1065).
+/// Saved data is version 3, which added `liquid_density`. Version 1 had a
+/// `sun_direction`; the volume takes its sun from the level's directional light
+/// now (#1065).
 #[engine_class(
-    version = 2,
+    version = 3,
     category = "Rendering",
     clone,
     debug,
@@ -130,6 +131,7 @@ pub struct WaterVolumeComponent {
     /// higher the heavier the water is. It does not change how the water looks
     /// (`density` under Underwater is the fog's).
     #[property(min = 1.0, max = 30000.0, step = 1.0, category = "Buoyancy")]
+    #[added(in = 3)]
     pub liquid_density: f32,
 
     // ── Waves ───────────────────────────────────────────────────────────
