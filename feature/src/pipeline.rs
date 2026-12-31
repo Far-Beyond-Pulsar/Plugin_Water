@@ -1702,7 +1702,7 @@ impl WaterSimPass {
                         swizzle: wgpu::TextureComponentSwizzle::default(),
                     })
                 })
-                .collect();
+                .collect::<Vec<_>>();
             (texture, full_view, mip_views)
         };
         let (caustics_near_tex, caustics_near_view, caustics_near_mip_views) =
@@ -1717,6 +1717,33 @@ impl WaterSimPass {
                 caustics_deep_size,
                 caustics_deep_size.ilog2() + 1,
             );
+        // Each level of a caustics chain is drawn from the one above it. The
+        // textures keep their size, so the bind groups are made once.
+        let make_mip_bind_groups = |label: &'static str, views: &[wgpu::TextureView]| {
+            views[..views.len() - 1]
+                .iter()
+                .map(|above| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(label),
+                        layout: &foam_mip_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(above),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&caustics_sampler),
+                            },
+                        ],
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let caustics_near_mip_bgs =
+            make_mip_bind_groups("Water Near Caustics Mip BG", &caustics_near_mip_views);
+        let caustics_deep_mip_bgs =
+            make_mip_bind_groups("Water Deep Caustics Mip BG", &caustics_deep_mip_views);
         let make_msaa_target = |label: &'static str, size: u32| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -1792,9 +1819,11 @@ impl WaterSimPass {
             _caustics_near_tex: caustics_near_tex,
             caustics_near_view,
             caustics_near_mip_views,
+            caustics_near_mip_bgs,
             _caustics_deep_tex: caustics_deep_tex,
             caustics_deep_view,
             caustics_deep_mip_views,
+            caustics_deep_mip_bgs,
             caustics_mip_pipeline,
             caustics_sampler,
             fallback_atmosphere,
