@@ -2,6 +2,7 @@
 
 # Property categories (keyed by the English text)
 "Bounds": "Limites"
+"Buoyancy": "Flutuabilidade"
 "Caustics": "Cáusticas"
 "Reflection": "Reflexão"
 "Shadow": "Sombra"
@@ -11,3 +12,13 @@
 "Wind": "Vento"
 
 Water.Label.WaterVolume: "Volume de água"
+
+# The Water tool mode
+Water.Mode.Name: "Água"
+Water.Mode.Description: "Criar rios ao longo de splines e ajustar volumes de água"
+Water.Mode.Hint: "Selecione uma spline para criar um rio ao longo dela, ou um volume de água para arrastar a caixa e a superfície."
+Water.Mode.Width: "Largura"
+Water.Mode.Depth: "Profundidade"
+Water.Mode.MakeRiver: "Criar rio"
+Water.Mode.RebuildRiver: "Refazer rio"
+Water.Mode.Resize: "Ajustar água"

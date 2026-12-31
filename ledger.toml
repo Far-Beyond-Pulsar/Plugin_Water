@@ -13,7 +13,7 @@ category = "Rendering"
 world_registered = true
 own_gpu_columns = true
 owner = "water_component::component"
-disposition = "render, Phase 4. Its derived source row is written on every insert, write, removal and replay; the environment join gates, places and packs it into water_volumes, which water simulation, surface, caustics and deferred lighting read. The ocean steps on the renderer's frame clock (#1065); the wind is the level's global wind unless the volume opts out (use_global_wind), and the sun is the lights' directional light, written into the row by the join (the authored sun_direction is retired by a load migration)"
+disposition = "render, Phase 4. Its derived source row is written on every insert, write, removal and replay; the environment join gates, places and packs it into water_volumes, which water simulation, surface, caustics and deferred lighting read. The ocean steps on the renderer's frame clock (#1065) and is held to the time of the game's waves (water_component::clock); the wind is the level's global wind unless the volume opts out (use_global_wind), and the sun is the lights' directional light, written into the row by the join (the authored sun_direction is retired by a load migration)"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/water/tests/scene_rows.rs (water_volumes_are_packed_into_the_leading_rows, water_takes_the_scenes_sun_and_the_global_wind); plugins/installed/tests/render_acceptance.rs (environment_components_reach_the_frame)"
 status = "verified"
@@ -144,4 +144,24 @@ owner = "plugins/vendor/water/component"
 disposition = "keep: the pool's handle table: where a row's block starts and how long it is, by row"
 target_contract = "none: no contract doc covers the water surface rows yet"
 test = "none: no named test covers this row yet"
+status = "unverified"
+
+[[site]]
+pattern = "add-component"
+file = "plugins/vendor/water/editor/src/river.rs"
+count = 1
+owner = "water::editor::river"
+disposition = "keep: the river tool gives an object without a water volume one with a typed value, as one undo step (SceneCommand::AddComponent)"
+target_contract = "Phase 3; 02-typed-reflection-and-writes.md"
+test = "none: the unit tests in river.rs cover the mesh and file names, not the scene command"
+status = "unverified"
+
+[[site]]
+pattern = "property-edit"
+file = "plugins/vendor/water/editor/src/river.rs"
+count = 1
+owner = "water::editor::river"
+disposition = "keep: rebuilding a river writes the typed volume in place as one undo step (SceneCommand::SetComponentData)"
+target_contract = "Phase 3; 02-typed-reflection-and-writes.md"
+test = "none: the unit tests in river.rs cover the mesh and file names, not the scene command"
 status = "unverified"

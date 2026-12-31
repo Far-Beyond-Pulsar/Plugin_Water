@@ -2,6 +2,7 @@
 
 # Property categories (keyed by the English text)
 "Bounds": "边界"
+"Buoyancy": "浮力"
 "Caustics": "焦散"
 "Reflection": "反射"
 "Shadow": "阴影"
@@ -11,3 +12,13 @@
 "Wind": "风"
 
 Water.Label.WaterVolume: "水体积"
+
+# The Water tool mode
+Water.Mode.Name: "水"
+Water.Mode.Description: "沿样条线创建河流并调整水体积"
+Water.Mode.Hint: "选择样条线可沿其创建河流；选择水体积可拖动其方框和水面。"
+Water.Mode.Width: "宽度"
+Water.Mode.Depth: "深度"
+Water.Mode.MakeRiver: "创建河流"
+Water.Mode.RebuildRiver: "重建河流"
+Water.Mode.Resize: "调整水体大小"

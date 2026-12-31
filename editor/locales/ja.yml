@@ -2,6 +2,7 @@
 
 # Property categories (keyed by the English text)
 "Bounds": "境界"
+"Buoyancy": "浮力"
 "Caustics": "コースティクス"
 "Reflection": "反射"
 "Shadow": "影"
@@ -11,3 +12,13 @@
 "Wind": "風"
 
 Water.Label.WaterVolume: "水ボリューム"
+
+# The Water tool mode
+Water.Mode.Name: "水"
+Water.Mode.Description: "スプラインに沿って川を作り、水ボリュームの大きさを変える"
+Water.Mode.Hint: "スプラインを選ぶと沿って川を作れます。水ボリュームを選ぶとボックスと水面をドラッグできます。"
+Water.Mode.Width: "幅"
+Water.Mode.Depth: "深さ"
+Water.Mode.MakeRiver: "川を作成"
+Water.Mode.RebuildRiver: "川を作り直す"
+Water.Mode.Resize: "水の大きさを変更"

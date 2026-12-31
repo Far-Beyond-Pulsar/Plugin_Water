@@ -9,6 +9,8 @@
 //!   level's wind over it (`helio_pass_water_sim::scene_rows`).
 //! - Where its water is, for what floats or swims in it ([`waters`]), and how
 //!   deep ([`depths`]).
+//! - The waves on it as they are now, for what floats ([`swell`]), the time they go by
+//!   ([`clock`]) and how the players of a game get the server's ([`online`]).
 //! - The surfaces other plugins simulate, each drawn as such a body
 //!   ([`live`]), and what they did to a body's own water
 //!   ([`waters::publish_changes`]).
@@ -29,12 +31,17 @@ mod rows;
 #[cfg(feature = "gpu")]
 pub use rows::*;
 
+pub mod clock;
 pub mod component;
 pub mod depths;
-mod script;
+#[cfg(feature = "gpu")]
+mod findings;
 #[cfg(feature = "gpu")]
 pub mod live;
+pub mod online;
+mod script;
 pub mod sea;
+pub mod swell;
 pub mod waters;
 
 pub use component::*;

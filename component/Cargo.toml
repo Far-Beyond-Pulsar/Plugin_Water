@@ -19,6 +19,8 @@ gpu = [
     "dep:helio-scene-join",
     "dep:helio-pass-water-sim",
     "dep:helio-tasks",
+    "dep:pulsar_findings",
+    "dep:pulsar_plugins",
     "engine_backend/render",
     "helio-water-api/gpu",
     "helio_component/gpu",
@@ -33,6 +35,9 @@ pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
+# Whether this machine or a server says how the waves are.
+pulsar_class = { workspace = true }
+parking_lot = { workspace = true }
 pulsar_scene_model = { workspace = true }
 helio_component = { workspace = true }
 # Where its water is, which on a planet is round that.
@@ -61,6 +66,9 @@ helio-pass-water-sim = { workspace = true, optional = true }
 # The maps of the depth are made beside the frames.
 helio-tasks = { workspace = true, optional = true }
 profiling = { workspace = true }
+# What the Problems panel is told of a level's water.
+pulsar_findings = { workspace = true, optional = true }
+pulsar_plugins = { workspace = true, optional = true }
 
 [lints]
 workspace = true

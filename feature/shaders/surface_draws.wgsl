@@ -5,13 +5,16 @@
 // (`surface_draws.rs`): the instance is the row, and the indices are only the
 // grid's rings that reach the volume's box, so a lake costs the area it covers
 // and not the whole grid. An ocean takes every ring. A row with no flat
-// surface, or whose box is out of view, draws nothing.
+// surface, or whose box is out of view, draws nothing. One row a volume for the
+// frame's own view, then for each portal that may show water.
 
 struct SurfaceView {
     // The view's frustum planes, frame space.
     planes: array<vec4f, 6>,
     // xyz = the eye, w = how far the spectrum moves the surface (m).
     eye: vec4f,
+    // Which it is (`helio_view`).
+    index: u32,
 }
 
 struct DrawIndexed {
@@ -24,7 +27,7 @@ struct DrawIndexed {
 
 @group(0) @binding(0) var<storage, read> volumes: array<WaterVolume>;
 @group(0) @binding(1) var<storage, read> radii: array<f32>;
-@group(0) @binding(2) var<uniform> view: SurfaceView;
+@group(0) @binding(2) var<storage, read> views: array<SurfaceView>;
 @group(0) @binding(3) var<storage, read_write> draws: array<DrawIndexed>;
 @group(0) @binding(4) var<uniform> ocean_phase: WaterPlaces;
 
@@ -32,6 +35,8 @@ struct DrawIndexed {
 // skirt that `vs_main` does not scale with the eye's height.
 const ANGULAR: u32 = 384u;
 const UNSCALED_PAST: f32 = 6000.0;
+
+var<private> view: SurfaceView;
 
 fn in_frustum(lo: vec3f, hi: vec3f) -> bool {
     for (var i = 0u; i < 6u; i++) {
@@ -64,7 +69,9 @@ fn band_start(band: u32) -> u32 {
 }
 
 fn surface_draw(row: u32) -> DrawIndexed {
-    let nothing = DrawIndexed(0u, 0u, 0u, 0, row);
+    // The instance tells both (`vs_main`).
+    let instance = view.index * WATER_MAX_VOLUMES + row;
+    let nothing = DrawIndexed(0u, 0u, 0u, 0, instance);
     if row >= water_volume_rows(arrayLength(&volumes)) {
         return nothing;
     }
@@ -73,7 +80,7 @@ fn surface_draw(row: u32) -> DrawIndexed {
         return nothing;
     }
     let bands = arrayLength(&radii);
-    let whole = DrawIndexed(band_start(bands), 1u, 0u, 0, row);
+    let whole = DrawIndexed(band_start(bands), 1u, 0u, 0, instance);
     water = water_place(vol);
     let reach = view.eye.w + 2.0 * abs(vol.wave_params.x);
     if !water.bounded {
@@ -125,12 +132,13 @@ fn surface_draw(row: u32) -> DrawIndexed {
     if first >= bands {
         return nothing;
     }
-    return DrawIndexed(band_start(last + 1u) - band_start(first), 1u, band_start(first), 0, row);
+    return DrawIndexed(band_start(last + 1u) - band_start(first), 1u, band_start(first), 0, instance);
 }
 
 @compute @workgroup_size(1)
-fn cs_surface_draws() {
-    for (var row = 0u; row < arrayLength(&draws); row++) {
-        draws[row] = surface_draw(row);
+fn cs_surface_draws(@builtin(workgroup_id) which: vec3u) {
+    view = views[which.x];
+    for (var row = 0u; row < WATER_MAX_VOLUMES; row++) {
+        draws[which.x * WATER_MAX_VOLUMES + row] = surface_draw(row);
     }
 }
