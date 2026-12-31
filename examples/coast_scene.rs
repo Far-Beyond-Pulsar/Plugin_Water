@@ -175,7 +175,7 @@ pub fn build(
     queue: &wgpu::Queue,
 ) -> Result<(), String> {
     let sand = helio_asset_compat::load_scene_file_with_config(
-        &root.join("coast_sand_02/coast_sand_02_4k.gltf"),
+        root.join("coast_sand_02/coast_sand_02_4k.gltf"),
         Default::default(),
     )
     .map_err(|e| e.to_string())?;

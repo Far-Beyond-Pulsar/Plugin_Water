@@ -515,8 +515,7 @@ fn pack_shore_spray_emitters(map: &WaterShoreMap, target_count: u32) -> Vec<[f32
         return Vec::new();
     }
     let size = SHORE_MAP_SIZE as usize;
-    let mut eligible = Vec::<u32>::new();
-    eligible.reserve(map.shore.len() / 16);
+    let mut eligible = Vec::<u32>::with_capacity(map.shore.len() / 16);
     for (idx, field) in map.shore.iter().enumerate() {
         let depth = -field[0];
         if (0.3..=3.2).contains(&depth) && field[1] <= 150.0 {

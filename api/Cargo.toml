@@ -19,4 +19,7 @@ pulsar_scenedb = { workspace = true }
 
 [dev-dependencies]
 # The rows' WGSL twins (naga's layout).
-naga = { version = "31", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
+
+[lints]
+workspace = true
