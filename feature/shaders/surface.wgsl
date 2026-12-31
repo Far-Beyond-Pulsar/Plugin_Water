@@ -13,6 +13,7 @@
 //!use frame_wind
 //!use water_sky
 //!use light_list
+//!use portal_shows
 //!use light_zbins
 //!use sun_occlusion
 //!use water_light_reach
@@ -30,7 +31,8 @@
 // this pass (see #139).
 //
 // Bindings
-//   0  cameras          storage  array<Camera, 2> (prelude layout)
+//   0  cameras          storage  the frame's camera, then what each portal
+//                       shows (`helio_portal_api::PORTAL_VIEWS`; `helio_view`)
 //   1  water_volumes    storage read
 //   2  ocean_displacement texture_2d_array<f32> (four Ultra-Water cascade fields)
 //   3  water_samp       sampler          (linear, repeat  — for sim)
@@ -42,7 +44,7 @@
 //   9  depth_sampler    sampler          (nearest, clamp)
 //   10 gbuffer_normal   texture_2d<u32>  (the surface under the water, for its caustics)
 
-@group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
+@group(0) @binding(0) var<storage, read> cameras: array<Camera>;
 @group(0) @binding(1) var<storage, read> volumes:        array<WaterVolume>;
 @group(0) @binding(2) var ocean_displacement: texture_2d_array<f32>;
 @group(0) @binding(3) var water_samp:     sampler;
@@ -121,6 +123,8 @@ struct VertexOutput {
     @location(6) flow: vec2f,
     @location(7) slope: vec2f,
     @location(8) foam: f32,
+    // The view it is drawn in (`helio_view`).
+    @location(9) @interpolate(flat) view: u32,
 }
 
 // A mesh surface's vertex (`helio_water_api::SurfaceVertex`), its flow and
@@ -225,7 +229,7 @@ fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea, cell_size: f32) -
 /// pixel to the next.
 fn water_crust(vol: WaterVolume, world_xz: vec2f, flow: vec2f, footprint: f32) -> f32 {
     if vol.shadow_params.y <= 0.0 { return 0.0; }
-    let seconds = cameras[0].jitter_frame.z * 0.016;
+    let seconds = cameras[helio_view].jitter_frame.z * 0.016;
     var cracks = 0.0;
     for (var phase = 0u; phase < 2u; phase++) {
         let p = fract(seconds / WATER_RIVER_FLOW_CYCLE + 0.5 * f32(phase));
@@ -241,7 +245,7 @@ fn water_crust(vol: WaterVolume, world_xz: vec2f, flow: vec2f, footprint: f32) -
 /// cycle apart, each weighted to zero as it resets, so the pattern travels with
 /// the water without stretching.
 fn water_ripples(vol: WaterVolume, world_xz: vec2f, flow: vec2f) -> vec2f {
-    let seconds = cameras[0].jitter_frame.z * 0.016;
+    let seconds = cameras[helio_view].jitter_frame.z * 0.016;
     var slope = vec2f(0.0);
     for (var phase = 0u; phase < 2u; phase++) {
         let p = fract(seconds / WATER_RIVER_FLOW_CYCLE + 0.5 * f32(phase));
@@ -278,7 +282,7 @@ fn water_path_length(
     var t_scene = max_path;
     let depth = textureSampleLevel(depth_texture, depth_sampler, screen_uv, 0);
     if !helio_is_sky(depth) {
-        let scene_pos = helio_world_from_depth(cameras[0].view_proj_inv, screen_uv, depth);
+        let scene_pos = helio_world_from_depth(cameras[helio_view].view_proj_inv, screen_uv, depth);
         t_scene = distance(scene_pos, surface_pos);
     }
 
@@ -294,8 +298,8 @@ fn water_surface_occluded(position: vec4f) -> bool {
     if helio_is_sky(scene_depth) {
         return false;
     }
-    return water_behind(helio_view_depth(cameras[0].proj, position.z),
-        helio_view_depth(cameras[0].proj, scene_depth));
+    return water_behind(helio_view_depth(cameras[helio_view].proj, position.z),
+        helio_view_depth(cameras[helio_view].proj, scene_depth));
 }
 
 /// The displaced surface's height above the water at rest, at any place of its
@@ -325,10 +329,10 @@ fn water_caustics(scene_pos: vec3f, vol: WaterVolume, screen_uv: vec2f) -> vec3f
         return vec3f(0.0);
     }
 
-    let away = scene_pos - cameras[0].position_near.xyz;
+    let away = scene_pos - cameras[helio_view].position_near.xyz;
     let far = length(away);
     let footprint = water_caustic_footprint(far, away / max(far, 1e-4), water_up_here, viewport.y,
-        cameras[0].proj[1][1]);
+        cameras[helio_view].proj[1][1]);
     let gain = water_caustic_gain(caustics_tex, caustics_deep_tex, caustics_samp,
         at.xz + water.phase[2], depth_below, footprint) * max(vol.caustics_params.y, 0.0);
 
@@ -452,7 +456,7 @@ fn water_sun_specular(
             let cell_size = exp2(lod);
             let cell = floor(world_xz / cell_size);
             let lambda = expected_per_area * cell_size * cell_size;
-            let temporal = cameras[0].jitter_frame.z * 0.048
+            let temporal = cameras[helio_view].jitter_frame.z * 0.048
                          + hash21(cell + vec2f(lod * 17.17)) * 64.0;
             let tick0 = floor(temporal);
             let tick_blend = smoothstep(0.0, 1.0, fract(temporal));
@@ -490,14 +494,15 @@ fn water_sun_reach(world_pos: vec3f, light_dir: vec3f) -> vec3f {
 }
 
 fn water_sun_occlusion(world_pos: vec3f, normal: vec3f, light_dir: vec3f) -> f32 {
-    if sun_occlusion_frame.info.x <= 0.0 {
+    // (The maps lie round the frame's eye, not a portal's.)
+    if sun_occlusion_frame.info.x <= 0.0 || helio_view != 0u {
         return 1.0;
     }
     let epoch_sun = -sun_occlusion_frame.epochs[0].forward.xyz;
     if dot(normalize(light_dir), epoch_sun) <= 0.99 {
         return 1.0;
     }
-    let p_rel = world_pos - cameras[0].position_near.xyz;
+    let p_rel = world_pos - cameras[helio_view].position_near.xyz;
     let footprint = max(length(p_rel) * 0.002, 0.05);
     return sun_occlusion(p_rel, normal, footprint);
 }
@@ -508,7 +513,7 @@ struct WaterLocalLighting {
 }
 
 fn water_light_shows(light: GpuLight) -> bool {
-    return light.color_intensity.w > 0.0 && helio_camera_sees_space(cameras[0], light_space(light));
+    return light.color_intensity.w > 0.0 && helio_camera_sees_space(cameras[helio_view], light_space(light));
 }
 
 /// What a light adds that comes from `to_light` with `radiance`.
@@ -547,6 +552,16 @@ fn water_local_lighting(
     let frame = bsdf_frame(surface_data(vec3f(0.0), normal, sqrt(a), 0.0, vec3f(0.0)));
     let lo = bsdf_local_view(frame, -view_dir);
     let h = light_zbin_header();
+    if helio_view != 0u {
+        // The lights' tiles are the frame's own view.
+        for (var i = 0u; i < h.remapped_count; i++) {
+            let light = lights[light_zbin_remapped_light(h, i)];
+            if !water_light_shows(light) { continue; }
+            let arrival = light_arrival(light, world_pos);
+            result = water_eval_light(arrival.L, arrival.radiance, foam_normal, frame, lo, alpha2, result);
+        }
+        return result;
+    }
     if h.local_count == 0u || h.num_tiles_x == 0u || h.words_per_tile == 0u {
         return result;
     }
@@ -616,7 +631,7 @@ fn water_suns(
     let a = max(alpha, 0.015);
     let frame = bsdf_frame(surface_data(vec3f(0.0), normal, sqrt(a), 0.0, vec3f(0.0)));
     let lo = bsdf_local_view(frame, -view_dir);
-    let camera_distance = distance(world_pos, cameras[0].position_near.xyz);
+    let camera_distance = distance(world_pos, cameras[helio_view].position_near.xyz);
     let n_dot_v = max(dot(normal, -view_dir), 1e-4);
 
     // The sky's suns, or without a sky the water's own, and then the lights
@@ -841,7 +856,7 @@ fn water_foam_material(
     source_strength: f32,
     shore: ShoreWave,
 ) -> FoamMaterial {
-    let t = cameras[0].jitter_frame.z * 0.016;
+    let t = cameras[helio_view].jitter_frame.z * 0.016;
     let flow = vec2f(0.11, -0.075) * t;
     let primary = textureSample(foam_material_tex, foam_material_samp, (world_xz + flow) * 0.11);
     let broad = textureSample(foam_material_tex, foam_material_samp, (world_xz - flow * 0.43) * 0.031 + vec2f(0.37));
@@ -963,13 +978,13 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
     result.confidence = 0.0;
     result.distance   = 0.0;
 
-    let near = cameras[0].position_near.w;
+    let near = cameras[helio_view].position_near.w;
 
     // Build the ray in view space so it can be clipped against the near plane
     // before projection — a ray crossing w = 0 projects to nonsense.
-    var start_view  = (cameras[0].view * vec4f(origin, 1.0)).xyz;
-    let dir_view    = normalize((cameras[0].view * vec4f(dir, 0.0)).xyz);
-    let normal_view = (cameras[0].view * vec4f(normal, 0.0)).xyz;
+    var start_view  = (cameras[helio_view].view * vec4f(origin, 1.0)).xyz;
+    let dir_view    = normalize((cameras[helio_view].view * vec4f(dir, 0.0)).xyz);
+    let normal_view = (cameras[helio_view].view * vec4f(normal, 0.0)).xyz;
     start_view += normal_view * (-start_view.z * SSR_NORMAL_BIAS);
 
     var ray_len = SSR_MAX_DIST;
@@ -981,8 +996,8 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
     }
     let end_view = start_view + dir_view * ray_len;
 
-    let clip0 = cameras[0].proj * vec4f(start_view, 1.0);
-    let clip1 = cameras[0].proj * vec4f(end_view, 1.0);
+    let clip0 = cameras[helio_view].proj * vec4f(start_view, 1.0);
+    let clip1 = cameras[helio_view].proj * vec4f(end_view, 1.0);
     if clip0.w <= 0.0 || clip1.w <= 0.0 {
         return result;
     }
@@ -1000,7 +1015,7 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
 
     let hit_uv = march.pos.xy;
     let hit_depth = textureSampleLevel(depth_texture, depth_sampler, hit_uv, 0);
-    let hit_world = helio_world_from_depth(cameras[0].view_proj_inv, hit_uv, hit_depth);
+    let hit_world = helio_world_from_depth(cameras[helio_view].view_proj_inv, hit_uv, hit_depth);
     if above_water {
         // Match the planar capture's water-plane clipping. The opaque scene
         // contains the seabed too; reflecting it would bypass Beer-Lambert
@@ -1018,9 +1033,9 @@ fn trace_ssr(origin: vec3f, dir: vec3f, normal: vec3f, vol: WaterVolume, above_w
     // Thickness: the pyramid says the ray reached this surface, but a hit far
     // behind it is the ray having tunnelled past a thin object.
     let thickness = max(vol.ssr_params.w, 1e-3);
-    let ray_z     = helio_view_depth(cameras[0].proj, march.pos.z);
+    let ray_z     = helio_view_depth(cameras[helio_view].proj, march.pos.z);
     let scene_z   = helio_view_depth(
-        cameras[0].proj, hit_depth);
+        cameras[helio_view].proj, hit_depth);
     if ray_z > scene_z * (1.0 + thickness) {
         return result;
     }
@@ -1066,8 +1081,10 @@ fn sky_openness(uv: vec2f) -> f32 {
 /// The sky on screen where a reflected ray would reach it, and how much to
 /// trust it: 0 when the ray leaves the screen or lands on opaque geometry.
 fn sky_from_screen(ray: vec3f) -> vec4f {
+    // (Round an opening the screen shows another sky than the water's.)
+    if helio_view != 0u { return vec4f(0.0); }
     let dir  = normalize(water_ray_up(ray));
-    let clip = cameras[0].view_proj * vec4f(cameras[0].position_near.xyz + dir * 10000.0, 1.0);
+    let clip = cameras[helio_view].view_proj * vec4f(cameras[helio_view].position_near.xyz + dir * 10000.0, 1.0);
     if clip.w <= 1e-3 {
         return vec4f(0.0);
     }
@@ -1092,7 +1109,7 @@ fn water_reflects_capture(vol: WaterVolume) -> bool {
     if water_volume_is_mesh(vol) || water_is_round() {
         return false;
     }
-    let plane = 0.5 * (cameras[0].position_near.y + reflection_cameras[0].position_near.y);
+    let plane = 0.5 * (cameras[0].position_near.y + reflection_cameras[helio_view].position_near.y);
     let mine = abs(vol.bounds_max.w - plane);
     for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
         let other = volumes[i];
@@ -1126,7 +1143,9 @@ fn water_reflection(
     // without the flag means none rendered this frame.
     // A mesh surface has no one plane: the capture (mirrored about the flat
     // surface's rest height) is not its reflection.
-    let capture_valid = (reflection_cameras[0].view_info.y & HELIO_VIEW_MIRRORED) != 0u
+    // Nor was it made for what a portal shows.
+    let capture_valid = helio_view == 0u
+        && (reflection_cameras[helio_view].view_info.y & HELIO_VIEW_MIRRORED) != 0u
         && water_reflects_capture(vol);
     var behind = sky;
     if capture_valid {
@@ -1146,7 +1165,7 @@ fn water_reflection(
 /// What the planar capture holds for the surface at `world_pos`, over `sky`;
 /// its alpha is 0 where the surface is out of the capture.
 fn water_captured(world_pos: vec3f, normal: vec3f, sky: vec3f) -> vec4f {
-    let capture_clip = reflection_cameras[0].view_proj * vec4f(world_pos, 1.0);
+    let capture_clip = reflection_cameras[helio_view].view_proj * vec4f(world_pos, 1.0);
     if capture_clip.w <= 1e-5 {
         return vec4f(0.0);
     }
@@ -1178,18 +1197,20 @@ fn vs_main(
     @location(0) position: vec4f,
     @builtin(vertex_index) vertex_idx: u32,
     // The draw's row (`surface_draws::vertex_buffers`), which `instance_index`
-    // is not on DX12.
+    // is not on DX12: the volume's, after those of the views before.
     @location(15) flat_index: u32,
 ) -> VertexOutput {
     var out: VertexOutput;
-    let vol = volumes[flat_index];
-    out.vol_index = flat_index;
+    helio_view = flat_index / WATER_MAX_VOLUMES;
+    out.view = helio_view;
+    out.vol_index = flat_index % WATER_MAX_VOLUMES;
+    let vol = volumes[out.vol_index];
     water_take(vol);
 
     // Polar grid centred on the camera. Its inner rings expand with camera
     // height; the far skirt stays fixed so distant ocean coverage is stable.
     let radius = length(position.xy);
-    let eye = water_at(cameras[0].position_near.xyz);
+    let eye = water_at(cameras[helio_view].position_near.xyz);
     let camera_height = eye.y;
     let half_density = camera_height > 60.0;
     var local_xz = position.xy;
@@ -1231,7 +1252,7 @@ fn vs_main(
     let moved = sea.wave.displacement + shore_curl(sea.wave, cell_size)
         + water_wind_displacement(xz, sea.damp, cell_size, false);
     let world = water_out(xz + moved.xz, moved.y + change.height);
-    out.position  = cameras[0].view_proj * vec4f(world, 1.0);
+    out.position  = cameras[helio_view].view_proj * vec4f(world, 1.0);
     out.world_pos = world;
     out.cell_size = cell_size;
     out.surface_xz = xz;
@@ -1246,8 +1267,14 @@ fn vs_main(
 /// holds (the pool's free space, or a volume no longer placed) is outside the
 /// clip volume.
 @vertex
-fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
+fn vs_mesh(
+    @builtin(vertex_index) pool_index: u32,
+    // As in `vs_main`, of the view's first row.
+    @location(15) first_row: u32,
+) -> VertexOutput {
     var out: VertexOutput;
+    helio_view = first_row / WATER_MAX_VOLUMES;
+    out.view = helio_view;
     out.position = vec4f(0.0, 0.0, 2.0, 1.0);
     out.vol_index = 0u;
     let count = water_volume_rows(arrayLength(&volumes));
@@ -1275,12 +1302,12 @@ fn vs_mesh(@builtin(vertex_index) pool_index: u32) -> VertexOutput {
         water_take(vol);
         let place = owner + water.axes * v.place;
         let world = place - water_up(place) * (v.rise * vol.fog_params.w);
-        let distance_to_eye = distance(world, cameras[0].position_near.xyz);
+        let distance_to_eye = distance(world, cameras[helio_view].position_near.xyz);
         out.vol_index = i;
-        out.position = cameras[0].view_proj * vec4f(world, 1.0);
+        out.position = cameras[helio_view].view_proj * vec4f(world, 1.0);
         out.world_pos = world;
         // About a pixel's footprint: what the slope cascades are band-limited to.
-        out.cell_size = max(distance_to_eye * 2.0 / (cameras[0].proj[1][1] * 1000.0), 1.0 / 16.0);
+        out.cell_size = max(distance_to_eye * 2.0 / (cameras[helio_view].proj[1][1] * 1000.0), 1.0 / 16.0);
         out.surface_xz = water_at(world).xz;
         out.wave_variance = water_wave_variance();
         out.depth = v.depth;
@@ -1343,11 +1370,42 @@ fn water_falling(face: vec3f) -> f32 {
     return 1.0 - smoothstep(WATER_FALL_FULL, WATER_FALL_NONE, dot(face, water_up_here));
 }
 
-/// Where on screen a ray that enters the water at `uv` is once it has come
-/// `offset` metres off its straight course.
-fn water_refracted_uv(uv: vec2f, offset: vec2f, lens: vec2f) -> vec2f {
-    let limit = vec2f(REFRACTION_MAX_OFFSET);
-    return clamp(uv + clamp(offset, -limit, limit) * lens, vec2f(0.001), vec2f(0.999));
+/// How the water bends the ray of a pixel, in the camera's frame.
+struct WaterBend {
+    /// Where the ray enters the water.
+    enters: vec3f,
+    /// Its way, had it gone straight on.
+    straight: vec3f,
+    /// How far it comes off that way, for each metre along it.
+    off: vec3f,
+}
+
+/// The bend by Snell's law of a ray along `view_dir` that enters at `world_pos`
+/// a surface of this normal. `strength`: the share of it that is drawn, 1 being
+/// what water does. The off-course way is measured where the bent ray is as deep
+/// under the surface as the straight one: over even ground both are at the ground.
+fn water_bend(vol: WaterVolume, world_pos: vec3f, view_dir: vec3f, normal: vec3f, strength: f32) -> WaterBend {
+    let bent = refract(view_dir, normal, IOR_AIR / max(vol.sim_params.x, IOR_AIR));
+    let straight_down = max(-dot(view_dir, water_up_here), 0.0);
+    let bent_down = max(-dot(bent, water_up_here), 1e-3);
+    let off = bent * (straight_down / bent_down) - view_dir;
+    let view = cameras[helio_view].view;
+    return WaterBend((view * vec4f(world_pos, 1.0)).xyz, (view * vec4f(view_dir, 0.0)).xyz,
+        (view * vec4f(off * strength, 0.0)).xyz);
+}
+
+/// Where on screen the ray that enters the water at the pixel `uv` is, once it
+/// went as deep as the straight one is `along` metres in.
+fn water_refracted_uv(uv: vec2f, bend: WaterBend, along: f32) -> vec2f {
+    let straight = bend.enters + bend.straight * along;
+    var off = bend.off * along;
+    off *= min(1.0, REFRACTION_MAX_OFFSET / max(length(off), 1e-4));
+    let bent = straight + off;
+    let least = cameras[helio_view].position_near.w;
+    let moved = bent.xy / max(-bent.z, least) - straight.xy / max(-straight.z, least);
+    // View-space Y is up and UV Y is down.
+    let lens = vec2f(cameras[helio_view].proj[0][0], -cameras[helio_view].proj[1][1]) * 0.5;
+    return clamp(uv + moved * lens, vec2f(0.001), vec2f(0.999));
 }
 
 /// How much water there is to look through at the lip of a wave, of its amplitude.
@@ -1357,7 +1415,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
 
-    let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
+    let view_dir  = normalize(in.world_pos - cameras[helio_view].position_near.xyz);
     let sea       = water_sea(in.surface_xz);
     var normal    = water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
     var falling   = 0.0;
@@ -1379,7 +1437,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
             let out = select(face, -face, dot(face, view_dir) > 0.0);
             let away = out - water_up_here * dot(out, water_up_here);
             let across = cross(away, water_up_here) / max(length(away), 1e-6);
-            let seconds = cameras[0].jitter_frame.z * 0.016;
+            let seconds = cameras[helio_view].jitter_frame.z * 0.016;
             // (A planet's middle is far from the frame's origin: from there up
             // is another way at every pixel.)
             let from_here = in.world_pos - select(vec3f(0.0), water.start, water_is_round());
@@ -1411,37 +1469,25 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let path_direct = water_path_length(screen_uv, in.world_pos, vol);
 
     // ── Refraction ───────────────────────────────────────────────────────────
-    // Work out the lateral displacement in WORLD units first, then project it
-    // to screen. A ray entering a tilted surface deviates in proportion to the
-    // tilt and to how strongly the medium bends it, and that deviation
-    // accumulates over the distance it travels — so shallow water barely
-    // distorts and deep water distorts a lot, which a constant screen-space
-    // offset cannot express.
-    let view_pos = cameras[0].view * vec4f(in.world_pos, 1.0);
-    let view_z   = max(-view_pos.z, cameras[0].position_near.w);
-    let n_view   = (cameras[0].view * vec4f(normal, 0.0)).xyz;
-
-    let bend = 1.0 - 1.0 / max(vol.sim_params.x, 1.0);
-    let tilt = n_view.xy * bend * vol.reflection_refraction.y;
-
-    // World offset at `view_z` → screen offset. `proj[0][0]` / `proj[1][1]` carry
-    // the focal length and aspect, so dividing by view depth makes the
-    // distortion perspective-correct: it no longer grows as the camera walks
-    // away. View-space Y is up and UV Y is down, hence the flip.
-    let lens = vec2f(cameras[0].proj[0][0], -cameras[0].proj[1][1]) * 0.5 / view_z;
+    // A ray that enters the water turns toward the surface's normal, so what is
+    // seen through it lies nearer than straight on: the water looks shallower
+    // than it is. How far off that is grows with the way through the water, so
+    // it is worked out in metres and then taken to the screen.
+    let view_z = max(-(cameras[helio_view].view * vec4f(in.world_pos, 1.0)).z, cameras[helio_view].position_near.w);
+    let bend = water_bend(vol, in.world_pos, view_dir, normal, vol.reflection_refraction.y);
 
     // The ray is that far off only after `path_direct` metres. What the first
     // look finds nearer than that (a leg of a pier beside open water) the ray
     // passed before it had come so far: look again where it was by then.
-    let first_uv = water_refracted_uv(screen_uv, tilt * path_direct, lens);
+    let first_uv = water_refracted_uv(screen_uv, bend, path_direct);
     let first_path = water_path_length(first_uv, in.world_pos, vol);
-    var refract_uv = water_refracted_uv(screen_uv, tilt * min(path_direct, first_path), lens);
+    var refract_uv = water_refracted_uv(screen_uv, bend, min(path_direct, first_path));
 
     // Foreground rejection: if the offset landed on something nearer than the
     // water surface — a rock breaking the waterline, a hull, a character — that
     // object is in front of the water and must not be dragged into it.
     let refr_depth = textureSampleLevel(depth_texture, depth_sampler, refract_uv, 0);
-    let refr_z     = helio_view_depth(cameras[0].proj, refr_depth);
+    let refr_z     = helio_view_depth(cameras[helio_view].proj, refr_depth);
     // Smoothly reject offset samples that landed on foreground geometry. This
     // avoids a hard refractive outline at rocks, hulls, and shoreline edges.
     let valid_refract = smoothstep(view_z - 0.3, view_z + 0.3, refr_z);
@@ -1466,13 +1512,13 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // (mean 1), and added on top of the already fully lit seabed it reads as a
     // bright web far harder than the reference does.
     if ADD_CAUSTICS && !helio_is_sky(scene_depth) {
-        let scene_pos = helio_world_from_depth(cameras[0].view_proj_inv, refract_uv, scene_depth);
+        let scene_pos = helio_world_from_depth(cameras[helio_view].view_proj_inv, refract_uv, scene_depth);
         refracted += water_caustics(scene_pos, vol, refract_uv) * 0.5;
     }
 
     // ── Where there is foam ──────────────────────────────────────────────────
     let shore = sea.wave;
-    let pixel = 2.0 * view_z * viewport.w / cameras[0].proj[1][1];
+    let pixel = 2.0 * view_z * viewport.w / cameras[helio_view].proj[1][1];
     var foam_source = water_foam(max(refr_z - view_z, 0.0), pixel, in.surface_xz, sea, vol);
     // The wind's own whitecaps. Far off they are a share of each pixel.
     var far_white = 0.0;
@@ -1490,7 +1536,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     if water_volume_is_mesh(vol) {
         let behind = textureSampleLevel(depth_texture, depth_sampler, screen_uv, 0);
         if !helio_is_sky(behind) {
-            let bed = helio_world_from_depth(cameras[0].view_proj_inv, screen_uv, behind);
+            let bed = helio_world_from_depth(cameras[helio_view].view_proj_inv, screen_uv, behind);
             mesh_depth = max(water_at(in.world_pos).y - water_at(bed).y, 0.0);
         }
     }
@@ -1566,7 +1612,9 @@ fn fs_above(in: VertexOutput) -> vec4f {
     color = mix(color, foam_color, foam.coverage * mix(0.8, 1.0, foam_look.solid));
     // The air between the eye and the surface, as the ground beside it has.
     if sky_frame.planet.w >= 0.5 {
-        let km = distance(in.world_pos, cameras[0].position_near.xyz) * 0.001;
+        // (Through a portal, the air before its opening.)
+        let in_air = portal_media_depth(helio_view, vec2i(in.position.xy), view_z) / view_z;
+        let km = distance(in.world_pos, cameras[helio_view].position_near.xyz) * in_air * 0.001;
         let air = aerial_perspective_at(sky_aerial, shared_samp, screen_uv, km, sky_aerial_reach(sky_frame));
         let through = aerial_transmittance_at(sky_aerial_transmittance, shared_samp, screen_uv, km, sky_aerial_reach(sky_frame));
         color = color * through + air.rgb;
@@ -1600,7 +1648,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
 
     let sea       = water_sea(in.surface_xz);
     let normal    = -water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
-    let view_dir  = normalize(in.world_pos - cameras[0].position_near.xyz);
+    let view_dir  = normalize(in.world_pos - cameras[helio_view].position_near.xyz);
 
     let cascade_damp = sea.damp;
     let slope_variance = ocean_slope_variance(in.surface_xz, cascade_damp);
@@ -1626,7 +1674,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
         below_color = mix(below_color, hit.color, through);
     }
 
-    let under_view_z = max(-(cameras[0].view * vec4f(in.world_pos, 1.0)).z, cameras[0].position_near.w);
+    let under_view_z = max(-(cameras[helio_view].view * vec4f(in.world_pos, 1.0)).z, cameras[helio_view].position_near.w);
     let local_lighting = water_local_lighting(
         in.position.xy, under_view_z, in.world_pos, normal, normal, view_dir, alpha);
     let suns = water_suns(in.world_pos, normal, view_dir, light_dir, alpha,
@@ -1646,13 +1694,15 @@ fn water_finite(c: vec4f) -> vec4f {
     return select(c, vec4f(0.0), exponent == vec4<u32>(0x7f800000u));
 }
 
-@fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+/// Takes up the water of a fragment, and discards it where it shows none.
+/// Whether it is seen from above.
+fn water_shows(in: VertexOutput, front: bool) -> bool {
+    helio_view = in.view;
     water_take(volumes[in.vol_index]);
     water_up_here = water_up(in.world_pos);
     if water_is_round() {
         // (Flat ground is lit all alike, and so is flat water.)
-        water_from_eye = (in.world_pos - cameras[0].position_near.xyz) * 0.001;
+        water_from_eye = (in.world_pos - cameras[helio_view].position_near.xyz) * 0.001;
     }
     // (Asked for here: derivatives need every pixel to come by.)
     let across = max(length(dpdx(in.world_pos)), length(dpdy(in.world_pos)));
@@ -1665,6 +1715,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     let vol = volumes[in.vol_index];
     let mesh = water_volume_is_mesh(vol);
     let face = water_face(in.world_pos);
+    if !portal_view_shows(helio_view, in.world_pos, vec2i(in.position.xy), in.position.z) { discard; }
     // A lake or pool draws inside its box only; a mesh is its own extent.
     if !mesh && !water_covers(in.surface_xz) { discard; }
     // Nor where it was dug away. (Less than half: what falls in from here is
@@ -1672,7 +1723,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     if !mesh && water_change(in.surface_xz).hole > WATER_HOLE { discard; }
     // Resolve opaque occlusion before evaluating waves, normals and optics.
     if water_surface_occluded(in.position) { discard; }
-    let cam = cameras[0].position_near.xyz;
+    // (A portal is looked out of: its opening is on that side, wherever the eye
+    // would stand behind it.)
+    let cam = portal_view_enters(helio_view, cameras[helio_view].position_near.xyz, in.world_pos);
     // A mesh surface (a river falling along its course) has no one rest
     // height and no medium the camera can be in: it is seen from above.
     // (Either winding: a file's triangles may face either way.) Only a view
@@ -1694,8 +1747,74 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // Folded crests flip triangles: drop faces that cannot face the camera's
     // side (the top face is the front face, under a lip too).
     if !mesh && cam_above != front { discard; }
-    if mesh || cam_above {
+    return mesh || cam_above;
+}
+
+@fragment
+fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    if water_shows(in, front) {
         return water_finite(fs_above(in));
     }
     return water_finite(fs_under(in));
+}
+
+// ── Debug views ──────────────────────────────────────────────────────────────
+// `debug_views.rs` lists them and has their scales, five colours each: those are
+// `WATER_VIEW_COLOURS`.
+
+override WATER_VIEW: u32 = 0u;
+const WATER_VIEW_DEPTH: u32 = 0u;
+const WATER_VIEW_FLOW: u32 = 1u;
+const WATER_VIEW_WAVES: u32 = 2u;
+
+/// `metres` on a scale of 0, 1, `step`, `step` squared and so on.
+fn water_view_scale(metres: f32, step: f32) -> f32 {
+    if metres < 1.0 { return max(metres, 0.0); }
+    return 1.0 + log2(metres) / log2(step);
+}
+
+/// Which of the bounds' colours a flat water has at a place where a pixel is
+/// `across` metres wide.
+fn water_view_bounds(xz: vec2f, across: f32) -> f32 {
+    let edge = min(xz - water.lo, water.hi - xz);
+    if water.bounded && min(edge.x, edge.y) < max(3.0 * across, 0.05) { return 4.0; }
+    let change = water_change(xz);
+    if abs(change.height) > 0.005 || change.foam > 0.01 || change.hole > 0.01 { return 3.0; }
+    if water_sea(xz).damp.x < 0.98 * water_calm { return 1.0; }
+    return select(0.0, 2.0, water_change_level(xz) >= 0);
+}
+
+fn water_view(in: VertexOutput, view_dir: vec3f, above: bool, across: f32) -> f32 {
+    let mesh = water_volume_is_mesh(volumes[in.vol_index]);
+    if WATER_VIEW == WATER_VIEW_DEPTH {
+        var depth = in.depth;
+        if !mesh && above {
+            let path = water_path_length(in.position.xy * viewport.zw, in.world_pos, volumes[in.vol_index]);
+            depth = path * max(-dot(view_dir, water_up_here), 0.0);
+        } else if !mesh {
+            depth = water_sea(in.surface_xz).depth;
+        }
+        return water_view_scale(depth, 4.0);
+    }
+    if WATER_VIEW == WATER_VIEW_FLOW {
+        return water_view_scale(select(0.0, length(in.flow), mesh), 2.0);
+    }
+    if WATER_VIEW == WATER_VIEW_WAVES {
+        return 2.0 + select(water_at(in.world_pos).y, 0.0, mesh);
+    }
+    return select(water_view_bounds(in.surface_xz, across), 0.0, mesh);
+}
+
+@fragment
+fn fs_view(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let across = max(length(fwidth(in.surface_xz)), 1e-4);
+    let above = water_shows(in, front);
+    let view_dir = normalize(in.world_pos - cameras[helio_view].position_near.xyz);
+    let at = clamp(water_view(in, view_dir, above, across), 0.0, 4.0);
+    let first = min(u32(at), 3u);
+    let colours = WATER_VIEW_COLOURS;
+    let colour = mix(colours[5u * WATER_VIEW + first], colours[5u * WATER_VIEW + first + 1u], at - f32(first));
+    // A little shape, so that the waves are told apart.
+    let facing = abs(dot(water_face(in.world_pos), view_dir));
+    return vec4f(colour * mix(0.75, 1.0, facing), 1.0);
 }

@@ -14,7 +14,9 @@ are excluded from this local-light term because the sky path supplies the sun.
 Local-light shadows, IES profiles, and light functions are not yet sampled by
 the water surface; underwater volume scattering remains sun-driven.
 
-Refraction validates displaced depth against foreground depth and fades invalid
+Refraction bends each view ray by Snell's law (`water_bend`), so what lies under
+water is seen nearer than straight on. `refraction_tests.rs` holds the angles.
+It validates displaced depth against foreground depth and fades invalid
 samples back to the unshifted scene. Water-column transmission uses
 Beer-Lambert extinction with view/sun inscatter. Crest scattering and shoreline
 travel-time waves contribute to the surface shading and breaking foam.
