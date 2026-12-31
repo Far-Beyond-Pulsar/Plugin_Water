@@ -1,5 +1,5 @@
 //! What the water plugin registers for the editor (the `editor` feature):
-//! the environment mixer's water volume and the Water tool mode.
+//! the environment mixer's water volume and the water tools.
 
 use ui_level_editor::extend::{CreateEntry, EnvironmentListing, ToolModeRegistration};
 use water_editor::{labels, level_editor, mode::WaterMode};
