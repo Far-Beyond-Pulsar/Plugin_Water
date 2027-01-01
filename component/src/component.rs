@@ -253,6 +253,8 @@ pub struct WaterVolumeComponent {
     pub caustics_speed: f32,
 
     // ── Underwater ──────────────────────────────────────────────────────
+    /// What the water scatters in every metre of it (1/m): the higher, the
+    /// sooner what is seen through it fades into the water's own colour.
     #[property(min = 0.0, max = 1.0, step = 0.001, category = "Underwater")]
     pub fog_density: f32,
     #[property(min = 0.0, max = 10.0, step = 0.05, category = "Underwater")]
