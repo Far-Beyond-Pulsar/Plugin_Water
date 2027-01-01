@@ -113,7 +113,11 @@ fn wet_ground(xz: vec2f, height: f32, far: f32) -> Wet {
     }
     // What is under the water at rest is seen through it.
     let under = smoothstep(-0.6, -0.1, height);
-    return Wet(wet.film * under, wet.foam * under, wet.damp * under, wet.shine * under, wet.marks);
+    // A wave that runs up no more than that hand's breadth leaves a film too
+    // thin to darken or smooth the ground much: on a nearly level step it would
+    // lie over the whole of it.
+    let thin = mix(0.25, 1.0, smoothstep(0.1, 0.25, runup));
+    return Wet(wet.film * thin * under, wet.foam * under, wet.damp * under, wet.shine * under, wet.marks);
 }
 
 /// The same at `point` in the world: by the first water whose waves reach it.

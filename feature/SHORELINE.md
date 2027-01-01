@@ -125,6 +125,9 @@ map's edge may be nearer than the one that the map has.
 
 Spray of both kinds asks `water_sea` what the wave does at its place. It leaves the
 top of the crest, or its lip, as that comes by, and is lit by the sky and the suns.
+The authored shore's waves are low and seldom break hard, so its spray is shown thicker
+than that alone makes it (`SPRAY_AUTHORED_THICK`): the sprites are mostly empty, and
+without it no one sees them.
 
 ## Wet ground
 
@@ -144,7 +147,8 @@ takes no overlays.
   of the way.
 - **What it leaves** is a film with foam along its ragged front and lace behind it,
   then ground that keeps its shine for some seconds and stays dark. Beyond where the
-  highest come it is less and less damp.
+  highest come it is less and less damp. Where the waves run up no more than a hand's
+  breadth, as on a lake, the film and what it leaves darken and shine a quarter as much.
 
 A pixel's height is that of the ground it shows, not of a map. Farther inland than the
 waves run nothing gets wet, however low it lies.

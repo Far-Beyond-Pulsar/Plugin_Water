@@ -16,7 +16,7 @@ use crate::debug_views::{
     legend, WATER_BOUNDS_VIEW, WATER_DEPTH_VIEW, WATER_FLOW_VIEW, WATER_WAVES_VIEW,
 };
 use crate::places::{Extent, From, RoundWater, Shores, WaterPlaces};
-use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
+use crate::shoreline::{ShoreTexture, WaterShoreMap, AUTHORED_LAYERS};
 use crate::surf::{Breakers, GpuClock, Surf};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
@@ -92,6 +92,14 @@ fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
 }
 "#;
 
+/// How much of each pixel the spray hides.
+const SPRAY_COVER_PROBE: &str = r#"
+@fragment
+fn fs_probe_cover(in: VertexOutput) -> @location(0) vec4f {
+    return vec4f(spray_covers(in));
+}
+"#;
+
 /// The ground of `waves_break` from above, four pixels a metre,
 /// as [`crate::wet`] wets it: its film, foam, damp and shine. The first row of
 /// pixels is 56 m ahead of the eye.
@@ -122,6 +130,8 @@ enum Draw<'a> {
     Under,
     /// The spray of the breakers, by [`SPRAY_PROBE`].
     Spray,
+    /// That of the authored map of `Told::shore`, by [`SPRAY_COVER_PROBE`].
+    SprayCover,
     /// The wet ground, by [`WET_PROBE`].
     Wet,
     /// Flat surfaces in a debug view (`debug_views.rs`), over ground that is
@@ -289,6 +299,8 @@ struct Told<'a> {
     rough: bool,
     /// Where they are seen from, if not from `EYE`.
     eye: Option<Vec3>,
+    /// The authored shore, and the time of its waves.
+    shore: Option<(&'a WaterShoreMap, f32)>,
 }
 
 fn done(changed: &[ChangedWater]) -> Told<'_> {
@@ -318,6 +330,10 @@ fn render_told(
     let source = match what {
         Draw::Wet => format!("{}\n{WET_PROBE}", include_str!("../shaders/wet_shore.wgsl")),
         Draw::Spray => format!("{}\n{SPRAY_PROBE}", include_str!("../shaders/spray.wgsl")),
+        Draw::SprayCover => format!(
+            "{}\n{SPRAY_COVER_PROBE}",
+            include_str!("../shaders/spray.wgsl")
+        ),
         _ => format!("{surface}\n{PROBE}"),
     };
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
@@ -329,6 +345,7 @@ fn render_told(
         Draw::Slope => ("vs_main", "fs_probe_slope", &grid[..]),
         Draw::Under => ("vs_main", "fs_probe_under", &grid[..]),
         Draw::Spray => ("vs_breaker", "fs_probe_spray", &[][..]),
+        Draw::SprayCover => ("vs_breaker", "fs_probe_cover", &[][..]),
         Draw::Wet => ("vs_main", "fs_probe_wet", &[][..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
     };
@@ -430,7 +447,16 @@ fn render_told(
         },
     );
     let places = places.buffer();
-    let shore_params = storage(&[0u8; 32]);
+    let mut shore_words = [0.0f32; 8];
+    if let Some((map, seconds)) = told.shore {
+        shore.send(&gpu.queue, 0, &map.shore);
+        shore.send(&gpu.queue, 1, &map.travel);
+        // Its middle and size, then full breakers and their time.
+        let [x, z] = map.center_xz.map(|at| at as f32);
+        let [wide, deep] = map.extent_xz;
+        shore_words = [x, z, wide, deep, 1.0, seconds, 0.0, 0.0];
+    }
+    let shore_params = storage(bytemuck::cast_slice(&shore_words));
     let view_of = |layers| {
         let texture = texture(
             device,
@@ -556,12 +582,22 @@ fn render_told(
     let (droplets, near) = spray.map_or((vec![[0.0; 4]], Vec::new()), |(its, near)| {
         (its.places.clone(), near)
     });
+    let authored = told
+        .shore
+        .map(|(map, _)| crate::pack_shore_spray_emitters(map, crate::MAX_WATER_SPRAY_EMITTERS));
+    let (droplets, near, size_of, first) = match authored {
+        Some(droplets) => {
+            let near = vec![0..droplets.len() as u32];
+            (droplets, near, 1.0, u32::MAX)
+        }
+        None => (droplets, near, 0.2, 0),
+    };
     let params = crate::GpuWaterSprayParams {
         amount: 1.0,
-        size: 0.2,
+        size: size_of,
         max_distance: 350.0,
         emitter_count: droplets.len() as u32,
-        waters: [0, u32::MAX, u32::MAX, u32::MAX],
+        waters: [first, u32::MAX, u32::MAX, u32::MAX],
         share: [1.0; 4],
     };
     let droplets = storage(bytemuck::cast_slice(&droplets));
@@ -618,7 +654,7 @@ fn render_told(
         .collect();
     let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
     let entries = match what {
-        Draw::Spray => vec![
+        Draw::Spray | Draw::SprayCover => vec![
             buffer(0, &cameras),
             buffer(1, &droplets),
             buffer(2, &draws.eye_surfaces),
@@ -638,7 +674,14 @@ fn render_told(
             buffer(20, &no_sky),
             view(21, &sky_view),
             view(26, beds.view()),
-        ],
+        ]
+        .into_iter()
+        // What the spray softens into: the ground, `GROUND` metres ahead.
+        .chain(match what {
+            Draw::SprayCover => vec![view(10, &ground), view(12, &ground)],
+            _ => Vec::new(),
+        })
+        .collect(),
         Draw::Wet => vec![
             buffer(1, &volumes),
             buffer(2, places),
@@ -749,7 +792,9 @@ fn render_told(
             }
             Draw::Wet => pass.draw(0..3, 0..1),
             Draw::Mesh(_, indices) => draws.draw_meshes(&mut pass, indices.len() as u32),
-            Draw::Spray => near.iter().for_each(|near| pass.draw(0..6, near.clone())),
+            Draw::Spray | Draw::SprayCover => {
+                near.iter().for_each(|near| pass.draw(0..6, near.clone()))
+            }
         }
     }
     encoder.copy_texture_to_buffer(
@@ -1839,6 +1884,17 @@ fn waves_break(is_round: bool) {
         let near = was.iter().zip(is).all(|(was, is)| (was - is).abs() < 0.05);
         assert!(near, "{was:?} {is:?} {} m up, pixel {index}", height(index));
     }
+    // A lake's waves run up no more than a hand's breadth: the film they leave
+    // is thin, while the sea's covers the sand.
+    let film = |images: &[Vec<[f32; 4]>]| {
+        let wet = images.iter().flatten();
+        wet.map(|wet| wet[0]).fold(0.0, f32::max)
+    };
+    let lake: Vec<_> = (0..12)
+        .map(|step| wet([-64, -64], 20.0 + 0.4 * step as f32, 0.04))
+        .collect();
+    assert!(film(&times) > 0.99, "{}", film(&times));
+    assert!((0.05..0.26).contains(&film(&lake)), "{}", film(&lake));
     let calm = wet([-64, -64], 20.0, 0.0);
     assert!(calm.iter().all(|wet| wet == &[0.0; 4]));
 }
@@ -1863,4 +1919,35 @@ fn a_draws_row_does_not_come_from_its_instance_index() {
         "@location({}) flat_index: u32",
         helio_mesh_api::draw_slots::DRAW_SLOT_LOCATION
     )));
+}
+
+/// The waves of an authored shore are low, and its sprites are mostly empty:
+/// its spray still has to hide enough of what is behind it to be seen.
+#[test]
+fn an_authored_shores_spray_can_be_seen() {
+    let Some(gpu) = gpu() else { return };
+    let mut row = lake([-1.0e4, 1.0e4], [-1.0e4, 1.0e4], 0.0, 0.5);
+    row.wave_params[0] = 0.55;
+    // The land begins 60 m ahead, and the water gets a metre deeper every 20 m
+    // from there.
+    let shore = WaterShoreMap::from_terrain([0.0, -60.0], [256.0, 256.0], 0.0, |_, z| {
+        Some(-(z + 60.0) / 20.0)
+    })
+    .expect("a flat beach");
+    let (mut hidden, mut most) = (0.0, 0.0f32);
+    for step in 0..8 {
+        let told = Told {
+            shore: Some((&shore, 20.0 + 0.55 * step as f32)),
+            ..Told::default()
+        };
+        let image = render_told(&gpu, &[row], &[], told, 0.0, Draw::SprayCover).0;
+        for [covers, ..] in image {
+            most = most.max(covers);
+            if covers > 0.1 {
+                hidden += covers;
+            }
+        }
+    }
+    println!("pixels' worth hidden: {hidden}, the most of one: {most}");
+    assert!(hidden > 100.0 && most > 0.3, "{hidden} {most}");
 }
