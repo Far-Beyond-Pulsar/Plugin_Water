@@ -1107,7 +1107,14 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
     if clip.w <= 1e-3 {
         return vec4f(0.0);
     }
-    let uv = helio_ndc_to_uv(clip.xy / clip.w);
+    var uv = helio_ndc_to_uv(clip.xy / clip.w);
+    // With no sky in the level there is no table to fall back on: a ray that
+    // leaves the screen takes the background at its edge (black, or the fog's
+    // own colour), or the stand-in sky would show as pale bands down the sides.
+    let lost = sky_frame.planet.w < 0.5;
+    if lost {
+        uv = clamp(uv, vec2f(0.001), vec2f(0.999));
+    }
     let border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     if border <= 0.0 {
         return vec4f(0.0);
@@ -1117,7 +1124,7 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
         return vec4f(0.0);
     }
     let rgb = textureSampleLevel(scene_color, shared_samp, uv, 0.0).rgb;
-    return vec4f(rgb, open * smoothstep(0.0, 0.08, border));
+    return vec4f(rgb, open * select(smoothstep(0.0, 0.08, border), 1.0, lost));
 }
 
 /// Whether the planar capture is the reflection of `vol`'s surface. There is
@@ -1153,7 +1160,14 @@ fn water_reflection(
     // The sky the camera actually sees (clouds, sun disc) where the reflected
     // ray lands on screen over sky pixels; the cloudless LUT elsewhere.
     let screen_sky = sky_from_screen(ray);
-    let sky = mix(sky_color(ray, light_dir), screen_sky.rgb, screen_sky.a);
+    // With no sky in the level the frame behind everything is black, and so
+    // is what a ray that finds nothing reflects: the stand-in sky would show
+    // only where the ray leaves the screen, as pale bands down its sides.
+    var unseen_sky = sky_color(ray, light_dir);
+    if sky_frame.planet.w < 0.5 {
+        unseen_sky = vec3f(0.0);
+    }
+    let sky = mix(unseen_sky, screen_sky.rgb, screen_sky.a);
 
     // The mirrored capture is invalid underwater (or before the first above-
     // water frame). Do not sample a stale prior view; retain the analytic sky
@@ -1527,6 +1541,16 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let hangs = lip * smoothstep(0.1, -0.4, dot(normal, water_up_here));
 
     var refracted = textureSampleLevel(scene_color, shared_samp, refract_uv, 0.0).rgb;
+    // The sky laid the air over what lies under the water as far as the bed
+    // itself. The water gets its own, as far as the surface, so the bed's is
+    // taken out again first: or it is hazed twice.
+    if sky_frame.planet.w >= 0.5 && !helio_is_sky(scene_depth) {
+        let bed = helio_world_from_depth(cameras[helio_view].view_proj_inv, refract_uv, scene_depth);
+        let km = distance(bed, cameras[helio_view].position_near.xyz) * 0.001;
+        let air = aerial_perspective_at(sky_aerial, shared_samp, refract_uv, km, sky_aerial_reach(sky_frame));
+        let through = aerial_transmittance_at(sky_aerial_transmittance, shared_samp, refract_uv, km, sky_aerial_reach(sky_frame));
+        refracted = max(refracted - air.rgb, vec3f(0.0)) / max(through, vec3f(0.05));
+    }
 
     // Caustics land on the submerged surface being looked at through the water,
     // so they are added before absorption attenuates the whole lot. Kept at
