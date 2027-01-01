@@ -1527,6 +1527,16 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let hangs = lip * smoothstep(0.1, -0.4, dot(normal, water_up_here));
 
     var refracted = textureSampleLevel(scene_color, shared_samp, refract_uv, 0.0).rgb;
+    // The sky laid the air over what lies under the water as far as the bed
+    // itself. The water gets its own, as far as the surface, so the bed's is
+    // taken out again first: or it is hazed twice.
+    if sky_frame.planet.w >= 0.5 && !helio_is_sky(scene_depth) {
+        let bed = helio_world_from_depth(cameras[helio_view].view_proj_inv, refract_uv, scene_depth);
+        let km = distance(bed, cameras[helio_view].position_near.xyz) * 0.001;
+        let air = aerial_perspective_at(sky_aerial, shared_samp, refract_uv, km, sky_aerial_reach(sky_frame));
+        let through = aerial_transmittance_at(sky_aerial_transmittance, shared_samp, refract_uv, km, sky_aerial_reach(sky_frame));
+        refracted = max(refracted - air.rgb, vec3f(0.0)) / max(through, vec3f(0.05));
+    }
 
     // Caustics land on the submerged surface being looked at through the water,
     // so they are added before absorption attenuates the whole lot. Kept at
