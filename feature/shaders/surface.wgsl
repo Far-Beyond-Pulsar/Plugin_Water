@@ -1153,7 +1153,14 @@ fn water_reflection(
     // The sky the camera actually sees (clouds, sun disc) where the reflected
     // ray lands on screen over sky pixels; the cloudless LUT elsewhere.
     let screen_sky = sky_from_screen(ray);
-    let sky = mix(sky_color(ray, light_dir), screen_sky.rgb, screen_sky.a);
+    // With no sky in the level the frame behind everything is black, and so
+    // is what a ray that finds nothing reflects: the stand-in sky would show
+    // only where the ray leaves the screen, as pale bands down its sides.
+    var unseen_sky = sky_color(ray, light_dir);
+    if sky_frame.planet.w < 0.5 {
+        unseen_sky = vec3f(0.0);
+    }
+    let sky = mix(unseen_sky, screen_sky.rgb, screen_sky.a);
 
     // The mirrored capture is invalid underwater (or before the first above-
     // water frame). Do not sample a stale prior view; retain the analytic sky
