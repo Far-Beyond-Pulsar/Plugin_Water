@@ -79,6 +79,13 @@ fn fs_probe_slope(in: VertexOutput) -> @location(0) vec4f {
     let normal = water_total_normal_fragment(in.surface_xz, water_sea(in.surface_xz), in.cell_size);
     return vec4f(in.surface_xz, -normal.xz / normal.y);
 }
+
+/// The fragments `fs_main` keeps.
+@fragment
+fn fs_probe_cut(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    _ = water_shows(in, front);
+    return vec4f(1.0);
+}
 "#;
 
 /// The middles of the spray's droplets: how near its very middle a pixel is (1 on
@@ -142,6 +149,9 @@ enum Draw<'a> {
     Beach,
     /// Flat surfaces. A pixel shows the place on the map and the surface's slope.
     Slope,
+    /// Flat surfaces over the depth of an opaque scene (triangles). A pixel
+    /// shows 1 where there is water.
+    Over(&'a [[f32; 3]]),
 }
 const GROUND: f32 = 130.0;
 
@@ -344,6 +354,7 @@ fn render_told(
         Draw::Beach => ("vs_main", "fs_probe_beach", &grid[..]),
         Draw::Slope => ("vs_main", "fs_probe_slope", &grid[..]),
         Draw::Under => ("vs_main", "fs_probe_under", &grid[..]),
+        Draw::Over(_) => ("vs_main", "fs_probe_cut", &grid[..]),
         Draw::Spray => ("vs_breaker", "fs_probe_spray", &[][..]),
         Draw::SprayCover => ("vs_breaker", "fs_probe_cover", &[][..]),
         Draw::Wet => ("vs_main", "fs_probe_wet", &[][..]),
@@ -645,6 +656,7 @@ fn render_told(
             },
             buffer(37, &air),
         ],
+        Draw::Over(_) => vec![buffer(7, &viewport), view(8, &ground), buffer(37, &air)],
         _ => Vec::new(),
     };
     let its_own: Vec<_> = its_own
@@ -750,6 +762,9 @@ fn render_told(
         }),
         ..Default::default()
     });
+    if let Draw::Over(scene) = what {
+        draw_scene(device, &mut encoder, &ground, &camera, scene);
+    }
     {
         let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -782,9 +797,12 @@ fn render_told(
         pass.set_vertex_buffer(2, draws.eye_surfaces.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         match what {
-            Draw::Written | Draw::Under | Draw::View(_) | Draw::Beach | Draw::Slope => {
-                draws.draw(&mut pass)
-            }
+            Draw::Written
+            | Draw::Under
+            | Draw::View(_)
+            | Draw::Beach
+            | Draw::Slope
+            | Draw::Over(_) => draws.draw(&mut pass),
             Draw::WholeGrid => {
                 for row in 0..rows.len() as u32 {
                     pass.draw_indexed(0..index_count, 0, row..row + 1);
@@ -817,6 +835,87 @@ fn render_told(
     let image = bytemuck::pod_collect_to_vec(&read(gpu, &pixels));
     let words: Vec<u32> = bytemuck::pod_collect_to_vec(&read(gpu, &written));
     (image, words.chunks_exact(5).map(|draw| draw[0]).collect())
+}
+
+/// Draws the depth of the opaque `scene` into `depth`, over nothing (sky).
+fn draw_scene(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    depth: &wgpu::TextureView,
+    camera: &GpuCameraUniforms,
+    scene: &[[f32; 3]],
+) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "@group(0) @binding(0) var<uniform> view_proj: mat4x4f;
+             @vertex fn vs(@location(0) at: vec3f) -> @builtin(position) vec4f {
+                 return view_proj * vec4f(at, 1.0);
+             }"
+            .into(),
+        ),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
+            compilation_options: Default::default(),
+        },
+        fragment: None,
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(helio_core::depth::NEARER),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let init = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let view_proj = init(
+        bytemuck::cast_slice(&camera.view_proj),
+        wgpu::BufferUsages::UNIFORM,
+    );
+    let vertices = init(bytemuck::cast_slice(scene), wgpu::BufferUsages::VERTEX);
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: view_proj.as_entire_binding(),
+        }],
+    });
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(helio_core::depth::CLEAR),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    pass.set_pipeline(&pipeline);
+    pass.set_bind_group(0, &group, &[]);
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.draw(0..scene.len() as u32, 0..1);
 }
 
 #[test]
@@ -1950,4 +2049,47 @@ fn an_authored_shores_spray_can_be_seen() {
     }
     println!("pixels' worth hidden: {hidden}, the most of one: {most}");
     assert!(hidden > 100.0 && most > 0.3, "{hidden} {most}");
+}
+
+/// A flat quad of the scene from four corners.
+fn quad(corners: [Vec3; 4]) -> [[f32; 3]; 6] {
+    let [a, b, c, d] = corners.map(|corner| corner.to_array());
+    [a, b, c, a, c, d]
+}
+
+/// A sea bed that slopes up out of the water (the terrain) and a post that
+/// stands in it (a mesh): the water ends at each where it is nearer, and
+/// covers what of them is under it.
+#[test]
+fn water_ends_at_the_ground_and_at_a_mesh_that_stand_out_of_it() {
+    let Some(gpu) = gpu() else { return };
+    // 4 m down at 10 m away, 3 m up at 45 m: the shore is at 30 m.
+    let ground = |x: f32, z: f32| Vec3::new(x, -4.0 + (-z - 10.0) * 0.2, z);
+    let mut scene = quad([
+        ground(-30.0, -10.0),
+        ground(30.0, -10.0),
+        ground(30.0, -45.0),
+        ground(-30.0, -45.0),
+    ])
+    .to_vec();
+    // A post 2 m wide, its front face 18 m away, from the bed to 3 m up.
+    scene.extend(quad([
+        Vec3::new(-1.0, -4.0, -18.0),
+        Vec3::new(1.0, -4.0, -18.0),
+        Vec3::new(1.0, 3.0, -18.0),
+        Vec3::new(-1.0, 3.0, -18.0),
+    ]));
+    let rows = [lake([-30.0, 30.0], [-60.0, -5.0], 0.0, 0.5)];
+    let (image, _) = render(&gpu, &rows, &[], 0.0, Draw::Over(&scene));
+    let at = |point: Vec3| image[pixel(point)][0] != 0.0;
+    // Over the submerged ground, and over the post's foot.
+    assert!(at(ground(6.0, -20.0)), "over the sea bed");
+    assert!(at(Vec3::new(0.0, -1.0, -18.0)), "over the post under water");
+    // Not over what stands out of it.
+    assert!(!at(ground(6.0, -40.0)), "over the beach");
+    assert!(!at(Vec3::new(0.0, 1.5, -18.0)), "over the post");
+    // Nor behind the post: this is the water's own place there, seen through it.
+    let behind = EYE + (Vec3::new(0.0, 1.0, -18.0) - EYE) * (EYE.y / (EYE.y - 1.0));
+    assert!(behind.z < -18.0 && behind.y.abs() < 1e-4);
+    assert!(!at(behind), "through the post");
 }
