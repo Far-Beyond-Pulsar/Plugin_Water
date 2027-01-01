@@ -30,21 +30,27 @@ struct WaterRound {
     size:  vec4f,
 }
 
-// How deep a water is, in up to two maps, the second wider than the first
+// How deep a water is, in up to three maps, each wider than the one before
 // (`beds.rs`).
 struct WaterBed {
-    // x = the volume's source row + 1 (0: no more), yz = 1 for each map there is.
+    // x = the volume's source row + 1 (0: no more), yzw = 1 for each map there is.
     row:    vec4f,
     // Two for each map: a place's point in it is their products with the place.
-    points: array<vec4f, 4>,
+    points: array<vec4f, 6>,
 }
 
 // Where the waves break on the shores of a water round the eye (`surf.rs`).
 struct WaterSurf {
-    // x = the volume's source row + 1 (0: no more), y = its layer in the shore
-    // fields, z = metres from one point of its map to the next, w = what share of
-    // the breakers there is now.
-    row:    vec4f,
+    // x = the volume's source row + 1 (0: no more).
+    row:  vec4f,
+    // The narrower first.
+    maps: array<WaterSurfMap, 2>,
+}
+
+struct WaterSurfMap {
+    // x = its layer in the shore fields, y = metres from one of its points to the
+    // next, z = what share of its breakers there is now (0: no map).
+    its:    vec4f,
     // A place's point in the map is their products with the place.
     points: array<vec4f, 2>,
     // xy = where the eye is in it, zw = where it begins, m.

@@ -6,7 +6,6 @@ use glam::{Mat4, Vec3};
 use helio::{Renderer, SceneDbHandle};
 use helio_light_api::{GpuLight, LightType};
 use helio_light_host::LightComponent;
-#[allow(unused_imports)]
 use helio_mats::host_rows::MaterialComponent;
 use helio_mesh_api::{MeshUpload, PackedVertex};
 use helio_mesh_host::{MeshComponent, StaticObjectComponent};
@@ -53,23 +52,15 @@ pub fn new_scene_db_with_gpu_mirror_and(
     };
     let mut gpu_store = pulsar_scenedb::gpu::SceneGpuStore::new(&ctx, gpu_cfg);
     helio_pass_sky::host_rows::AtmosphereComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4,
-        device,
+        &gpu_store, 4, device,
     );
-    helio_mesh_host::MeshComponent::register_gpu_columns_growable(&mut gpu_store, 4096, device);
+    helio_mesh_host::MeshComponent::register_gpu_columns_growable(&gpu_store, 4096, device);
     helio_mats::host_rows::MaterialComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4096,
-        device,
+        &gpu_store, 4096, device,
     );
-    helio_mesh_host::StaticObjectComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4096,
-        device,
-    );
+    helio_mesh_host::StaticObjectComponent::register_gpu_columns_growable(&gpu_store, 4096, device);
     helio_light_host::LightComponent::register_gpu_columns_growable(
-        &mut gpu_store,
+        &gpu_store,
         helio_light_api::MAX_LIGHTS,
         device,
     );
@@ -486,7 +477,7 @@ pub fn update_object_transform(
         transform.w_axis.z,
         object.bounds[3],
     ];
-    *object = object.with_transform(transform, bounds).into();
+    *object = object.with_transform(transform, bounds);
     Ok(())
 }
 
@@ -634,8 +625,6 @@ pub fn features() -> helio_feature_api::FeatureSet {
         // The lighting plugins' (Helio's presets list neither).
         .with(helio_pass_sky::SkyFeature)
         .with(helio_pass_gi::GiFeature)
-        // Baked lighting: adds its nodes once a scene is baked.
-        .extended(&helio_bake_host::features())
 }
 
 /// The deferred preset with the plugin's features.

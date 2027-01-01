@@ -1,8 +1,9 @@
-//! The Water tool mode. With a spline selected: a river along it, previewed by
-//! its banks, sized by the toolbar or by the handles, and written by the
-//! toolbar's button. With a water volume selected: handles on the faces of its
-//! box and one on its surface.
+//! The water tools of Level Edit. With a spline selected: a river along it,
+//! sized and written by the toolbar; once there is a river or a size is chosen,
+//! its banks are previewed with handles. With a water volume selected: handles
+//! on the faces of its box and one on its surface.
 
+use engine_backend::scene::pick::Surfaces;
 use engine_backend::scene::SceneWorldExt;
 use glam::{DQuat, DVec3};
 use gpui::MouseButton;
@@ -71,8 +72,11 @@ struct Chosen {
 struct WaterTool {
     drag: Option<Drag>,
     chosen: Option<Chosen>,
-    /// Why the last river could not be written.
-    failure: Option<String>,
+    /// The object whose river could not be written, and why.
+    failure: Option<(String, String)>,
+    /// The object whose river, as last written, the ground covers, and the
+    /// surface file that river is in.
+    covered: Option<(String, String)>,
 }
 
 ui_level_editor::plugin_state!(WaterTool);
@@ -154,10 +158,72 @@ fn make(state: &mut LevelEditorState, shape: Shape) {
     };
     let failure = river::build(state, &picked.object_id, shape)
         .inspect_err(|error| tracing::warn!("River: {error}"))
-        .err();
+        .err()
+        .map(|error| (picked.object_id.clone(), error));
+    // Asked once for each write, not on each frame: it casts into the scene.
+    let covered = selected(state)
+        .filter(|now| failure.is_none() && covered(state, now))
+        .map(|now| (now.object_id.clone(), now.surface_file().to_string()));
     let tool = state.editor.plugins.get_mut::<WaterTool>();
     tool.failure = failure;
+    tool.covered = covered;
     tool.chosen = None;
+}
+
+/// The samples of the selection's river, once there is one or a size was
+/// chosen for it: a spline that only might carry one shows no banks.
+fn banks<'a>(state: &LevelEditorState, picked: &'a Picked) -> Option<&'a Vec<DVec3>> {
+    let chosen = state
+        .editor
+        .plugins
+        .get::<WaterTool>()
+        .and_then(|tool| tool.chosen.as_ref())
+        .is_some_and(|chosen| chosen.object_id == picked.object_id);
+    picked
+        .river
+        .as_ref()
+        .filter(|_| chosen || !picked.surface_file().is_empty())
+}
+
+/// Whether the ground covers all of the river: it shows only where its surface
+/// is above what is under it.
+fn covered(state: &LevelEditorState, picked: &Picked) -> bool {
+    /// The most places along the river that are looked at.
+    const LOOKS: usize = 32;
+    /// How far up the looking starts.
+    const ABOVE: f64 = 10_000.0;
+    /// Water thinner than this over the ground does not show.
+    const FILM: f64 = 0.01;
+    let Some(samples) = &picked.river else {
+        return false;
+    };
+    let world = state.scene.world();
+    let Some(object) = world.entity_for(&picked.object_id) else {
+        return false;
+    };
+    let surfaces = Surfaces::collect(&world, &|entity| entity == object);
+    samples
+        .iter()
+        .step_by(samples.len().div_ceil(LOOKS).max(1))
+        .all(|&at| {
+            surfaces
+                .cast(&world, at + DVec3::Y * ABOVE, -DVec3::Y)
+                .is_some_and(|down| down <= ABOVE + FILM)
+        })
+}
+
+/// What to warn of for the selection: why its river was not written, or that
+/// none of it shows.
+fn note(state: &LevelEditorState, picked: &Picked) -> Option<String> {
+    let tool = state.editor.plugins.get::<WaterTool>()?;
+    let covered = tool.covered.as_ref().is_some_and(|(object_id, file)| {
+        *object_id == picked.object_id && file == picked.surface_file()
+    });
+    tool.failure
+        .as_ref()
+        .filter(|(object_id, _)| *object_id == picked.object_id)
+        .map(|(_, error)| error.clone())
+        .or_else(|| covered.then(|| rust_i18n::t!("Water.Mode.Covered").to_string()))
 }
 
 /// The handles of the selection: the banks and bed of a river in its middle,
@@ -171,7 +237,7 @@ fn dots(state: &LevelEditorState, picked: &Picked) -> Vec<Dot<Grip>> {
         size: 9.0,
     };
     let mut dots = Vec::new();
-    if let Some(samples) = &picked.river {
+    if let Some(samples) = banks(state, picked) {
         let shape = shape(state, picked);
         let middle = samples.len() / 2;
         let at = samples[middle];
@@ -355,6 +421,15 @@ impl ToolMode for WaterMode {
         WATER_MODE
     }
 
+    // Not in the picker: it works on the selection in Level Edit.
+    fn listed(&self) -> bool {
+        false
+    }
+
+    fn applies_to_selection(&self, state: &LevelEditorState) -> bool {
+        selected(state).is_some_and(|picked| picked.river.is_some() || picked.volume.is_some())
+    }
+
     fn label(&self) -> String {
         rust_i18n::t!("Water.Mode.Name").to_string()
     }
@@ -373,15 +448,9 @@ impl ToolMode for WaterMode {
         cancel(ctx.state);
     }
 
-    fn status(&self, ctx: &ToolModeContext) -> Option<StatusReadout> {
-        let failure = ctx
-            .state
-            .editor
-            .plugins
-            .get::<WaterTool>()
-            .and_then(|tool| tool.failure.clone());
+    fn status(&self, _: &ToolModeContext) -> Option<StatusReadout> {
         Some(StatusReadout {
-            text: failure.unwrap_or_else(|| rust_i18n::t!("Water.Mode.Hint").to_string()),
+            text: rust_i18n::t!("Water.Mode.Hint").to_string(),
             tooltip: None,
         })
     }
@@ -396,7 +465,7 @@ impl ToolMode for WaterMode {
         } else {
             rust_i18n::t!("Water.Mode.RebuildRiver")
         };
-        vec![
+        let mut controls = vec![
             ToolWidget::Slider {
                 id: "water.width",
                 label: rust_i18n::t!("Water.Mode.Width").to_string(),
@@ -417,7 +486,9 @@ impl ToolMode for WaterMode {
                 id: "water.river",
                 label: label.to_string(),
             },
-        ]
+        ];
+        controls.extend(note(ctx.state, &picked).map(|text| ToolWidget::Note { text }));
+        controls
     }
 
     fn on_widget(&mut self, edit: &ToolWidgetEdit, ctx: &mut ToolModeContext) {
@@ -449,7 +520,7 @@ impl ToolMode for WaterMode {
         let Some(picked) = selected(state) else {
             return overlay;
         };
-        if let Some(samples) = &picked.river {
+        if let Some(samples) = banks(state, &picked) {
             let half = f64::from(shape(state, &picked).width) * 0.5;
             for side in [-half, half] {
                 let bank = |i: usize| (samples[i] + river::across(samples, i) * side).to_array();

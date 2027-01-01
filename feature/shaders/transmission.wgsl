@@ -81,7 +81,7 @@ fn fs_main(@builtin(position) clip_pos: vec4<f32>) -> @location(0) vec4<f32> {
 /// It is seen along `view` from `far` metres, in a picture `pixels_high`.
 fn water_caustics_light(world_pos: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, far: f32,
                         pixels_high: f32) -> vec3<f32> {
-    let over = water_volume_over(world_pos);
+    let over = water_volume_lighting(world_pos);
     if over >= WATER_MAX_VOLUMES {
         return vec3<f32>(0.0);
     }

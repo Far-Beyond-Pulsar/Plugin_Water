@@ -191,6 +191,7 @@ fn surface_shader(
         crate::WATER_CHANGE_SNIPPET,
         crate::WATER_CAUSTIC_SNIPPET,
         helio_pass_hiz::HIZ_SNIPPET,
+        crate::pipeline::WATER_SURF_SNIPPET,
         crate::pipeline::WATER_SHORE_SNIPPET,
         helio_frame_api::lighting::sky::SKY_SNIPPET,
         helio_frame_api::wind::SNIPPET,

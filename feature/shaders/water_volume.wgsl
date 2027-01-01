@@ -51,12 +51,36 @@ fn water_volume_live(vol: WaterVolume) -> bool {
     return any(vol.bounds_max.xyz - vol.bounds_min.xyz > vec3f(1e-4));
 }
 
-/// What the water scatters a metre, 1/m (Ultra-Water's UnderwaterPass).
-const WATER_SCATTERING: f32 = 0.03;
+/// What the water scatters a metre, 1/m: the volume's fog density (its
+/// default, 0.03, is Ultra-Water's UnderwaterPass).
+fn water_scattering(vol: WaterVolume) -> f32 {
+    return max(vol.fog_params.x, 0.0);
+}
 
 /// The light the water takes from a ray a metre, 1/m.
 fn water_extinction(vol: WaterVolume) -> vec3f {
-    return max(vol.extinction.rgb, vec3f(1e-4)) + vec3f(WATER_SCATTERING);
+    return max(vol.extinction.rgb, vec3f(1e-4)) + vec3f(water_scattering(vol));
+}
+
+/// The scattering the look of water seen from above is tuned with.
+const WATER_DEFAULT_SCATTERING: f32 = 0.03;
+
+/// The light the water takes a metre from a ray that looks in from above:
+/// its absorption, plus what it scatters beyond the default, so that water at
+/// the default looks as it was tuned.
+fn water_body_extinction(vol: WaterVolume) -> vec3f {
+    return max(vol.extinction.rgb + vec3f(water_scattering(vol) - WATER_DEFAULT_SCATTERING),
+        vec3f(1e-4));
+}
+
+/// How much brighter the water's own colour is than at the default
+/// scattering: the share of the light taken that is scattered rather than
+/// absorbed, against that share at the default. Never darker.
+fn water_murk(vol: WaterVolume) -> vec3f {
+    let share = vec3f(water_scattering(vol)) / water_extinction(vol);
+    let absorbed = max(vol.extinction.rgb, vec3f(1e-4));
+    let usual = vec3f(WATER_DEFAULT_SCATTERING) / (absorbed + vec3f(WATER_DEFAULT_SCATTERING));
+    return max(share / usual, vec3f(1.0));
 }
 
 /// What a ray without end meets of the light the water gives by itself: each

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
 use glam::DVec3;
-use helio_pass_water_sim::Breakers;
+use helio_pass_water_sim::{Breakers, SURF_MAPS};
 use helio_pass_water_sim::beds::{BedMap, LEVELS, MOST_BEDS, SIDE, WaterBed};
 use pulsar_liquids::Surface;
 use pulsar_scenedb::phase::SimulateA;
@@ -18,9 +18,9 @@ use pulsar_solids::{PlacedSource, Region};
 use super::{Area, Ground};
 use crate::waters::{Place, placed};
 
-/// Metres from one point of each map to the next: they are 1 and 8 km wide. From
+/// Metres from one point of each map to the next: they are 1, 4 and 8 km wide. From
 /// further off than those reach, a wave of 5 m is about a pixel high.
-const CELLS: [f64; LEVELS] = [8.0, 64.0];
+const CELLS: [f64; LEVELS] = [8.0, 32.0, 64.0];
 /// Points along the side of the squares that a map is made in, of which it has
 /// one for each bit of a `u64`: where the ground changed, only those are asked
 /// for again.
@@ -149,6 +149,8 @@ struct Map {
 struct Asked {
     land: Land,
     grid: Grid,
+    /// Which of [`CELLS`] it is: a small planet's are closer.
+    cell: f64,
     /// How high the water is ([`Ground::water`]).
     water: f64,
 }
@@ -194,7 +196,12 @@ impl Asked {
             .map(|last| last.water)
             .filter(|last| (last - water).abs() <= ROSE)
             .unwrap_or(water);
-        Self { land, grid, water }
+        Self {
+            land,
+            grid,
+            cell,
+            water,
+        }
     }
 
     /// Whether the other is of the same places.
@@ -250,20 +257,20 @@ impl Asked {
         Some(all.into())
     }
 
-    /// The breakers on its coasts, which the narrowest maps of round water tell.
-    /// (Flat water has those of an authored shore map.)
+    /// The breakers on its coasts, which all but the widest map tell.
     fn breakers(&self, depths: &[f32], line: u64) -> Option<Breakers> {
         let cell = self.land.metres(&self.grid);
+        let level = CELLS.iter().position(|cell| *cell == self.cell)?;
+        if level >= SURF_MAPS {
+            return None;
+        }
         // (A small planet's wide map is no wider than its narrow one.)
-        if matches!(self.land, Land::Flat) || cell > 1.5 * CELLS[0] {
+        if level > 0 && cell < 1.5 * CELLS[level - 1] {
             return None;
         }
         profiling::profile_scope!("Water::Breakers");
-        Some(Breakers {
-            fields: Breakers::of(depths, cell)?,
-            begins: self.grid.first().map(|first| first as f64 * cell),
-            line,
-        })
+        let begins = self.grid.first().map(|first| first as f64 * cell);
+        Breakers::of(depths, cell, begins, line)
     }
 
     /// The number of its line, after `old`: the same where they have points in
@@ -604,7 +611,7 @@ mod tests {
     /// ground, goes along with the eye, and is made again where someone dug.
     #[test]
     fn a_map_goes_with_the_eye_and_with_the_ground() {
-        for (round, cell) in [(false, 8.0), (true, 8.0), (true, 64.0)] {
+        for (round, cell) in [(false, 8.0), (true, 8.0), (true, 32.0), (true, 64.0)] {
             let coast = Arc::new(Coast {
                 round,
                 ..Coast::default()
@@ -658,8 +665,8 @@ mod tests {
             let first = go_on(&mut beds, place(0.0, 0.0), 0.0);
             is_right(&first, 0.0);
             assert_eq!(asked(), all);
-            // The narrow map of round water has the breakers of its coast.
-            let breaks = round && cell < 60.0;
+            // All but the widest map have the breakers of its coast.
+            let breaks = cell < 60.0;
             assert_eq!(first.breakers.is_some(), breaks);
             // A little further nothing is asked, and past an eighth only what is new.
             let bed = go_on(&mut beds, place(10.0 * cell, 0.0), 1.0);

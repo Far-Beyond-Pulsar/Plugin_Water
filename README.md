@@ -22,7 +22,7 @@ draw phases and api crates.
 | `water_plugin` | `./` | Water (`pulsar.water`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`) |
 | `helio-water-api` | `api/` | The water feature's public contract: the terrain elevation seam its shoreline bakes from, and the `.watersurface` file and pools of a surface given as a mesh, and the surfaces other plugins simulate. |
 | `water_component` | `component/` | Water (pulsar.water): the water volume component, its rows, its row join and the plugin's Helio feature set (the water simulation and draw); the plugin's root crate registers them |
-| `water_editor` | `editor/` | Water (pulsar.water): the editor crate -- the level editor's water entries and the Water tool mode, over the plugin's component crate |
+| `water_editor` | `editor/` | Water (pulsar.water): the editor crate -- the level editor's water entries and water tools, over the plugin's component crate |
 | `water-examples` | `examples/` | The water plugin's standalone hosts on Helio: the cathedral water and the oil rig at night |
 | `helio-pass-water-sim` | `feature/` | Helio feature: water simulation, lighting, caustics (the frame's transmission) and drawing |
 
@@ -48,13 +48,16 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.water_transmission` | Water: Caustics | Lighting-inputs slot, order 20 (builds nothing where lighting runs before the inputs) |
 | `helio.pass.water_sim` | Water: Simulate + Draw | Overlay phase drawer, order 30 |
 | `helio.pass.water_reactivity` | Water: TSR Reactivity | Transparent phase drawer, order 50 (builds only when the frame resolves temporally; runs only while the scene holds water) |
+| `helio.pass.water_spray` | Water: Spray | Transparent phase drawer, order 55: after the frame's media, so droplets are seen through the fog at their own distance (runs only while the scene holds water) |
 
 ## Editing: rivers and boxes
 
-The **Water** tool mode works on the selected object. With a spline, it previews a river along the curve: the toolbar
-or the handles set its width and depth, and **Make River** writes `water/rivers/<object>_a.watersurface` (the next
-build writes `_b`, then `_a`) and gives the object a volume that draws it. After moving the spline's points, press
-**Rebuild River**. The surface is in the object's space by translation only, so rotating the object does not turn a
+The water tools work on the selected object in Level Edit. With a spline, the toolbar sets the width and depth of a
+river along the curve, which is then previewed with handles, and **Make River** writes
+`water/rivers/<object>_<hash>.watersurface`, a new file for each shape so that undo finds the earlier ones, and gives
+the object a volume that draws it. After moving the spline's points, press
+**Rebuild River**. Water shows only where the surface is above what is under it, so a spline that lies on flat
+ground makes a river that cannot be seen: the toolbar says so. The surface is in the object's space by translation only, so rotating the object does not turn a
 river until it is rebuilt. With a bounded flat volume, handles on its box size it about its middle and one on the
 surface raises or lowers the water.
 
@@ -82,17 +85,28 @@ is `rendering/waves` in the engine documentation.
 Waves calm down where the ground is near (`helio_water_api::shallow`: the depth factor of the
 TMA spectrum, and a breaking limit of 0.6 of the depth). `water_component::depths` tells how
 deep a water is, from whatever is solid there (`pulsar_solids`): one place at once
-(`depth_at`, on a server too), and for the renderer two maps round the eye of each of the
+(`depth_at`, on a server too), and for the renderer three maps round the eye of each of the
 four nearest waters (`DepthMaps`, made on a task; `WATER_BEDS`). The shader damps each patch
 of the spectrum by its own peak (`water_waves_kept`). A water with an authored shore map
 ([`feature/SHORELINE.md`](feature/SHORELINE.md)) keeps that map's curves instead.
 
-Round water also breaks on its shores. The task that makes the narrower map works out from
-it how the waves run to the coast (`helio_pass_water_sim::Breakers`), so there is one source
+Water also breaks on its shores, round or flat, unless an authored map tells flat water's. The task that makes the two narrower maps (1 and 4 km wide) works out from
+them how the waves run to the coast (`helio_pass_water_sim::Breakers`), so there is one source
 of depth, and they follow the ground when somebody digs. `surf.rs` has their time, and lets
 them come and go slowly where a map begins anew. They are as high and as frequent as the sea
-is, and the longest waves of the spectrum lose what they take. They are there in full up to
-240 m from the eye, and gone at 370 m.
+is, and the longest waves of the spectrum lose what they take. Where the
+narrowest map nears its edge the next one, four times as coarse, takes over: a crest comes when
+both say in the mean, so there is one wave and not two (`surf_told` in `water_surf.wgsl`). They
+fade out from 1 to 1.5 km from the eye. Where a pixel or a triangle is too wide to tell the crests
+apart, the sea is as rough and as white as they make it (`shore_seen`).
+
+Close to the eye their crests curl over (`shore_curl` in `water_surface_shared.wgsl`): a
+lip is thrown forward and falls in as the wave comes to water about three times as deep as
+its amplitude. Only the drawn surface has it. What asks how high the water is, such as
+the eye, the sand and floating bodies, gets the wave without its lip.
+
+Their crests throw spray (`spray.rs`), and `WetShorePass` (`wet.rs`) wets the ground that
+they run up, over the G-buffer. Both ask the shader code that the surface draws them by.
 
 ## Sunlight on the surface
 

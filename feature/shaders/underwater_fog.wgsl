@@ -3,6 +3,7 @@
 //!use water_place
 //!use water_change
 //!use water_pick
+//!use water_surf
 //!use water_shore_surface
 //!use water_eye
 //!use frame_sky
@@ -199,7 +200,7 @@ fn fs_main(in: FromUnderWater) -> @location(0) vec4f {
     // The shafts buffer holds the in-scattered sun for the distance the
     // shafts pass saw; sky pixels use the same far distance it clamps to.
     color += sun_rad * upsample_shafts(uv_g, shaft_dist)
-        * (WATER_SCATTERING * 2.0 * vol.fog_params.y);
+        * (water_scattering(vol) * 2.0 * vol.fog_params.y);
 
     // Ramp the whole effect in across the waterline.
     return vec4f(helio_scene_color(mix(scene_raw, color, in.submersion), view_info_z), 1.0);

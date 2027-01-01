@@ -25,18 +25,14 @@ helio-light-host = { workspace = true }
 helio-light-api = { workspace = true }
 helio-mesh-host = { workspace = true }
 helio-mats = { workspace = true, features = ["host-rows"] }
-env_logger = "0.11"
+env_logger = { workspace = true }
 glam = { workspace = true }
 helio = { workspace = true }
-helio-bake = { workspace = true }
-helio-bake-host = { workspace = true }
 helio-capture = { workspace = true }
-helio-components = { workspace = true }
 helio-core = { workspace = true }
 helio-feature-api = { workspace = true }
 helio-mesh-api = { workspace = true }
 helio-pass-debug-overlay = { workspace = true }
-helio-pass-forward-lit = { workspace = true }
 helio-pass-perf-overlay = { workspace = true }
 helio-pass-gi = { workspace = true }
 helio-pass-sky = { workspace = true, features = ["host-rows"] }
@@ -45,7 +41,7 @@ helio-pass-vg = { workspace = true }
 helio-vg-build = { workspace = true }
 helio-vg-format = { workspace = true }
 helio-vg-stream = { workspace = true }
-half = "2"
+half = { workspace = true }
 helio-pass-flare = { workspace = true }
 helio-pass-volumetric-fog = { workspace = true, features = ["host-rows"] }
 bytemuck = { workspace = true, features = ["derive"] }
@@ -53,7 +49,7 @@ helio-pass-water-sim = { workspace = true, features = ["host-rows"] }
 helio-presets = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg"] }
 log = { workspace = true }
-pollster = "0.4"
+pollster = { workspace = true }
 pulsar_scenedb = { workspace = true }
 scenedb-inspector-agent = { workspace = true }
 wgpu = { workspace = true }
@@ -66,3 +62,6 @@ path = "coastal_showcase.rs"
 [[bin]]
 name = "muskoka_showcase"
 path = "muskoka_showcase.rs"
+
+[lints]
+workspace = true
