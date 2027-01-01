@@ -52,9 +52,11 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 ## Editing: rivers and boxes
 
 The water tools work on the selected object in Level Edit. With a spline, the toolbar sets the width and depth of a
-river along the curve, which is then previewed with handles, and **Make River** writes `water/rivers/<object>_a.watersurface` (the next
-build writes `_b`, then `_a`) and gives the object a volume that draws it. After moving the spline's points, press
-**Rebuild River**. The surface is in the object's space by translation only, so rotating the object does not turn a
+river along the curve, which is then previewed with handles, and **Make River** writes
+`water/rivers/<object>_<hash>.watersurface`, a new file for each shape so that undo finds the earlier ones, and gives
+the object a volume that draws it. After moving the spline's points, press
+**Rebuild River**. Water shows only where the surface is above what is under it, so a spline that lies on flat
+ground makes a river that cannot be seen: the toolbar says so. The surface is in the object's space by translation only, so rotating the object does not turn a
 river until it is rebuilt. With a bounded flat volume, handles on its box size it about its middle and one on the
 surface raises or lowers the water.
 
