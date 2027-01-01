@@ -1107,7 +1107,14 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
     if clip.w <= 1e-3 {
         return vec4f(0.0);
     }
-    let uv = helio_ndc_to_uv(clip.xy / clip.w);
+    var uv = helio_ndc_to_uv(clip.xy / clip.w);
+    // With no sky in the level there is no table to fall back on: a ray that
+    // leaves the screen takes the background at its edge (black, or the fog's
+    // own colour), or the stand-in sky would show as pale bands down the sides.
+    let lost = sky_frame.planet.w < 0.5;
+    if lost {
+        uv = clamp(uv, vec2f(0.001), vec2f(0.999));
+    }
     let border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     if border <= 0.0 {
         return vec4f(0.0);
@@ -1117,7 +1124,7 @@ fn sky_from_screen(ray: vec3f) -> vec4f {
         return vec4f(0.0);
     }
     let rgb = textureSampleLevel(scene_color, shared_samp, uv, 0.0).rgb;
-    return vec4f(rgb, open * smoothstep(0.0, 0.08, border));
+    return vec4f(rgb, open * select(smoothstep(0.0, 0.08, border), 1.0, lost));
 }
 
 /// Whether the planar capture is the reflection of `vol`'s surface. There is
