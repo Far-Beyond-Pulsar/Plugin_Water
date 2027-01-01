@@ -349,7 +349,8 @@ fn spray_covers(in: VertexOutput) -> f32 {
 }
 
 fn spray_colour(in: VertexOutput, covers: f32) -> vec4f {
-    return vec4f((vec3f(0.94, 0.97, 1.0) * in.light + in.veil) * covers, covers);
+    let light = (vec3f(0.94, 0.97, 1.0) * in.light + in.veil) * covers;
+    return vec4f(helio_scene_color(light, cameras[0].view_info.z), covers);
 }
 
 @fragment
