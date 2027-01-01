@@ -6,6 +6,7 @@
 //!use water_place
 //!use water_change
 //!use water_caustic
+//!use water_surf
 //!use water_shore_surface
 //!use helio_hiz
 //!use frame_sky
@@ -124,6 +125,9 @@ struct VertexOutput {
     @location(8) foam: f32,
     // The view it is drawn in (`helio_view`).
     @location(9) @interpolate(flat) view: u32,
+    // Of the flat grid, the surface over the eye of the frame's own view
+    // (`surface_draws.wgsl`).
+    @location(10) @interpolate(flat) eye_surface: f32,
 }
 
 // A mesh surface's vertex (`helio_water_api::SurfaceVertex`), its flow and
@@ -154,14 +158,6 @@ const SURFACE_SLOPE_MOST: f32 = 4.0;
 fn water_tiling_xz(world_xz: vec2f, cascade: u32) -> vec2f {
     return world_xz + water.phase[cascade];
 }
-
-/// Sum displacement from the three geometric cascades. The 2.1 m capillary
-/// cascade supplies slope variance only; Ultra-Water intentionally excludes it
-/// from geometry and its Jacobian foam.
-fn water_cascade_displacement(world_xz: vec2f, cell_size: f32) -> vec3f {
-    return water_geometric_displacement(world_xz, cell_size, false);
-}
-
 
 /// The wind on the water at hand, m/s: between the gusts, and here. A volume
 /// may have its own, with no gusts in it. Set by `water_blow`.
@@ -210,12 +206,22 @@ fn water_wave_variance() -> f32 {
     return resolved;
 }
 
+/// What the shores make of the sea at `world_xz`, as a pixel sees it.
+fn water_sea_seen(world_xz: vec2f) -> WaterSea {
+    let across = array<vec2f, 2>(dpdx(world_xz), dpdy(world_xz));
+    var sea = water_sea(world_xz);
+    let way = sea.wave.direction;
+    sea.wave = shore_seen(sea.wave, abs(dot(across[0], way)) + abs(dot(across[1], way)));
+    return sea;
+}
+
 /// The surface's normal in the world at the place `world_xz` of its map.
 /// Fragment-stage slope sampling follows the true screen-space footprint, as
 /// in Ultra-Water's implicit texture() lookups. The displaced mesh cell size
 /// only controls geometric displacement; using it here overfilters fine waves
 /// across large triangles. `sea`: what `water_sea` says of that place.
-fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea) -> vec3f {
+/// (`cell_size` tells only how much the mesh there shows of a crest's curl.)
+fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea, cell_size: f32) -> vec3f {
     var total_slope = vec2f(0.0);
     for (var i = 0u; i < 4u; i++) {
         let patch_size = OCEAN_PATCH_SIZES[i];
@@ -225,7 +231,8 @@ fn water_total_normal_fragment(world_xz: vec2f, sea: WaterSea) -> vec3f {
     }
     total_slope += water_change_slope(world_xz);
     total_slope += sea.wave.slope;
-    return water_turn(world_xz) * normalize(vec3f(-total_slope.x, 1.0, -total_slope.y));
+    let curled = shore_curl_slope(sea.wave, cell_size, total_slope);
+    return water_turn(world_xz) * normalize(vec3f(-curled.x, curled.z, -curled.y));
 }
 
 /// How much of the surface is under a crust that has cooled on a fluid that
@@ -860,7 +867,12 @@ fn water_foam_material(
     world_xz: vec2f,
     source_strength: f32,
     shore: ShoreWave,
+    footprint: f32,
 ) -> FoamMaterial {
+    // Where a pixel is wider than the pattern it finds only its mean, which no
+    // threshold tells anything of: there the waves' foam is the share that the
+    // pattern leaves white on the whole.
+    let wide = smoothstep(0.3, 2.0, footprint);
     let t = cameras[helio_view].jitter_frame.z * 0.016;
     let flow = vec2f(0.11, -0.075) * t;
     let primary = textureSample(foam_material_tex, foam_material_samp, (world_xz + flow) * 0.11);
@@ -901,11 +913,12 @@ fn water_foam_material(
                 foam_material_samp,
                 world_xz * 0.023 + vec2f(0.5),
             ).r * 0.25;
-        let shore_coverage = smoothstep(
+        let told = smoothstep(
             1.0 - breaker * 1.1,
             1.2 - breaker * 1.1,
             shore_pattern,
         ) * sqrt(breaker);
+        let shore_coverage = mix(told, 0.85 * breaker * breaker, wide);
         if shore_coverage >= coverage {
             billow = shore_billow;
             gradient = (mix(b0.ba, b1.ba, blend) - vec2f(0.5)) * 64.0 * 0.15;
@@ -936,11 +949,12 @@ fn water_foam_material(
             (world_xz - drift * f1) * 0.06 + vec2f(0.5),
         ).r;
         let residual_pattern = mix(r0, r1, blend);
-        let residual_coverage = smoothstep(
+        let told = smoothstep(
             1.2 - residual,
             1.35 - residual,
             residual_pattern,
         ) * residual;
+        let residual_coverage = mix(told, 0.8 * residual * residual * residual, wide);
         if residual_coverage >= coverage {
             billow = 0.5;
             gradient = vec2f(0.0);
@@ -1204,10 +1218,12 @@ fn vs_main(
     // The draw's row (`surface_draws::vertex_buffers`), which `instance_index`
     // is not on DX12: the volume's, after those of the views before.
     @location(15) flat_index: u32,
+    @location(14) eye_surface: f32,
 ) -> VertexOutput {
     var out: VertexOutput;
     helio_view = flat_index / WATER_MAX_VOLUMES;
     out.view = helio_view;
+    out.eye_surface = eye_surface;
     out.vol_index = flat_index % WATER_MAX_VOLUMES;
     let vol = volumes[out.vol_index];
     water_take(vol);
@@ -1252,15 +1268,18 @@ fn vs_main(
         xz = clamp(xz, water.lo - margin, water.hi + margin);
     }
     let cell_size = max(position.z, 1.0 / 16.0) * cell_scale * density_scale;
-    let displacement = water_cascade_displacement(xz, cell_size);
-    let h_sum = water_surface_height_offset(xz, cell_size, false);
-    let world = water_out(xz + displacement.xz, h_sum);
+    var sea = water_sea(xz);
+    sea.wave = shore_seen(sea.wave, cell_size);
+    let change = water_change(xz);
+    let moved = sea.wave.displacement + shore_curl(sea.wave, cell_size)
+        + water_wind_displacement(xz, sea.damp, cell_size, false);
+    let world = water_out(xz + moved.xz, moved.y + change.height);
     out.position  = cameras[helio_view].view_proj * vec4f(world, 1.0);
     out.world_pos = world;
     out.cell_size = cell_size;
     out.surface_xz = xz;
     out.wave_variance = water_wave_variance();
-    out.foam = water_change(xz).foam;
+    out.foam = change.foam;
     return out;
 }
 
@@ -1411,13 +1430,16 @@ fn water_refracted_uv(uv: vec2f, bend: WaterBend, along: f32) -> vec2f {
     return clamp(uv + moved * lens, vec2f(0.001), vec2f(0.999));
 }
 
+/// How much water there is to look through at the lip of a wave, of its amplitude.
+const WATER_LIP_BODY: f32 = 6.0;
+
 fn fs_above(in: VertexOutput) -> vec4f {
     let vol       = volumes[in.vol_index];
     let light_dir = normalize(vol.sun_direction.xyz);
 
     let view_dir  = normalize(in.world_pos - cameras[helio_view].position_near.xyz);
-    let sea       = water_sea(in.surface_xz);
-    var normal    = water_total_normal_fragment(in.surface_xz, sea);
+    let sea       = water_sea_seen(in.surface_xz);
+    var normal    = water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
     var falling   = 0.0;
     // Where the foam's pattern and the sun's glints are read: on the sheet,
     // where the water falls. (From above it is a line, all in one cell.)
@@ -1460,7 +1482,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let normal_dx = dpdx(normal);
     let normal_dy = dpdy(normal);
     let geometric_variance = min(0.25 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18);
-    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y
+    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y + sea.wave.unseen.x
         + water_unresolved_variance(in.wave_variance) * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
 
     // Path through the medium straight down the view ray, before refraction.
@@ -1496,7 +1518,13 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let path_offset = water_path_length(refract_uv, in.world_pos, vol);
     // Through a falling sheet the light passes its thickness, not all that is
     // between it and the wall.
-    let path = mix(mix(path_direct, path_offset, valid_refract), in.depth, falling);
+    var path = mix(mix(path_direct, path_offset, valid_refract), in.depth, falling);
+    // A lip is water over the wave's own face, not over the sand that the frame has
+    // behind it: what comes through it is the light of a wave's body.
+    let lip = shore_lip(sea.wave, in.cell_size);
+    path = max(path, lip * WATER_LIP_BODY * sea.wave.first_train.x);
+    // How far its underside looks down, where the sky does not light it.
+    let hangs = lip * smoothstep(0.1, -0.4, dot(normal, water_up_here));
 
     var refracted = textureSampleLevel(scene_color, shared_samp, refract_uv, 0.0).rgb;
 
@@ -1511,7 +1539,11 @@ fn fs_above(in: VertexOutput) -> vec4f {
     }
 
     // ── Where there is foam ──────────────────────────────────────────────────
-    let shore = sea.wave;
+    var shore = sea.wave;
+    // A lip is water that is thrown: little of the white lies on it, and less
+    // under it, so that it stands off the foam below.
+    let thrown = shore_lip(sea.wave, in.cell_size);
+    shore.foam *= 1.0 - thrown * select(0.55, 0.85, dot(normal, water_up_here) < 0.0);
     let pixel = 2.0 * view_z * viewport.w / cameras[helio_view].proj[1][1];
     var foam_source = water_foam(max(refr_z - view_z, 0.0), pixel, in.surface_xz, sea, vol);
     // The wind's own whitecaps. Far off they are a share of each pixel.
@@ -1547,8 +1579,8 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let churned = in.foam * WATER_CHURN_FOAM;
     foam_source = max(foam_source * (1.0 - falling), churned * saturate(vol.extinction.w));
     mesh_depth = mix(mesh_depth, max(in.depth, WATER_MESH_EDGE_FADE), falling);
-    var foam = water_foam_material(pattern_xz, foam_source, shore);
-    foam.coverage = max(foam.coverage, far_white);
+    var foam = water_foam_material(pattern_xz, foam_source, shore, footprint);
+    foam.coverage = max(foam.coverage, max(far_white, shore.unseen.y));
     let foam_look = FoamLook(
         normalize(normal - water_turn(in.surface_xz) * vec3f(foam.gradient.x, 0.0, foam.gradient.y)
             * (0.03 + 0.12 * foam.density)),
@@ -1568,18 +1600,19 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // sunlight.
     let inscatter     = vol.water_color.rgb * (water_sky_ambient(light_dir) + suns.in_water) + own_light;
     let sss = vol.water_color.rgb * suns.crests;
-    let through_water = refracted * transmittance
-        + (inscatter + sss) * (1.0 - transmittance);
+    let body = (inscatter * (1.0 - 0.6 * hangs) + sss * (1.0 - 0.5 * hangs)) * (1.0 - transmittance);
+    let through_water = refracted * transmittance * (1.0 - hangs) + body;
 
     // ── Reflection ───────────────────────────────────────────────────────────
     var reflected_ray = reflect(view_dir, normal);
     // The sky's tables end at the horizon, and a sheet or a ripple at a slant
     // can mirror below it.
-    if water_volume_is_mesh(vol) {
+    if water_volume_is_mesh(vol) || shore_curls(shore, in.cell_size) > 0.0 {
         let under = max(0.02 - dot(reflected_ray, water_up_here), 0.0);
         reflected_ray = normalize(reflected_ray + water_up_here * under);
     }
-    let reflected     = water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol);
+    // (From under the lip it is the wave's face that is mirrored.)
+    let reflected     = mix(water_reflection(in.world_pos, reflected_ray, normal, light_dir, vol), body, hangs);
 
     // Fade the reflection into the shoreline, otherwise the contact with
     // geometry reads as a hard analytic line.
@@ -1587,7 +1620,7 @@ fn fs_above(in: VertexOutput) -> vec4f {
     let mirrors = 1.0 - crust;
     let fresnel = water_fresnel(normal, view_dir, alpha) * water_shore_factor(path, vol) * mirrors;
     var color   = mix(through_water, reflected, fresnel)
-                + mirrors * suns.glare;
+                + mirrors * (1.0 - hangs) * suns.glare;
 
     // ── Foam ─────────────────────────────────────────────────────────────────
     let local_lighting = water_local_lighting(
@@ -1639,8 +1672,8 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let light_dir = normalize(vol.sun_direction.xyz);
     let ior_water = max(vol.sim_params.x, 1.0);
 
-    let sea       = water_sea(in.surface_xz);
-    let normal    = -water_total_normal_fragment(in.surface_xz, sea);
+    let sea       = water_sea_seen(in.surface_xz);
+    let normal    = -water_total_normal_fragment(in.surface_xz, sea, in.cell_size);
     let view_dir  = normalize(in.world_pos - cameras[helio_view].position_near.xyz);
 
     let cascade_damp = sea.damp;
@@ -1648,7 +1681,7 @@ fn fs_under(in: VertexOutput) -> vec4f {
     let normal_dx = dpdx(normal);
     let normal_dy = dpdy(normal);
     let geometric_variance = min(0.25 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18);
-    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y
+    let alpha = sqrt(max(0.02 * 0.02 + slope_variance.x + slope_variance.y + sea.wave.unseen.x
         + water_unresolved_variance(in.wave_variance) * cascade_damp.z * cascade_damp.z + geometric_variance, 1e-4));
 
     let escape = water_escape(normal, view_dir, alpha, ior_water / IOR_AIR);
@@ -1733,12 +1766,16 @@ fn water_shows(in: VertexOutput, front: bool) -> bool {
     }
     let eye = water_at(cam);
     var cam_above = eye.y > 0.0 || !water_contains(eye);
-    if !mesh && abs(eye.y) < 24.0 {
-        cam_above = eye.y > water_surface_at(eye.xz);
+    if !mesh && abs(eye.y) < WATER_EYE_NEAR {
+        // The frame's own view has one eye, so its surface was found once. Each
+        // sight line through a portal comes in at a place of its own.
+        var surface = in.eye_surface;
+        if helio_view != 0u { surface = water_surface_for_eye(eye.xz, eye.y, 4u); }
+        cam_above = eye.y > surface;
     }
     cam_above |= water_is_dry(eye);
     // Folded crests flip triangles: drop faces that cannot face the camera's
-    // side (the top face is the front face).
+    // side (the top face is the front face, under a lip too).
     if !mesh && cam_above != front { discard; }
     return mesh || cam_above;
 }

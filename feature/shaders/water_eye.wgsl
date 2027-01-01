@@ -36,7 +36,7 @@ fn water_eye(eye: vec3f) -> WaterEye {
         if !water_contains(at) || water_is_dry(at) { continue; }
         // Against the displaced surface, not the water at rest: the test would
         // be wrong precisely when the eye is at the waterline.
-        let surface = water_surface_at(at.xz);
+        let surface = water_surface_for_eye(at.xz, at.y, 4u);
         let submersion = smoothstep(-SUBMERGE_BLEND, SUBMERGE_BLEND, surface - at.y);
         if submersion > 0.0 { return WaterEye(i, submersion, surface); }
     }

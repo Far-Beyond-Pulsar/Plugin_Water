@@ -3,6 +3,7 @@
 //!use water_place
 //!use water_change
 //!use water_pick
+//!use water_surf
 //!use water_shore_surface
 //!use water_eye
 //!use frame_sky

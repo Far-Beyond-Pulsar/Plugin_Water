@@ -55,8 +55,11 @@ pub const WATER_CONTROL: helio_core::graph::ports::Contract<
     "helio.water.control",
 );
 pub mod shoreline;
+mod spray;
+mod spray_pass;
 pub mod surf;
 pub mod transmission;
+mod wet;
 pub use beds::{BedMap, WaterBed, WATER_BEDS};
 pub use changes::{ChangedWater, CHANGED_WATERS, WATER_CHANGE_SNIPPET};
 pub use components::WaterVolumeRow;
@@ -69,8 +72,10 @@ pub use places::{
 };
 pub use reactivity::WaterReactivityPass;
 pub use shoreline::{WaterShoreMap, SHORE_MAP_SIZE};
-pub use surf::Breakers;
+pub use spray_pass::WaterSprayPass;
+pub use surf::{Breakers, SURF_MAPS};
 pub use transmission::WaterTransmissionPass;
+pub use wet::WetShorePass;
 
 /// Simple fullscreen blit: copies a texture to the render target as-is.
 const BLIT_WGSL: &str = "
@@ -425,16 +430,17 @@ pub struct WaterSimPass {
     pub(crate) shafts_bg: helio_core::CachedBindGroup,
 
     /// Shore-breaker spray and bounded impact-crown droplets.
-    pub(crate) spray_bgl: wgpu::BindGroupLayout,
-    pub(crate) spray_breaker_pipeline: helio_core::shader::DeferredRender,
-    pub(crate) spray_impact_pipeline: helio_core::shader::DeferredRender,
-    pub(crate) spray_bg: helio_core::CachedBindGroup,
     pub(crate) spray_impacts_buf: wgpu::Buffer,
     pub(crate) spray_params_buf: wgpu::Buffer,
     pub(crate) spray_emitters_buf: wgpu::Buffer,
     pub(crate) spray_emitters_pending: Vec<[f32; 4]>,
     pub(crate) spray_emitters_dirty: bool,
     pub(crate) spray_live_emitter_count: u32,
+    /// The emitters of round waters in the buffer, where each water's begin, and
+    /// those round the eye.
+    spray_places: Vec<std::sync::Arc<spray::SprayPlaces>>,
+    spray_waters: [u32; beds::MOST_BEDS],
+    spray_near: Vec<std::ops::Range<u32>>,
     pub(crate) spray_settings: WaterSpraySettings,
     /// The near caustic tile's side in texels (the deep one's is half).
     pub(crate) caustics_size: u32,
@@ -442,9 +448,9 @@ pub struct WaterSimPass {
     pub(crate) spray_live_impact_count: u32,
 }
 
-/// Controls the water spray port. Breaker spray is active only when an
-/// authored [`WaterShoreMap`] is installed. The default grid evaluates 128²
-/// candidate emitters; each is culled in the vertex shader before rasterization.
+/// Controls the water's spray. Breakers throw it where there are any: over an
+/// authored [`WaterShoreMap`], and on the shores of round water ([`Breakers`]).
+/// Each emitter is culled in the vertex shader before rasterization.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaterSpraySettings {
     pub enabled: bool,
@@ -454,8 +460,9 @@ pub struct WaterSpraySettings {
     pub size: f32,
     /// Maximum camera distance for breaker emitters in metres.
     pub max_distance: f32,
-    /// Requested valid surf-zone emitter count, clamped to 0..150,000.
-    /// Device buffer limits can reduce the effective count.
+    /// Requested valid surf-zone emitter count of the authored map, clamped to
+    /// 0..150,000. Device buffer limits can reduce the effective count. Round
+    /// water has the same share of its own.
     pub emitter_count: u32,
 }
 
@@ -493,6 +500,10 @@ pub(crate) struct GpuWaterSprayParams {
     pub(crate) size: f32,
     pub(crate) max_distance: f32,
     pub(crate) emitter_count: u32,
+    /// The first emitter of each water that the breakers' maps tell of.
+    pub(crate) waters: [u32; beds::MOST_BEDS],
+    /// The share of the emitters of those that throw any.
+    pub(crate) share: [f32; 4],
 }
 
 /// Pack shore-zone candidates using Ultra-Water's valid emitter bounds. The
@@ -564,7 +575,6 @@ impl WaterSimPass {
             .map(|map| pack_shore_spray_emitters(map, self.spray_settings.emitter_count))
             .unwrap_or_default();
         self.spray_emitters_dirty = true;
-        self.spray_bg.clear();
         self.shore_map = map;
         self.shore_map_dirty = self.shore_map.is_some();
         self.render_bg.clear();
@@ -619,7 +629,89 @@ impl WaterSimPass {
                 .unwrap_or_default();
             self.spray_emitters_dirty = true;
         }
-        self.spray_bg.clear();
+    }
+
+    /// The emitters in the buffer: those of the authored map and of round waters.
+    fn spray_emitters(&self) -> u32 {
+        let round = self.spray_places.iter().map(|its| its.places.len() as u32);
+        self.spray_live_emitter_count + round.sum::<u32>()
+    }
+
+    /// Fills the emitters' buffer where one of its parts is new, and finds which
+    /// of round waters lie round `eye`.
+    fn send_spray_emitters(&mut self, ctx: &PrepareContext, eye: glam::DVec3) {
+        let reach = f64::from(self.spray_settings.max_distance);
+        let round: Vec<_> = self.surf.spray(eye, reach).collect();
+        let same = round.len() == self.spray_places.len()
+            && std::iter::zip(&round, &self.spray_places)
+                .all(|((its, _), had)| std::sync::Arc::ptr_eq(its, had));
+        let limits = ctx.device.limits();
+        let most = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let most = (most / WATER_SPRAY_EMITTER_STRIDE) as usize;
+        let authored = self.spray_emitters_pending.len().min(most);
+        if self.spray_emitters_dirty || !same {
+            let mut packed = self.spray_emitters_pending[..authored].to_vec();
+            for (its, _) in &round {
+                packed.extend_from_slice(&its.places);
+            }
+            packed.truncate(most);
+            if packed.is_empty() {
+                packed.push([0.0; 4]);
+            }
+            self.spray_emitters_buf =
+                ctx.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Packed Water Breaker Emitters"),
+                        contents: bytemuck::cast_slice(&packed),
+                        usage: wgpu::BufferUsages::STORAGE,
+                    });
+            self.spray_emitters_dirty = false;
+        }
+        let mut begins = authored as u32;
+        self.spray_live_emitter_count = begins;
+        self.spray_waters = [u32::MAX; beds::MOST_BEDS];
+        self.spray_near.clear();
+        for ((its, near), first) in round.iter().zip(&mut self.spray_waters) {
+            *first = begins;
+            let near = near
+                .iter()
+                .map(|near| near.start + begins..near.end + begins);
+            self.spray_near.extend(near);
+            begins += its.places.len() as u32;
+        }
+        self.spray_places = round.into_iter().map(|(its, _)| its.clone()).collect();
+    }
+
+    /// What [`spray_pass::WaterSprayPass`] draws this frame.
+    fn spray(&self) -> spray_pass::WaterSpray {
+        let mut breakers = Vec::new();
+        let mut impacts = 0;
+        if self.spray_settings.enabled {
+            breakers.push(0..self.spray_live_emitter_count);
+            // Where none of the surface can show, nor do the breakers.
+            if self.reach.surface {
+                breakers.extend(self.spray_near.iter().cloned());
+            }
+            breakers.retain(|some| !some.is_empty());
+            impacts = self.spray_live_impact_count;
+        }
+        spray_pass::WaterSpray {
+            breakers,
+            impacts,
+            emitter_rows: self.spray_emitters_buf.clone(),
+            eye_surfaces: self.surface_draws.eye_surfaces().clone(),
+            impact_rows: self.spray_impacts_buf.clone(),
+            params: self.spray_params_buf.clone(),
+            shore_params: self.shore_params.clone(),
+            shore: self.shore_texture.view().clone(),
+            beds: self.beds.view().clone(),
+            displacement: self.ocean_fft.displacement_view().clone(),
+            no_sky_frame: self.fallback_atmosphere.clone(),
+            no_sky_view: self.fallback_sky_view.clone(),
+            sampler: self.output_sampler.clone(),
+        }
     }
 
     /// Number of valid shore emitters currently bound for rendering, after
@@ -698,7 +790,6 @@ impl WaterSimPass {
         self._shafts_scratch_tex = shafts_tex;
         self.shafts_view = shafts_view;
         self.shafts_bg.clear();
-        self.spray_bg.clear();
 
         self.viewport_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Water Viewport"),
@@ -760,6 +851,10 @@ impl RenderPass for WaterSimPass {
         ports.publish_buffer(self.io.shore_params, &self.shore_params);
         ports.publish_view(self.io.changes, self.changes.view());
         ports.publish_buffer(self.io.places, self.places.buffer());
+        // (A graph publishes once before its first frame, with no content yet.)
+        if self.content_allocated {
+            ports.publish(self.io.spray, self.spray());
+        }
     }
 
     /// Surface reflections march the min-depth pyramid, but only on frames
@@ -837,10 +932,14 @@ impl RenderPass for WaterSimPass {
         let beds = ctx.try_value(self.io.beds);
         let beds = beds.as_deref().map_or(&[][..], |beds| &beds[..]);
         let seconds = ctx.time_delta.max(0.0);
+        // An authored shore map tells of every flat water's breakers.
+        let is_round = |bed: &&WaterBed| rounds.iter().any(|round| round.row == bed.row);
+        let is_told = |bed: &&WaterBed| self.shore_map.is_none() || is_round(bed);
+        let coasts: Vec<WaterBed> = beds.iter().filter(is_told).cloned().collect();
         let (surf, is_new) = self.surf.prepare(
             (ctx.device, ctx.queue),
             &mut self.shore_texture,
-            beds,
+            &coasts,
             (ctx.world_origin, from.eye),
             seconds,
         );
@@ -937,31 +1036,7 @@ impl RenderPass for WaterSimPass {
         };
         self.ocean_fft
             .prepare(ctx.queue, ctx.time_delta.max(0.0), ocean_read && ocean_due);
-        if self.spray_emitters_dirty {
-            let limits = ctx.device.limits();
-            let binding_limit = limits
-                .max_storage_buffer_binding_size
-                .min(limits.max_buffer_size);
-            let capacity = (binding_limit / WATER_SPRAY_EMITTER_STRIDE) as usize;
-            let count = self.spray_emitters_pending.len().min(capacity);
-            let packed = &self.spray_emitters_pending[..count];
-            let dummy = [[0.0f32; 4]; 1];
-            let contents = if packed.is_empty() {
-                bytemuck::cast_slice(&dummy)
-            } else {
-                bytemuck::cast_slice(packed)
-            };
-            self.spray_emitters_buf =
-                ctx.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Packed Water Breaker Emitters"),
-                        contents,
-                        usage: wgpu::BufferUsages::STORAGE,
-                    });
-            self.spray_live_emitter_count = count as u32;
-            self.spray_emitters_dirty = false;
-            self.spray_bg.clear();
-        }
+        self.send_spray_emitters(ctx, from.eye);
         let spray_dt = ctx.time_delta.max(0.0);
         for impact in &mut self.spray_impacts {
             impact.age += spray_dt;
@@ -990,7 +1065,9 @@ impl RenderPass for WaterSimPass {
                 amount: if spray.enabled { spray.amount } else { 0.0 },
                 size: spray.size,
                 max_distance: spray.max_distance,
-                emitter_count: self.spray_live_emitter_count,
+                emitter_count: self.spray_emitters(),
+                waters: self.spray_waters,
+                share: [spray.emitter_count as f32 / MAX_WATER_SPRAY_EMITTERS as f32; 4],
             }),
         );
         let (center, extent, enabled) = if let Some(map) = self.shore_map.as_ref() {
@@ -1012,16 +1089,6 @@ impl RenderPass for WaterSimPass {
         } else {
             ([0.0; 2], [1.0; 2], 0.0f32)
         };
-        let center_eye = self.shore_map.as_ref().map_or([0.0; 2], |map| {
-            [
-                (map.center_xz[0]
-                    - ctx.world_origin.x
-                    - f64::from(ctx.camera_data.position_near[0])) as f32,
-                (map.center_xz[1]
-                    - ctx.world_origin.z
-                    - f64::from(ctx.camera_data.position_near[2])) as f32,
-            ]
-        });
         let shore_params = [
             center[0],
             center[1],
@@ -1029,11 +1096,8 @@ impl RenderPass for WaterSimPass {
             extent[1],
             enabled,
             self.ocean_fft.time(),
-            // Terrain hit positions are eye-relative, while surface shading
-            // uses frame-relative coordinates. This spare pair carries the
-            // same map center relative to the current eye for terrain swash.
-            center_eye[0],
-            center_eye[1],
+            0.0,
+            0.0,
         ];
         ctx.write_buffer(&self.shore_params, 0, bytemuck::cast_slice(&shore_params));
         Ok(())
@@ -1260,14 +1324,12 @@ impl RenderPass for WaterSimPass {
 
         // Everything below is screen-space and only reproduces `pre_aa` when
         // the frame can show no water: no live volume, or none of its surface,
-        // medium or spray in reach of this view (`reach`). Skip it rather than
+        // medium in reach of this view (`reach`). Skip it rather than
         // copying the full-resolution image. The simulation above is
         // fixed-size and keeps running so its state is unchanged when water
         // comes into view.
-        let spray_draws = self.spray_settings.enabled
-            && (self.spray_live_emitter_count > 0 || self.spray_live_impact_count > 0);
-        self.screen_active = water_volumes_buf.is_some()
-            && (self.reach.surface || self.reach.underwater || spray_draws);
+        self.screen_active =
+            water_volumes_buf.is_some() && (self.reach.surface || self.reach.underwater);
         if !self.screen_active {
             // `WaterReactivityPass` still reads the surface depth: empty it
             // once after the last frame that drew into it.
@@ -1692,12 +1754,24 @@ impl RenderPass for WaterSimPass {
                 {
                     let mut cmds = ctx.graphics_cmds();
                     ctx.begin_gpu_scope(&mut cmds, "Water: surface");
-                    if self.reach.surface {
+                    // (The breakers' spray reads the surface over the eye too.)
+                    let spray = self.spray_settings.enabled && self.spray_live_emitter_count > 0;
+                    if self.reach.surface || spray {
+                        use wgpu::BindingResource::{Sampler, TextureView};
+                        let waves = [
+                            (5, TextureView(self.ocean_fft.displacement_view())),
+                            (6, Sampler(&self.output_sampler)),
+                            (7, TextureView(self.changes.view())),
+                            (15, TextureView(self.shore_texture.view())),
+                            (16, self.shore_params.as_entire_binding()),
+                            (26, TextureView(self.beds.view())),
+                        ];
                         self.surface_draws.encode(
                             ctx.device,
                             &mut cmds,
                             vols_buf,
                             self.places.buffer(),
+                            waves,
                         );
                     }
                     let queries = self.reach.surface.then(|| self.seen.queries()).flatten();
@@ -1743,114 +1817,6 @@ impl RenderPass for WaterSimPass {
                     drop(pass);
                     self.seen.ask(ctx.device, &mut cmds);
                     ctx.end_gpu_scope(&mut cmds, "Water: surface");
-                }
-
-                // Shore-breaker puffs and bounded user-submitted impact
-                // crowns share the ocean depth test and blend over the
-                // completed water surface. Their source events are already
-                // rebased and aged in prepare().
-                if self.spray_settings.enabled {
-                    let spray_bg = self
-                        .spray_bg
-                        .get_or_create(
-                            ctx.device,
-                            &wgpu::BindGroupDescriptor {
-                                label: Some("Water Spray BG"),
-                                layout: &self.spray_bgl,
-                                entries: &[
-                                    wgpu::BindGroupEntry {
-                                        binding: 0,
-                                        resource: ctx.camera.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: self.spray_emitters_buf.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 2,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            self.shore_texture.view(),
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 3,
-                                        resource: self.shore_params.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 4,
-                                        resource: self.spray_impacts_buf.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 5,
-                                        resource: vols_buf.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 6,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            self.ocean_fft.displacement_view(),
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 7,
-                                        resource: wgpu::BindingResource::Sampler(
-                                            &self.output_sampler,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 8,
-                                        resource: self.places.buffer().as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 9,
-                                        resource: self.spray_params_buf.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 10,
-                                        resource: wgpu::BindingResource::TextureView(depth_view),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 11,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            self.changes.view(),
-                                        ),
-                                    },
-                                ],
-                            },
-                        )
-                        .clone();
-                    let attachments = [Some(wgpu::RenderPassColorAttachment {
-                        view: water_output_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })];
-                    let depth_attachment = wgpu::RenderPassDepthStencilAttachment {
-                        view: depth_view,
-                        depth_ops: None,
-                        stencil_ops: None,
-                    };
-                    let mut spray_cmds = ctx.graphics_cmds();
-                    let mut spray_pass =
-                        spray_cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Water Breaker and Impact Spray"),
-                            color_attachments: &attachments,
-                            depth_stencil_attachment: Some(depth_attachment),
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                    spray_pass.set_bind_group(0, &spray_bg, &[]);
-                    if self.spray_live_emitter_count > 0 {
-                        spray_pass.set_pipeline(&self.spray_breaker_pipeline);
-                        spray_pass.draw(0..6, 0..self.spray_live_emitter_count);
-                    }
-                    if self.spray_live_impact_count > 0 {
-                        spray_pass.set_pipeline(&self.spray_impact_pipeline);
-                        spray_pass.draw(0..6, 0..self.spray_live_impact_count * 64);
-                    }
                 }
 
                 // 3. What is seen from under water. The eye may be in a volume
@@ -2109,6 +2075,8 @@ impl RenderPass for WaterSimPass {
 #[cfg(test)]
 mod wind_on_water_tests;
 
+#[cfg(test)]
+mod curl_tests;
 #[cfg(test)]
 mod refraction_tests;
 
