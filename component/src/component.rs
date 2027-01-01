@@ -256,7 +256,8 @@ pub struct WaterVolumeComponent {
 
     // ── Underwater ──────────────────────────────────────────────────────
     /// What the water scatters in every metre of it (1/m): the higher, the
-    /// sooner what is seen through it fades into the water's own colour.
+    /// sooner what is seen through it fades into the water's own colour, and
+    /// above 0.03 the brighter that colour is.
     #[property(min = 0.0, max = 1.0, step = 0.001, category = "Underwater")]
     pub fog_density: f32,
     #[property(min = 0.0, max = 10.0, step = 0.05, category = "Underwater")]
