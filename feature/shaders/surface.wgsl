@@ -357,7 +357,7 @@ fn water_caustics(scene_pos: vec3f, vol: WaterVolume, screen_uv: vec2f) -> vec3f
 
 /// Beer-Lambert transmittance over a path.
 fn water_transmittance(path: f32, vol: WaterVolume) -> vec3f {
-    return exp(-max(vol.extinction.rgb, vec3f(1e-4)) * path);
+    return exp(-water_body_extinction(vol) * path);
 }
 
 /// Ultra-Water's roughness-aware Fresnel (Lagarde): unresolved slope variance
@@ -1591,14 +1591,15 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // ── Medium ───────────────────────────────────────────────────────────────
     let transmittance = water_transmittance(path, vol);
     let crust         = water_crust(vol, pattern_xz, in.flow, footprint);
-    let own_light     = water_own_light(vol, max(vol.extinction.rgb, vec3f(1e-4))) * (1.0 - crust);
+    let own_light     = water_own_light(vol, water_body_extinction(vol)) * (1.0 - crust);
     // (A mesh surface has no rest height to rise above: no crests.)
     let crest = select(max(water_at(in.world_pos).y, 0.0), 0.0, water_volume_is_mesh(vol));
     let suns  = water_suns(in.world_pos, normal, view_dir, light_dir, alpha, foam_look, crest,
         pattern_xz, footprint, false);
     // Ultra-Water weights the medium colour by ambient sky radiance and direct
     // sunlight.
-    let inscatter     = vol.water_color.rgb * (water_sky_ambient(light_dir) + suns.in_water) + own_light;
+    let inscatter     = vol.water_color.rgb * water_murk(vol)
+        * (water_sky_ambient(light_dir) + suns.in_water) + own_light;
     let sss = vol.water_color.rgb * suns.crests;
     let body = (inscatter * (1.0 - 0.6 * hangs) + sss * (1.0 - 0.5 * hangs)) * (1.0 - transmittance);
     let through_water = refracted * transmittance * (1.0 - hangs) + body;

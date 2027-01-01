@@ -70,7 +70,7 @@ fn water_sky_ambient(sun_dir: vec3f) -> vec3f {
 /// up to the light, and the light it gives by itself. `climb` is the ray's
 /// share upwards.
 fn water_glow(vol: WaterVolume, sun_dir: vec3f, climb: f32, depth: f32) -> vec3f {
-    return vol.water_color.rgb
+    return vol.water_color.rgb * water_murk(vol)
         * (water_sky_ambient(sun_dir)
             + water_sun_radiance(sun_dir) * max(dot(sun_dir, water_up_here), 0.0))
         * exp(-max(vol.extinction.rgb, vec3f(1e-4)) * depth * 0.5)
