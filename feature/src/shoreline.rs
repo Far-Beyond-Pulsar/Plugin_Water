@@ -3,6 +3,7 @@
 //! A map is baked from the heights the caller gives, never inferred from water
 //! volume bounds. Water names no terrain (the voxel terrain's heights are
 //! `helio_pass_voxel_planet::ground_height`).
+use helio_core::graph::ports::{Buffer, Contract, Extent, Layout, Texture, TextureType};
 use rayon::prelude::*;
 
 pub const SHORE_MAP_SIZE: u32 = 512;
@@ -117,13 +118,12 @@ fn fields(elevation: &[f32], dx: f32, dz: f32) -> (Vec<[f32; 4]>, Vec<[f32; 4]>)
     (shore, travel)
 }
 
-/// [`crate::surf::Breakers::fields`] for a map of `side` x `side` depths, `cell`
-/// metres apart.
-pub(crate) fn breakers(depths: &[f32], side: usize, cell: f32) -> Vec<[f32; 4]> {
+/// The ground's elevation above the water at the points of the fields, from a map
+/// of `side` x `side` depths.
+pub(crate) fn finer(depths: &[f32], side: usize) -> Vec<f32> {
     let finer = N / side;
-    let dx = cell / finer as f32;
     let last = side - 1;
-    let elevation: Vec<f32> = (0..COUNT)
+    (0..COUNT)
         .map(|index| {
             let along = [index % N, index / N].map(|at| {
                 let at = ((at as f32 + 0.5) / finer as f32 - 0.5).clamp(0.0, last as f32);
@@ -138,8 +138,13 @@ pub(crate) fn breakers(depths: &[f32], side: usize, cell: f32) -> Vec<[f32; 4]> 
             let (a, b) = (row(y), row(y + 1));
             -(a + (b - a) * fy)
         })
-        .collect();
-    let (shore, travel) = fields(&elevation, dx, dx);
+        .collect()
+}
+
+/// [`crate::surf::Breakers::fields`] over ground of this `elevation`, its points
+/// `dx` metres apart.
+pub(crate) fn breakers(elevation: &[f32], dx: f32) -> Vec<[f32; 4]> {
+    let (shore, travel) = fields(elevation, dx, dx);
     (0..COUNT)
         .map(|index| {
             let ([height, coast, gx, gz], [time, x, z, shoal]) = (shore[index], travel[index]);
@@ -167,6 +172,24 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+/// The fields of the breakers, for the pass that wets the ground by them
+/// ([`crate::wet`]).
+pub(crate) const SHORE_FIELDS: Contract<Texture> = {
+    let mut ty = TextureType::internal(wgpu::TextureFormat::Rgba32Float);
+    ty.extent = Extent::Owned("water_shore_fields");
+    ty.dim = wgpu::TextureViewDimension::D2Array;
+    Contract::texture("water_shore_fields", ty)
+};
+/// Where the authored of [`SHORE_FIELDS`] lie (`ShoreParams` in
+/// `water_surf.wgsl`).
+pub(crate) const SHORE_PARAMS: Contract<Buffer> = Contract::buffer(
+    "water_shore_params",
+    Layout {
+        id: "helio.water.shore_params",
+        stride: 32,
+    },
+);
 
 /// The layers of [`ShoreTexture`] that an authored map has: `shore` and `travel`.
 pub(crate) const AUTHORED_LAYERS: u32 = 2;

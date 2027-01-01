@@ -16,7 +16,7 @@ use crate::debug_views::{
     legend, WATER_BOUNDS_VIEW, WATER_DEPTH_VIEW, WATER_FLOW_VIEW, WATER_WAVES_VIEW,
 };
 use crate::places::{Extent, From, RoundWater, Shores, WaterPlaces};
-use crate::shoreline::{ShoreTexture, AUTHORED_LAYERS};
+use crate::shoreline::{ShoreTexture, WaterShoreMap, AUTHORED_LAYERS};
 use crate::surf::{Breakers, GpuClock, Surf};
 use crate::{GpuWaterVolume, MAX_SIM_VOLUMES};
 
@@ -42,6 +42,19 @@ fn fs_probe(in: VertexOutput) -> @location(0) vec4f {
 }
 
 @fragment
+fn fs_probe_under(in: VertexOutput) -> @location(0) vec4f {
+    water_take(volumes[in.vol_index]);
+    water_up_here = water_up(in.world_pos);
+    // (`water_face` is the upper side.)
+    let face = -water_face(in.world_pos);
+    let wave = water_sea(in.surface_xz).wave;
+    let told = shore_curl_slope(wave, in.cell_size, wave.slope);
+    if told.z >= 0.0 { discard; }
+    let normal = water_turn(in.surface_xz) * normalize(vec3f(-told.x, told.z, -told.y));
+    return vec4f(f32(in.vol_index) + 1.0, in.world_pos.y, dot(face, normal), dot(normal, water_up_here));
+}
+
+@fragment
 fn fs_probe_mesh(in: VertexOutput) -> @location(0) vec4f {
     water_take(volumes[in.vol_index]);
     water_up_here = water_up(in.world_pos);
@@ -63,8 +76,41 @@ fn fs_probe_beach(in: VertexOutput) -> @location(0) vec4f {
 @fragment
 fn fs_probe_slope(in: VertexOutput) -> @location(0) vec4f {
     water_take(volumes[in.vol_index]);
-    let normal = water_total_normal_fragment(in.surface_xz, water_sea(in.surface_xz));
+    let normal = water_total_normal_fragment(in.surface_xz, water_sea(in.surface_xz), in.cell_size);
     return vec4f(in.surface_xz, -normal.xz / normal.y);
+}
+"#;
+
+/// The middles of the spray's droplets: how near its very middle a pixel is (1 on
+/// it), how far each is before the eye, how white it is, and by which light.
+const SPRAY_PROBE: &str = r#"
+@fragment
+fn fs_probe_spray(in: VertexOutput) -> @location(0) vec4f {
+    let off = length(in.uv);
+    if in.alpha <= 0.02 || off > 0.2 { discard; }
+    return vec4f(1.0 - off, in.view_z, in.alpha, in.light.y);
+}
+"#;
+
+/// How much of each pixel the spray hides.
+const SPRAY_COVER_PROBE: &str = r#"
+@fragment
+fn fs_probe_cover(in: VertexOutput) -> @location(0) vec4f {
+    return vec4f(spray_covers(in));
+}
+"#;
+
+/// The ground of `waves_break` from above, four pixels a metre,
+/// as [`crate::wet`] wets it: its film, foam, damp and shine. The first row of
+/// pixels is 56 m ahead of the eye.
+const WET_PROBE: &str = r#"
+@fragment
+fn fs_probe_wet(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+    let xz = vec2f((pixel.x - 128.0) * 0.25, -56.0 - pixel.y * 0.25);
+    water_take(volumes[0]);
+    let rest = -0.5 * water.curve * dot(xz, xz);
+    let wet = wet_at(vec3f(xz.x, rest - (xz.y + 60.0) / 20.0, xz.y), 1.0);
+    return vec4f(wet.film, wet.foam, wet.damp, wet.shine);
 }
 "#;
 
@@ -78,6 +124,16 @@ enum Draw<'a> {
     /// height, how far the triangle's normal is from the one its vertices
     /// tell, and how much it falls.
     Mesh(&'a [SurfaceVertex], &'a [u32]),
+    /// As [`Draw::Written`], but only what faces down: water under a lip. A
+    /// pixel shows the row + 1, the height, how near the triangle's normal is to
+    /// the one that is told (the cosine), and how far up that points.
+    Under,
+    /// The spray of the breakers, by [`SPRAY_PROBE`].
+    Spray,
+    /// That of the authored map of `Told::shore`, by [`SPRAY_COVER_PROBE`].
+    SprayCover,
+    /// The wet ground, by [`WET_PROBE`].
+    Wet,
     /// Flat surfaces in a debug view (`debug_views.rs`), over ground that is
     /// `GROUND` metres ahead of the camera everywhere.
     View(u32),
@@ -243,6 +299,8 @@ struct Told<'a> {
     rough: bool,
     /// Where they are seen from, if not from `EYE`.
     eye: Option<Vec3>,
+    /// The authored shore, and the time of its waves.
+    shore: Option<(&'a WaterShoreMap, f32)>,
 }
 
 fn done(changed: &[ChangedWater]) -> Told<'_> {
@@ -262,9 +320,22 @@ fn render_told(
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     let device = &gpu.device;
     let seen_from = told.eye.unwrap_or(EYE);
-    let (surface, snippets) =
+    let (surface, mut snippets) =
         crate::sun_reach::SunReach::maps(device).surface_shader(device, false);
-    let source = format!("{surface}\n{PROBE}");
+    snippets.push(crate::WATER_PICK_SNIPPET);
+    snippets.push(helio_frame_api::media::SNIPPET);
+    if matches!(what, Draw::Wet) {
+        snippets = crate::wet::SNIPPETS.to_vec();
+    }
+    let source = match what {
+        Draw::Wet => format!("{}\n{WET_PROBE}", include_str!("../shaders/wet_shore.wgsl")),
+        Draw::Spray => format!("{}\n{SPRAY_PROBE}", include_str!("../shaders/spray.wgsl")),
+        Draw::SprayCover => format!(
+            "{}\n{SPRAY_COVER_PROBE}",
+            include_str!("../shaders/spray.wgsl")
+        ),
+        _ => format!("{surface}\n{PROBE}"),
+    };
     let shader = helio_core::shader::module_with(device, "Water surface probe", &source, &snippets);
     let (grid, mesh) = (super::vertex_buffers(), super::mesh_vertex_buffers());
     let (vertex_stage, probe, buffers) = match what {
@@ -272,6 +343,10 @@ fn render_told(
         Draw::View(_) => ("vs_main", "fs_view", &grid[..]),
         Draw::Beach => ("vs_main", "fs_probe_beach", &grid[..]),
         Draw::Slope => ("vs_main", "fs_probe_slope", &grid[..]),
+        Draw::Under => ("vs_main", "fs_probe_under", &grid[..]),
+        Draw::Spray => ("vs_breaker", "fs_probe_spray", &[][..]),
+        Draw::SprayCover => ("vs_breaker", "fs_probe_cover", &[][..]),
+        Draw::Wet => ("vs_main", "fs_probe_wet", &[][..]),
         _ => ("vs_main", "fs_probe", &grid[..]),
     };
     let constants = match what {
@@ -300,7 +375,10 @@ fn render_told(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
-            depth_compare: Some(helio_core::depth::NEARER),
+            depth_compare: Some(match what {
+                Draw::Wet => wgpu::CompareFunction::Always,
+                _ => helio_core::depth::NEARER,
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -369,7 +447,16 @@ fn render_told(
         },
     );
     let places = places.buffer();
-    let shore_params = storage(&[0u8; 32]);
+    let mut shore_words = [0.0f32; 8];
+    if let Some((map, seconds)) = told.shore {
+        shore.send(&gpu.queue, 0, &map.shore);
+        shore.send(&gpu.queue, 1, &map.travel);
+        // Its middle and size, then full breakers and their time.
+        let [x, z] = map.center_xz.map(|at| at as f32);
+        let [wide, deep] = map.extent_xz;
+        shore_words = [x, z, wide, deep, 1.0, seconds, 0.0, 0.0];
+    }
+    let shore_params = storage(bytemuck::cast_slice(&shore_words));
     let view_of = |layers| {
         let texture = texture(
             device,
@@ -490,6 +577,52 @@ fn render_told(
             view(26, beds.view()),
         ],
     };
+    // The spray of the first water, all that is within 350 m of the eye.
+    let spray = surf.spray(eye, 350.0).next();
+    let (droplets, near) = spray.map_or((vec![[0.0; 4]], Vec::new()), |(its, near)| {
+        (its.places.clone(), near)
+    });
+    let authored = told
+        .shore
+        .map(|(map, _)| crate::pack_shore_spray_emitters(map, crate::MAX_WATER_SPRAY_EMITTERS));
+    let (droplets, near, size_of, first) = match authored {
+        Some(droplets) => {
+            let near = vec![0..droplets.len() as u32];
+            (droplets, near, 1.0, u32::MAX)
+        }
+        None => (droplets, near, 0.2, 0),
+    };
+    let params = crate::GpuWaterSprayParams {
+        amount: 1.0,
+        size: size_of,
+        max_distance: 350.0,
+        emitter_count: droplets.len() as u32,
+        waters: [first, u32::MAX, u32::MAX, u32::MAX],
+        share: [1.0; 4],
+    };
+    let droplets = storage(bytemuck::cast_slice(&droplets));
+    let params = storage(bytemuck::bytes_of(&params));
+    let no_sky = storage(&[0; 4096]);
+    let sky_view = texture(
+        device,
+        4,
+        1,
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let sky_view = sky_view.create_view(&Default::default());
+    let no_medium = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d::default(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let no_medium = no_medium.create_view(&Default::default());
     let size = SIZE as f32;
     let viewport = storage(bytemuck::cast_slice(&[size, size, 1.0 / size, 1.0 / size]));
     let ground = texture(
@@ -519,14 +652,51 @@ fn render_told(
         // (Only these ask for the capture.)
         .filter(|entry| entry.binding != 19 || matches!(what, Draw::Written | Draw::WholeGrid))
         .collect();
+    let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
+    let entries = match what {
+        Draw::Spray | Draw::SprayCover => vec![
+            buffer(0, &cameras),
+            buffer(1, &droplets),
+            buffer(2, &draws.eye_surfaces),
+            buffer(5, &volumes),
+            view(6, &displacement),
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+            buffer(8, places),
+            buffer(9, &params),
+            view(11, maps.view()),
+            view(13, &no_medium),
+            buffer(14, &no_sky),
+            view(15, shore.view()),
+            buffer(16, &shore_params),
+            buffer(20, &no_sky),
+            view(21, &sky_view),
+            view(26, beds.view()),
+        ]
+        .into_iter()
+        // What the spray softens into: the ground, `GROUND` metres ahead.
+        .chain(match what {
+            Draw::SprayCover => vec![view(10, &ground), view(12, &ground)],
+            _ => Vec::new(),
+        })
+        .collect(),
+        Draw::Wet => vec![
+            buffer(1, &volumes),
+            buffer(2, places),
+            view(15, shore.view()),
+            buffer(16, &shore_params),
+        ],
+        _ => [&both[..], &its_own, &of_view].concat(),
+    };
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[&both[..], &its_own, &of_view].concat(),
+        entries: &entries,
     });
 
     let (vertices, indices, index_count) = crate::make_top_grid(device);
-    let mut draws = SurfaceDraws::new(device, &crate::top_grid_radii());
     let planes = helio_core::depth::frustum_planes(camera.view_proj);
     let view = SurfaceDraws::view_of(0, &planes, seen_from.to_array(), 0.0);
     gpu.queue.write_buffer(
@@ -557,7 +727,16 @@ fn render_told(
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut commands = CommandRecorder::from_encoder(&mut encoder);
     maps.draw(device, &mut commands, &volumes, places);
-    draws.encode(device, &mut commands, &volumes, places);
+    use wgpu::BindingResource::{Sampler, TextureView};
+    let asked = [
+        (5, TextureView(&displacement)),
+        (6, Sampler(&sampler)),
+        (7, TextureView(maps.view())),
+        (15, TextureView(shore.view())),
+        (16, shore_params.as_entire_binding()),
+        (26, TextureView(beds.view())),
+    ];
+    draws.encode(device, &mut commands, &volumes, places, asked);
     drop(commands);
     encoder.copy_buffer_to_buffer(&draws.draws, 0, &written, 0, written.size());
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -600,15 +779,22 @@ fn render_told(
         pass.set_bind_group(0, &group, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_vertex_buffer(1, draws.rows.slice(..));
+        pass.set_vertex_buffer(2, draws.eye_surfaces.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         match what {
-            Draw::Written | Draw::View(_) | Draw::Beach | Draw::Slope => draws.draw(&mut pass),
+            Draw::Written | Draw::Under | Draw::View(_) | Draw::Beach | Draw::Slope => {
+                draws.draw(&mut pass)
+            }
             Draw::WholeGrid => {
                 for row in 0..rows.len() as u32 {
                     pass.draw_indexed(0..index_count, 0, row..row + 1);
                 }
             }
+            Draw::Wet => pass.draw(0..3, 0..1),
             Draw::Mesh(_, indices) => draws.draw_meshes(&mut pass, indices.len() as u32),
+            Draw::Spray | Draw::SprayCover => {
+                near.iter().for_each(|near| pass.draw(0..6, near.clone()))
+            }
         }
     }
     encoder.copy_texture_to_buffer(
@@ -780,6 +966,28 @@ fn on_the_scale(mode: u32, pixel: [f32; 4]) -> f32 {
     let place = places.min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
     assert!(off(&place) < 0.02, "{pixel:?} is no colour of {mode}");
     place
+}
+
+/// Near the water the waves over the eye say which side of them it is on, and
+/// the faces of that side are drawn. Level with a sea at rest that is raised or
+/// lowered past it, the side is the other one.
+#[test]
+fn the_waves_over_the_eye_say_which_side_it_is_on() {
+    let Some(gpu) = gpu() else { return };
+    let mut ocean = low();
+    ocean.shape[2] = 0.0;
+    ocean.wave_params[0] = 1.0;
+    for (height, high) in [(2.0, 0.0), (2.0, 4.0), (-2.0, 0.0), (-2.0, -4.0)] {
+        let told = Told {
+            high,
+            eye: Some(Vec3::new(0.0, height, 0.0)),
+            ..Told::default()
+        };
+        let view = Draw::View(WATER_WAVES_VIEW);
+        let (image, _) = render_told(&gpu, &[ocean], &[], told, 0.0, view);
+        let drawn = image.iter().filter(|pixel| pixel[3] > 0.0).count();
+        assert!(drawn > 0, "eye at {height} m, sea at {high} m");
+    }
 }
 
 /// The debug views tell what the water is, in the colours of their legends.
@@ -1261,11 +1469,11 @@ fn waves_calm_down_over_shallow_ground() {
     let beds = [
         WaterBed {
             row: 4,
-            maps: [None, None],
+            maps: [None, None, None],
         },
         WaterBed {
             row: 6,
-            maps: [None, Some(map.clone())],
+            maps: [None, None, Some(map.clone())],
         },
     ];
     const RADIUS: f64 = 2000.0;
@@ -1342,7 +1550,7 @@ fn foam_and_slopes_follow_a_beach() {
     };
     let beds = [WaterBed {
         row: 4,
-        maps: [Some(map), None],
+        maps: [Some(map), None, None],
     }];
     let slope = [0.2, -0.1];
     let draw = |what| {
@@ -1412,6 +1620,16 @@ fn foam_and_slopes_follow_a_beach() {
 /// the land and not onto it, and stay where they are as the map goes on.
 #[test]
 fn waves_break_on_a_round_shore() {
+    waves_break(true);
+}
+
+/// And on that of flat water that nobody gave a shore map.
+#[test]
+fn waves_break_on_a_flat_shore() {
+    waves_break(false);
+}
+
+fn waves_break(is_round: bool) {
     let Some(gpu) = gpu() else { return };
     let mut row = lake([-1.0e4, 1.0e4], [-1.0e4, 1.0e4], 0.0, 0.5);
     row.shape[2] = 0.0;
@@ -1431,29 +1649,32 @@ fn waves_break_on_a_round_shore() {
     };
     // The land begins 60 m ahead, and the water gets a metre deeper every 20 m
     // from there.
-    let bed = |first: [i64; 2]| {
+    let map = |cell: f64, first: [i64; 2]| {
         let depths: Vec<f32> = (0..SIDE * SIDE)
-            .map(|index| ((index / SIDE) as i64 + first[1]) as f64 * CELL)
+            .map(|index| (((index / SIDE) as i64 + first[1]) as f64 + 0.5) * cell)
             .map(|z| ((z + 60.0) / 20.0) as f32)
             .collect();
-        let map = BedMap {
+        BedMap {
             anchor: DVec3::ZERO,
-            at: first.map(|first| -first as f64),
-            ways: [DVec3::X, DVec3::Z].map(|way| way / CELL),
-            breakers: Breakers::of(&depths, CELL).map(|fields| Breakers {
-                fields,
-                begins: first.map(|first| first as f64 * CELL),
-                line: 0,
-            }),
+            at: first.map(|first| -first as f64 - 0.5),
+            ways: [DVec3::X, DVec3::Z].map(|way| way / cell),
+            breakers: Breakers::of(&depths, cell, first.map(|first| first as f64 * cell), 0),
             depths: depths.into(),
-        };
+        }
+    };
+    // The narrow one leaves the breakers by the coast to the wide.
+    let is_narrow = std::cell::Cell::new(true);
+    let bed = |first: [i64; 2]| {
         [WaterBed {
             row: 6,
-            maps: [Some(map), None],
+            maps: [
+                is_narrow.get().then(|| map(CELL, first)),
+                Some(map(2.0 * CELL, first)),
+                None,
+            ],
         }]
     };
-    let often = 1.43f32;
-    let image = |first: [i64; 2], seconds: f32, high: f32| {
+    let waves = |often: f32, first: [i64; 2], seconds: f32, high: f32, what: Draw| {
         let beds = bed(first);
         let phase = often * seconds;
         let told = Told {
@@ -1466,8 +1687,11 @@ fn waves_break_on_a_round_shore() {
             ],
             ..Told::default()
         };
-        render_told(&gpu, &[row], &[round], told, 0.0, Draw::Written).0
+        let rounds = if is_round { &[round][..] } else { &[] };
+        render_told(&gpu, &[row], rounds, told, 0.0, what).0
     };
+    let drawn = |first, seconds, high, what| waves(1.43, first, seconds, high, what);
+    let image = |first, seconds, high| drawn(first, seconds, high, Draw::Written);
     // How high the surface is at places along the middle of the image.
     let heights = |image: &[[f32; 4]]| -> Vec<(f32, f32)> {
         let to_world = Mat4::from_cols_array(&camera().view_proj).inverse();
@@ -1481,7 +1705,8 @@ fn waves_break_on_a_round_shore() {
             })
             .collect()
     };
-    let rest = |z: f32| -z * z / (2.0 * RADIUS as f32);
+    let curve = if is_round { 1.0 / RADIUS as f32 } else { 0.0 };
+    let rest = |z: f32| -0.5 * curve * z * z;
     let highest = |heights: &[(f32, f32)], from: f32, to: f32| {
         let there = heights.iter().filter(|(z, _)| (from..to).contains(z));
         let over = there.map(|(z, height)| height - rest(*z));
@@ -1501,11 +1726,31 @@ fn waves_break_on_a_round_shore() {
     assert!(shoreward >= 2, "{crests:?}");
     // The map goes on with the eye, and nothing moves.
     let [was, is] = [[-64, -64], [-48, -72]].map(|first| image(first, 20.0, 0.6));
-    let near = |pixel: &[f32; 4]| pixel[0] > 0.0 && pixel[1] > rest(-60.0);
-    let pairs: Vec<_> = was.iter().zip(&is).filter(|(was, _)| near(was)).collect();
-    assert!(pairs.len() > 10_000, "{}", pairs.len());
-    for (was, is) in pairs {
-        assert!((was[1] - is[1]).abs() < 0.02, "{was:?} {is:?}");
+    // (What is less than 60 m from the eye, and in the middle of both maps.)
+    let ground = Vec3::new(0.0, rest(60.0), -60.0);
+    let below = pixel(ground) / SIZE as usize;
+    let near = |index: usize, shown: &[f32; 4]| shown[0] > 0.0 && index / SIZE as usize >= below;
+    let seen = was
+        .iter()
+        .enumerate()
+        .filter(|(index, was)| near(*index, was));
+    let seen: Vec<_> = seen.collect();
+    assert!(seen.len() > 10_000, "{}", seen.len());
+    for (index, was) in seen {
+        // (Or between it and the next pixels: where a lip ends or a front stands
+        // steep, the surface is another half a pixel on, and which one a pixel shows
+        // goes by the last bit of a place.)
+        let row = SIZE as usize;
+        let beside = [index, index - 1, index + 1, index - row, index + row];
+        let beside = beside.iter().filter_map(|index| is.get(*index));
+        let (low, high) = beside.fold((f32::MAX, f32::MIN), |(low, high), is| {
+            (low.min(is[1]), high.max(is[1]))
+        });
+        assert!(
+            (low - 0.02..high + 0.02).contains(&was[1]),
+            "{was:?} {:?}",
+            is[index]
+        );
     }
     // Nor does a storm lay the sand bare behind a crest, which would cut off
     // the water that ran up the shore.
@@ -1518,9 +1763,149 @@ fn waves_break_on_a_round_shore() {
             }
         }
     }
+    // Past the narrow map the wide one has them alone.
+    is_narrow.set(false);
+    let far = heights(&image([-64, -64], 20.0, 0.6));
+    assert!(highest(&far, -55.0, -20.0) > 0.25, "{far:?}");
+    assert!(highest(&far, -90.0, -61.5) < 0.02, "{far:?}");
+    is_narrow.set(true);
     // Without a sea there is nothing to break.
     let calm = heights(&image([-64, -64], 20.0, 0.0));
     assert!(highest(&calm, -90.0, -15.0) < 0.02, "{calm:?}");
+
+    // A high crest throws its lip forward on its way in: water over water. A low
+    // one never does.
+    let under = |high: f32| -> Vec<[f32; 4]> {
+        (0..4)
+            .flat_map(|step| waves(0.8, [-64, -64], 20.0 + 2.0 * step as f32, high, Draw::Under))
+            .filter(|pixel| pixel[0] > 0.0)
+            .collect()
+    };
+    assert!(under(0.15).is_empty());
+    let lips = under(0.7);
+    assert!(lips.len() > 1000, "{}", lips.len());
+    // It is shaded as it is bent, but where a triangle goes round the lip's end.
+    let told = lips.iter().filter(|pixel| pixel[2] > 0.9).count();
+    assert!(told * 5 > lips.len() * 4, "{told} of {}", lips.len());
+
+    // Spray leaves the crests, and falls where they break.
+    let camera = camera();
+    let [view, proj] = [camera.view, camera.proj].map(|m| Mat4::from_cols_array(&m));
+    let seen = |first: [i64; 2], high: f32, middle: f32| -> Vec<Vec3> {
+        let image = drawn(first, 20.0, high, Draw::Spray);
+        let seen = image.iter().enumerate();
+        let seen = seen.filter(|(_, pixel)| pixel[0] > middle);
+        seen.map(|(index, pixel)| {
+            let [x, y] = [index as u32 % SIZE, index as u32 / SIZE];
+            let at = [x, y].map(|at| (at as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0);
+            let far = pixel[1];
+            assert!(pixel[3] > 0.5, "unlit: {pixel:?}");
+            let place = Vec3::new(
+                at[0] * far / proj.x_axis.x,
+                -at[1] * far / proj.y_axis.y,
+                -far,
+            );
+            view.inverse().transform_point3(place)
+        })
+        .collect()
+    };
+    let spray = |first, high| seen(first, high, 0.0);
+    let droplets = spray([-64, -64], 0.7);
+    assert!(droplets.len() > 40, "{}", droplets.len());
+    for at in &droplets {
+        let over = at.y - rest(at.truncate().extend(0.0).x.hypot(at.z));
+        // (A droplet goes 0.3 m under the water that it left, which can be a trough.)
+        assert!((-0.6..4.0).contains(&over), "{at} is {over} above the sea");
+        assert!(
+            (-62.0..0.0).contains(&at.z),
+            "{at} is not where waves break"
+        );
+    }
+    // Its places are the land's too.
+    // (What a pixel hardly touches it may miss by the last bit of a place: only
+    // what is about its middle is looked for.)
+    let droplets = seen([-64, -64], 0.6, 0.9);
+    let moved = spray([-48, -72], 0.6);
+    let near = |at: &&Vec3| at.z < -20.0 && at.x.abs() < 10.0;
+    let far: Vec<_> = droplets
+        .iter()
+        .filter(near)
+        .map(|at| {
+            let far = moved.iter().map(|is| is.distance(*at));
+            (at, far.fold(f32::MAX, f32::min))
+        })
+        .collect();
+    let stay = far.iter().filter(|(_, far)| *far < 0.2).count();
+    // (Two droplets in one pixel are one, or not, by the last bit of a place.)
+    assert!(stay > 10 && stay + 2 >= far.len(), "{far:?}");
+    assert!(spray([-64, -64], 0.0).is_empty());
+
+    // The waves run up the sand, which rises 1 in 20, and leave it wet: a few metres
+    // in the 2 s that they have.
+    let wet = |first, seconds: f32, high| drawn(first, seconds, high, Draw::Wet);
+    let height = |index: usize| ((index as u32 / SIZE) as f32 * 0.25 - 4.0 + 0.125) / 20.0;
+    let times: Vec<_> = (0..12)
+        .map(|step| wet([-64, -64], 20.0 + 0.4 * step as f32, 0.6))
+        .collect();
+    let reach = |image: &[[f32; 4]]| {
+        let film = image.iter().enumerate().filter(|(_, wet)| wet[0] > 0.0);
+        film.map(|(index, _)| height(index)).fold(-1.0, f32::max)
+    };
+    let highest = times.iter().map(|image| reach(image)).fold(-1.0, f32::max);
+    assert!((0.05..0.15).contains(&highest), "{highest}");
+    let at = |index: usize| times.iter().map(move |image| image[index]);
+    let sand: Vec<_> = (0..(SIZE * SIZE) as usize)
+        .filter(|index| (0.01..0.04).contains(&height(*index)))
+        .collect();
+    let comes_and_goes = sand.iter().filter(|index| {
+        at(**index).any(|wet| wet[0] > 0.3) && at(**index).any(|wet| wet[0] == 0.0 && wet[3] < 1.0)
+    });
+    let comes_and_goes = comes_and_goes.count();
+    assert!(
+        comes_and_goes * 10 > sand.len() * 9,
+        "{comes_and_goes} of {}",
+        sand.len()
+    );
+    assert!(times.iter().flatten().any(|wet| wet[1] > 0.5), "no foam");
+    for (index, wet) in times.iter().flat_map(|image| image.iter().enumerate()) {
+        let height = height(index);
+        assert!(
+            wet[2] > 0.0 || wet == &[0.0; 4],
+            "{wet:?} {height} m up is not damp"
+        );
+        assert!(height < 0.25 || wet[2] == 0.0, "{wet:?} {height} m up");
+        assert!(
+            !(0.0..0.05).contains(&height) || wet[2] > 0.9,
+            "{wet:?} at {height}"
+        );
+    }
+    let moved = wet([-48, -72], 20.0, 0.6);
+    for (index, (was, is)) in times[0].iter().zip(&moved).enumerate() {
+        let near = was.iter().zip(is).all(|(was, is)| (was - is).abs() < 0.05);
+        assert!(near, "{was:?} {is:?} {} m up, pixel {index}", height(index));
+    }
+    // A lake's waves run up no more than a hand's breadth: the film they leave
+    // is thin, while the sea's covers the sand.
+    let film = |images: &[Vec<[f32; 4]>]| {
+        let wet = images.iter().flatten();
+        wet.map(|wet| wet[0]).fold(0.0, f32::max)
+    };
+    let lake: Vec<_> = (0..12)
+        .map(|step| wet([-64, -64], 20.0 + 0.4 * step as f32, 0.04))
+        .collect();
+    assert!(film(&times) > 0.99, "{}", film(&times));
+    assert!((0.05..0.26).contains(&film(&lake)), "{}", film(&lake));
+    let calm = wet([-64, -64], 20.0, 0.0);
+    assert!(calm.iter().all(|wet| wet == &[0.0; 4]));
+}
+
+#[test]
+fn the_wet_shore_pass_builds() {
+    let Some(gpu) = gpu() else { return };
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _pass = crate::WetShorePass::new(&gpu.device);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
 }
 
 /// The draws are indirect, so on DX12 `vs_main` would find 0 in
@@ -1534,4 +1919,35 @@ fn a_draws_row_does_not_come_from_its_instance_index() {
         "@location({}) flat_index: u32",
         helio_mesh_api::draw_slots::DRAW_SLOT_LOCATION
     )));
+}
+
+/// The waves of an authored shore are low, and its sprites are mostly empty:
+/// its spray still has to hide enough of what is behind it to be seen.
+#[test]
+fn an_authored_shores_spray_can_be_seen() {
+    let Some(gpu) = gpu() else { return };
+    let mut row = lake([-1.0e4, 1.0e4], [-1.0e4, 1.0e4], 0.0, 0.5);
+    row.wave_params[0] = 0.55;
+    // The land begins 60 m ahead, and the water gets a metre deeper every 20 m
+    // from there.
+    let shore = WaterShoreMap::from_terrain([0.0, -60.0], [256.0, 256.0], 0.0, |_, z| {
+        Some(-(z + 60.0) / 20.0)
+    })
+    .expect("a flat beach");
+    let (mut hidden, mut most) = (0.0, 0.0f32);
+    for step in 0..8 {
+        let told = Told {
+            shore: Some((&shore, 20.0 + 0.55 * step as f32)),
+            ..Told::default()
+        };
+        let image = render_told(&gpu, &[row], &[], told, 0.0, Draw::SprayCover).0;
+        for [covers, ..] in image {
+            most = most.max(covers);
+            if covers > 0.1 {
+                hidden += covers;
+            }
+        }
+    }
+    println!("pixels' worth hidden: {hidden}, the most of one: {most}");
+    assert!(hidden > 100.0 && most > 0.3, "{hidden} {most}");
 }

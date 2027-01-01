@@ -1,5 +1,9 @@
+//!use helio_prelude
 //!use water_volume
 //!use water_place
+//!use water_change
+//!use water_surf
+//!use water_shore_surface
 
 // One indirect draw of the camera-centred surface grid per volume row
 // (`surface_draws.rs`): the instance is the row, and the indices are only the
@@ -7,6 +11,9 @@
 // and not the whole grid. An ocean takes every ring. A row with no flat
 // surface, or whose box is out of view, draws nothing. One row a volume for the
 // frame's own view, then for each portal that may show water.
+//
+// It also finds how high each water's surface stands over the frame's own eye,
+// which every pixel and every droplet of the frame asks.
 
 struct SurfaceView {
     // The view's frustum planes, frame space.
@@ -30,6 +37,11 @@ struct DrawIndexed {
 @group(0) @binding(2) var<storage, read> views: array<SurfaceView>;
 @group(0) @binding(3) var<storage, read_write> draws: array<DrawIndexed>;
 @group(0) @binding(4) var<uniform> ocean_phase: WaterPlaces;
+@group(0) @binding(5) var ocean_displacement: texture_2d_array<f32>;
+@group(0) @binding(6) var water_samp: sampler;
+@group(0) @binding(7) var water_changes: texture_2d_array<f32>;
+// By row: the surface over the eye, on the water's map.
+@group(0) @binding(8) var<storage, read_write> eye_surfaces: array<f32>;
 
 // `make_top_grid`: its columns, and the radius past which a ring is the far
 // skirt that `vs_main` does not scale with the eye's height.
@@ -135,10 +147,31 @@ fn surface_draw(row: u32) -> DrawIndexed {
     return DrawIndexed(band_start(last + 1u) - band_start(first), 1u, band_start(first), 0, instance);
 }
 
+// 0 where nothing asks: the eye is far from that water, and so is its surface.
+fn eye_surface(row: u32) -> f32 {
+    if row >= water_volume_rows(arrayLength(&volumes)) {
+        return 0.0;
+    }
+    let vol = volumes[row];
+    if !water_volume_live(vol) || water_volume_is_mesh(vol) {
+        return 0.0;
+    }
+    water_take(vol);
+    let eye = water_at(view.eye.xyz);
+    if abs(eye.y) >= WATER_EYE_NEAR {
+        return 0.0;
+    }
+    return water_surface_for_eye(eye.xz, eye.y, 4u);
+}
+
 @compute @workgroup_size(1)
 fn cs_surface_draws(@builtin(workgroup_id) which: vec3u) {
     view = views[which.x];
     for (var row = 0u; row < WATER_MAX_VOLUMES; row++) {
         draws[which.x * WATER_MAX_VOLUMES + row] = surface_draw(row);
+        // (Seen or not: spray flies over water that is out of view.)
+        if view.index == 0u {
+            eye_surfaces[row] = eye_surface(row);
+        }
     }
 }

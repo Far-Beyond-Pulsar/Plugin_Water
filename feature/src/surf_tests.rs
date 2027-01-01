@@ -10,19 +10,20 @@ fn depth(x: f64, z: f64) -> f64 {
 
 /// The map of it that begins at point `first`.
 fn map(first: [i64; 2]) -> BedMap {
-    let at = |index: usize, k: usize| (index as i64 + first[k]) as f64 * CELL;
+    map_of(CELL, first)
+}
+
+/// The same, `cell` metres from point to point.
+fn map_of(cell: f64, first: [i64; 2]) -> BedMap {
+    let at = |index: usize, k: usize| (index as i64 + first[k]) as f64 * cell;
     let depths: Vec<f32> = (0..SIDE * SIDE)
         .map(|index| depth(at(index % SIDE, 0), at(index / SIDE, 1)) as f32)
         .collect();
     BedMap {
         anchor: DVec3::ZERO,
         at: first.map(|first| -first as f64),
-        ways: [DVec3::X, DVec3::Z].map(|way| way / CELL),
-        breakers: Breakers::of(&depths, CELL).map(|fields| Breakers {
-            fields,
-            begins: first.map(|first| first as f64 * CELL),
-            line: 0,
-        }),
+        ways: [DVec3::X, DVec3::Z].map(|way| way / cell),
+        breakers: Breakers::of(&depths, cell, first.map(|first| first as f64 * cell), 0),
         depths: depths.into(),
     }
 }
@@ -83,10 +84,55 @@ fn breakers_stay_where_they_are_as_the_map_goes_on() {
     }
 }
 
+/// Where the narrow map ends the wide one goes on with the same waves.
+#[test]
+fn the_maps_tell_of_the_same_waves() {
+    let maps = [map([-64, -64]), map_of(4.0 * CELL, [-64, -64])];
+    // Between the points of the fields, as `surf_told` in the shader.
+    let told = |level: usize, place: [f64; 2]| -> [f64; 4] {
+        let map = &maps[level];
+        let breakers = map.breakers.as_ref().expect("it has a coast");
+        let at = map.point(DVec3::new(place[0], 0.0, place[1]));
+        let at = at.map(|at| (at + 0.5) * FINER as f64 - 0.5);
+        let mut told = [0.0; 4];
+        for corner in 0..4 {
+            let to = [corner % 2, corner / 2];
+            let part = |k: usize| 1.0 - (at[k].floor() + to[k] as f64 - at[k]).abs();
+            let [x, y] = [0, 1].map(|k| at[k] as usize + to[k]);
+            let field = breakers.fields[y * SHORE_MAP_SIZE as usize + x];
+            for (told, field) in told.iter_mut().zip(field) {
+                *told += part(0) * part(1) * f64::from(field);
+            }
+        }
+        told
+    };
+    let mut all = Vec::new();
+    for x in (24..200).step_by(8) {
+        for z in (-240..=240).step_by(24) {
+            let (x, z) = (f64::from(x), f64::from(z));
+            let place = [x + 30.0 * (z / 90.0).sin(), z];
+            let [near, far] = [0, 1].map(|level| told(level, place));
+            let share = near[1].hypot(near[2]);
+            if share < 0.3 {
+                continue;
+            }
+            let along = (near[1] * far[1] + near[2] * far[2]) / (share * far[1].hypot(far[2]));
+            assert!(along > 0.98, "{x} {z}: {near:?} {far:?}");
+            assert!((near[3] - far[3]).abs() < 0.3, "{x} {z}: {near:?} {far:?}");
+            all.push((near[0] - far[0]).abs());
+        }
+    }
+    assert!(all.len() > 100, "{}", all.len());
+    // Seconds; the waves come every 5 to 14.
+    let mean = all.iter().sum::<f64>() / all.len() as f64;
+    let most = all.iter().copied().fold(0.0, f64::max);
+    assert!(mean < 1.5 && most < 2.0, "{mean} {most}");
+}
+
 #[test]
 fn a_map_without_a_coast_has_no_breakers() {
-    assert!(Breakers::of(&[3.0; SIDE * SIDE], CELL).is_none());
-    assert!(Breakers::of(&[-3.0; SIDE * SIDE], CELL).is_none());
+    assert!(Breakers::of(&[3.0; SIDE * SIDE], CELL, [0.0; 2], 0).is_none());
+    assert!(Breakers::of(&[-3.0; SIDE * SIDE], CELL, [0.0; 2], 0).is_none());
 }
 
 /// Breakers come slowly, are changed at once where their points stay, and go
@@ -96,7 +142,7 @@ fn breakers_come_and_go_slowly() {
     let bed = |map: Option<BedMap>| {
         [WaterBed {
             row: 3,
-            maps: [map, None],
+            maps: [map, None, None],
         }]
     };
     let first = map([-64, -64]);
@@ -104,7 +150,8 @@ fn breakers_come_and_go_slowly() {
     let mut share = |bed: &[WaterBed], seconds: f32| {
         surf.go_on(bed, seconds);
         let held = surf.held.first();
-        held.map(|held| (held.share, held.breakers.line, held.breakers.begins[0]))
+        let narrowest = held.and_then(|held| held.maps[0].as_ref());
+        narrowest.map(|held| (held.share, held.breakers.line, held.breakers.begins[0]))
     };
     assert!(share(&bed(Some(first.clone())), 0.0).unwrap().0 < 0.01);
     assert!(share(&bed(Some(first.clone())), 0.5 * COMES).unwrap().0 < 0.6);

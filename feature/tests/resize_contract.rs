@@ -2,12 +2,14 @@ use bytemuck::Zeroable;
 use helio_core::graph::ports::{Access, Io, Port, PortDecl, Ports, Texture};
 use helio_core::{
     DescriptorContext, GpuCameraUniforms, PassContext, PortReads, PrepareContext,
-    RenderFrameStorage, RenderGraph, RenderPass, Result as HelioResult, SceneInput,
+    RenderFrameStorage, RenderGraph, RenderPass, Result as HelioResult, SceneBufferProjection,
+    SceneInput,
 };
 use helio_frame_api::{color, gbuffer};
 use helio_pass_water_sim::WaterSettings;
-use helio_pass_water_sim::WaterSimPass;
+use helio_pass_water_sim::{GpuWaterVolume, WaterSimPass, WaterSprayPass, WATER_VOLUMES};
 use std::sync::Arc;
+use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy)]
 struct ProducerPorts(Port<Texture>);
@@ -210,7 +212,7 @@ fn the_water_graph_runs_across_a_resize() {
             let mut graph = RenderGraph::new(&device, &queue);
             graph.set_scene_color_format(wgpu::TextureFormat::Rgba8Unorm);
             graph.add_pass(Box::new(PreAaProducer::new()));
-            graph.add_pass(Box::new(WaterSimPass::new_for(
+            let mut water = WaterSimPass::new_for(
                 &device,
                 &camera,
                 32,
@@ -218,6 +220,16 @@ fn the_water_graph_runs_across_a_resize() {
                 wgpu::TextureFormat::Rgba8Unorm,
                 &settings,
                 helio_frame_api::lighting::InputsOrder::default(),
+            );
+            // Something for the spray's pass to draw.
+            water
+                .add_spray_impact(glam::DVec3::new(0.0, 0.0, -5.0), 1.0, 1.0)
+                .expect("a good impact");
+            graph.add_pass(Box::new(water));
+            graph.add_pass(Box::new(WaterSprayPass::new(
+                &device,
+                wgpu::TextureFormat::Rgba8Unorm,
+                false,
             )));
             graph.add_pass(Box::new(PreAaDepthConsumer::new()));
             graph.lock(32, 24);
@@ -300,12 +312,13 @@ async fn request_test_adapter(instance: &wgpu::Instance) -> Option<wgpu::Adapter
     None
 }
 
-/// The camera and empty scene buffers the graph needs, without a renderer.
+/// The camera and the one water that the graph needs, without a renderer.
 struct TestSceneInput {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     camera: wgpu::Buffer,
     camera_data: GpuCameraUniforms,
+    buffers: SceneBufferProjection,
 }
 
 impl TestSceneInput {
@@ -319,11 +332,44 @@ impl TestSceneInput {
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let view = glam::Mat4::IDENTITY;
+        let proj = helio_core::depth::perspective(1.0, 1.0, 0.1);
+        let camera_data = GpuCameraUniforms::new(
+            view,
+            proj,
+            glam::Vec3::ZERO,
+            0.1,
+            1000.0,
+            0,
+            [0.0; 2],
+            proj * view,
+        );
+        queue.write_buffer(
+            &camera,
+            0,
+            bytemuck::cast_slice(&[camera_data, camera_data]),
+        );
+        let mut volume = GpuWaterVolume::zeroed();
+        volume.bounds_min = [-50.0, -5.0, -50.0, 0.0];
+        volume.bounds_max = [50.0, 2.0, 50.0, -1.0];
+        volume.shape[2] = 1.0;
+        let volumes = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Water Resize Contract Volumes"),
+            contents: bytemuck::bytes_of(&volume),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        let handle = helio_core::BufferHandle {
+            buffer: volumes,
+            epoch: 0,
+            row_bytes: std::mem::size_of::<GpuWaterVolume>() as u64,
+            content_generation: 1,
+        };
         Self {
             device,
             queue,
             camera,
-            camera_data: GpuCameraUniforms::zeroed(),
+            camera_data,
+            buffers: SceneBufferProjection::from_handles([(WATER_VOLUMES.key(), handle)]),
         }
     }
 }
@@ -350,9 +396,7 @@ impl SceneInput for TestSceneInput {
     fn camera_generation(&self) -> u64 {
         0
     }
-    fn scene_buffers(&self) -> &helio_core::SceneBufferProjection {
-        static EMPTY: std::sync::OnceLock<helio_core::SceneBufferProjection> =
-            std::sync::OnceLock::new();
-        EMPTY.get_or_init(helio_core::SceneBufferProjection::empty)
+    fn scene_buffers(&self) -> &SceneBufferProjection {
+        &self.buffers
     }
 }

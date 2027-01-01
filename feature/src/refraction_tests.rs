@@ -48,6 +48,12 @@ fn on_screen(point: Vec3) -> [f32; 2] {
 
 /// The shader's answers for rays at `degrees` from the upright.
 fn ask(degrees: [f32; RAYS]) -> Vec<[f32; 4]> {
+    let asked = degrees.map(|degrees| [degrees.to_radians(), DEEP, INDEX, 0.0]);
+    run(PROBE, &asked)
+}
+
+/// What `probe`, a compute shader over the surface's, finds for `asked`.
+pub(crate) fn run(probe: &str, asked: &[[f32; 4]; RAYS]) -> Vec<[f32; 4]> {
     let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
         .expect("GPU adapter required");
@@ -58,7 +64,7 @@ fn ask(degrees: [f32; RAYS]) -> Vec<[f32; 4]> {
     .expect("GPU device");
     let (surface, snippets) =
         crate::sun_reach::SunReach::maps(&device).surface_shader(&device, false);
-    let source = format!("{surface}\n{PROBE}");
+    let source = format!("{surface}\n{probe}");
     let shader = helio_core::shader::module_with(&device, "Refraction probe", &source, &snippets);
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
@@ -80,8 +86,7 @@ fn ask(degrees: [f32; RAYS]) -> Vec<[f32; 4]> {
         bytemuck::cast_slice(&[camera, camera]),
         wgpu::BufferUsages::UNIFORM,
     );
-    let asked = degrees.map(|degrees| [degrees.to_radians(), DEEP, INDEX, 0.0]);
-    let asked = storage(bytemuck::cast_slice(&asked), wgpu::BufferUsages::empty());
+    let asked = storage(bytemuck::cast_slice(asked), wgpu::BufferUsages::empty());
     let found = storage(&[0; RAYS * 32], wgpu::BufferUsages::COPY_SRC);
     let back = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
