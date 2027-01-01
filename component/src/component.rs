@@ -84,8 +84,9 @@ pub struct WaterVolumeComponent {
     /// the planet's own object: from the planet's radius.
     #[property(category = "Bounds")]
     pub surface_height_offset: f32,
-    /// A lake or pool: the surface, the underwater medium and the caustics
-    /// stay inside the box (`size` around the owner). Off: an ocean, whose
+    /// A lake or pool: the surface and the underwater medium stay inside the
+    /// box (`size` around the owner), and caustics lie on the ground under the
+    /// surface however deep it is. Off: an ocean, whose
     /// surface reaches the horizon at the owner's height (the box bounds
     /// nothing), or goes all the way round the
     /// planet the owner is on.
@@ -217,6 +218,7 @@ pub struct WaterVolumeComponent {
     pub shallow_foam_depth: f32,
 
     // ── Reflection / refraction ─────────────────────────────────────────
+    /// How much of the physical reflection shows. 1.0 is all of it.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Reflection")]
     pub reflection_strength: f32,
     /// 1.0 is physically plausible; 0.0 disables distortion.
@@ -311,7 +313,7 @@ impl Default for WaterVolumeComponent {
             foam_threshold: 0.05,
             foam_amount: 1.3,
             shallow_foam_depth: 0.0,
-            reflection_strength: 0.8,
+            reflection_strength: 1.0,
             refraction_strength: 0.06,
             fresnel_power: 5.0,
             fresnel_min: 0.02,
