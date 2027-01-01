@@ -294,9 +294,9 @@ fn every_loop_over_the_rows_is_bounded() {
 }
 
 /// The rows each effect takes at `points`: the volume over the point
-/// (transmission), the one covering its XZ (spray) and the
+/// (underwater), the one covering its XZ (spray) and the
 /// one the caustics field is projected for, `MAX_SIM_VOLUMES` for none.
-fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 3]>> {
+fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 4]>> {
     let source = r#"//!use water_volume
 //!use water_place
 //!use water_pick
@@ -308,7 +308,7 @@ fn pick(rows: &[[f32; ROW_FLOATS]], points: &[[f32; 4]]) -> Option<Vec<[u32; 3]>
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let p = points[id.x].xyz;
     output[id.x] = vec4u(water_volume_over(p), water_volume_covering(p.xz),
-        water_volume_of_caustics(), 0u);
+        water_volume_of_caustics(), water_volume_lighting(p));
 }
 "#;
     let words = run(
@@ -319,7 +319,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         points.len() * 4,
         (points.len() as u32, 1),
     )?;
-    Some(words.chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect())
+    Some(words.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())
 }
 
 /// [`row`] with caustics on (`caustics_params.x`, the row's word 28).
@@ -350,8 +350,8 @@ fn a_lake_behind_a_river_in_row_zero_gets_its_effects() {
     let Some(picked) = pick(&rows, &[[1.0, -1.0, 1.0, 0.0], [200.0, -1.0, 200.0, 0.0]]) else {
         return;
     };
-    assert_eq!(picked[0], [1, 1, 1], "in the lake");
-    assert_eq!(picked[1], [none, none, 1], "on the dry land");
+    assert_eq!(picked[0], [1, 1, 1, 1], "in the lake");
+    assert_eq!(picked[1], [none, none, 1, none], "on the dry land");
 }
 
 #[test]
@@ -370,8 +370,8 @@ fn each_of_two_flat_volumes_takes_its_own_place() {
     let Some(picked) = pick(&rows, &[[0.0, -1.0, 0.0, 0.0], [100.0, 16.0, 0.0, 0.0]]) else {
         return;
     };
-    assert_eq!(picked[0], [0, 0, 1], "in the pool");
-    assert_eq!(picked[1], [1, 1, 1], "in the lake");
+    assert_eq!(picked[0], [0, 0, 1, 0], "in the pool");
+    assert_eq!(picked[1], [1, 1, 1, 1], "in the lake");
 }
 
 #[test]
@@ -403,6 +403,26 @@ fn a_place_takes_the_water_over_it() {
         return;
     };
     assert_eq!([picked[0][0], picked[1][0]], [1, none]);
+}
+
+/// The bed seen down through a lake is lit through its water where it lies
+/// below the box: caustics cut off at the floor ended in a straight line across
+/// a sloping bed.
+#[test]
+fn a_bed_below_a_lakes_box_is_still_lit_through_its_water() {
+    let none = helio_pass_water_sim::MAX_SIM_VOLUMES;
+    let rows = [
+        // a pond high up, and a lake under it whose floor is at -5
+        lit(row([-10.0, 15.0, -10.0], [10.0, 25.0, 10.0], 20.0, true, None)),
+        lit(row([-10.0, -5.0, -10.0], [10.0, 5.0, 10.0], 0.0, true, None)),
+    ];
+    let points = [[0.0, -4.0, 0.0, 0.0], [0.0, -30.0, 0.0, 0.0], [50.0, -30.0, 0.0, 0.0]];
+    let Some(picked) = pick(&rows, &points) else {
+        return;
+    };
+    assert_eq!([picked[0][0], picked[0][3]], [1, 1], "in the box");
+    assert_eq!([picked[1][0], picked[1][3]], [none, 1], "below the floor");
+    assert_eq!([picked[2][0], picked[2][3]], [none, none], "beside the lake");
 }
 
 /// The eye is in the water it is under, waves and all, and in none over it: the
