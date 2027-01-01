@@ -1884,6 +1884,17 @@ fn waves_break(is_round: bool) {
         let near = was.iter().zip(is).all(|(was, is)| (was - is).abs() < 0.05);
         assert!(near, "{was:?} {is:?} {} m up, pixel {index}", height(index));
     }
+    // A lake's waves run up no more than a hand's breadth: the film they leave
+    // is thin, while the sea's covers the sand.
+    let film = |images: &[Vec<[f32; 4]>]| {
+        let wet = images.iter().flatten();
+        wet.map(|wet| wet[0]).fold(0.0, f32::max)
+    };
+    let lake: Vec<_> = (0..12)
+        .map(|step| wet([-64, -64], 20.0 + 0.4 * step as f32, 0.04))
+        .collect();
+    assert!(film(&times) > 0.99, "{}", film(&times));
+    assert!((0.05..0.26).contains(&film(&lake)), "{}", film(&lake));
     let calm = wet([-64, -64], 20.0, 0.0);
     assert!(calm.iter().all(|wet| wet == &[0.0; 4]));
 }
