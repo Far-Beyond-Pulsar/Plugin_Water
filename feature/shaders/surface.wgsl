@@ -1618,7 +1618,9 @@ fn fs_above(in: VertexOutput) -> vec4f {
     // geometry reads as a hard analytic line.
     // A crust is too rough to mirror anything.
     let mirrors = 1.0 - crust;
-    let fresnel = water_fresnel(normal, view_dir, alpha) * water_shore_factor(path, vol) * mirrors;
+    let strength = saturate(vol.reflection_refraction.x);
+    let fresnel = water_fresnel(normal, view_dir, alpha) * water_shore_factor(path, vol) * mirrors
+        * strength;
     var color   = mix(through_water, reflected, fresnel)
                 + mirrors * (1.0 - hangs) * suns.glare;
 

@@ -24,6 +24,27 @@ fn water_volume_over(point: vec3f) -> u32 {
     return WATER_MAX_VOLUMES;
 }
 
+// The volume whose water the sun comes through to `point`: the first that holds
+// it, else the one with the nearest surface over it, floor or not. The ground
+// seen down through a lake lies under its water however far its box goes.
+fn water_volume_lighting(point: vec3f) -> u32 {
+    let holds = water_volume_over(point);
+    if holds < WATER_MAX_VOLUMES { return holds; }
+    var found = WATER_MAX_VOLUMES;
+    var least = 0.0;
+    for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
+        if !water_volume_holds(volumes[i]) { continue; }
+        water = water_place(volumes[i]);
+        let at = water_at(point);
+        if at.y < 0.0 && water_covers(at.xz) && (found == WATER_MAX_VOLUMES || -at.y < least) {
+            found = i;
+            least = -at.y;
+        }
+    }
+    if found < WATER_MAX_VOLUMES { water = water_place(volumes[found]); }
+    return found;
+}
+
 // The volume whose flat surface lies at the world point `xz`.
 fn water_volume_covering(xz: vec2f) -> u32 {
     for (var i = 0u; i < water_volume_rows(arrayLength(&volumes)); i++) {
