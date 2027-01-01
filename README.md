@@ -1,13 +1,43 @@
-# Plugin_Water
+# Water
 
-Water volumes: their component, rows and the renderer feature that simulates, lights and draws them, with their caustics as the frame's transmission.
+Add lakes, oceans and rivers with waves, reflections and light under the surface.
+
+## Getting started
+
+Open the **World** tab next to Properties, choose **Add component** under the environment and pick **Water Volume**.
+
+For a river, draw a spline, select it, choose **Water** in the tool mode menu and click **Make River**.
+
+## What you need
+
+Pulsar. The plugin comes with the engine and is on by default, so there is nothing to install. A project can turn it off in its `Pulsar.toml`:
+
+```toml
+[plugins]
+"pulsar.water" = false
+```
+
+- For rivers, the Splines plugin.
+
+## Editing: rivers and boxes
+
+The water tools work on the selected object in Level Edit. With a spline, the toolbar sets the width and depth of a
+river along the curve, which is then previewed with handles, and **Make River** writes
+`water/rivers/<object>_<hash>.watersurface`, a new file for each shape so that undo finds the earlier ones, and gives
+the object a volume that draws it. After moving the spline's points, press
+**Rebuild River**. Water shows only where the surface is above what is under it, so a spline that lies on flat
+ground makes a river that cannot be seen: the toolbar says so. The surface is in the object's space by translation only, so rotating the object does not turn a
+river until it is rebuilt. With a bounded flat volume, handles on its box size it about its middle and one on the
+surface raises or lowers the water.
+
+## For developers
 
 `pulsar.water` ("Water") is a plugin of
 [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), the engine and editor that renders with
 [Helio](https://github.com/Far-Beyond-Pulsar/Helio). Pulsar-Native vendors this repository as a git submodule
 at `plugins/vendor/water`.
 
-## What it owns
+### What it owns
 
 Every object kind is a plugin. A plugin owns its SceneDB components (their
 data and scriptable methods; the editor calls the same methods scripts do),
@@ -39,7 +69,7 @@ draw phases and api crates.
 - **Its standalone hosts also compose**: `helio-pass-volumetric-fog` (fog); `helio-pass-gi` (gi); `helio-pass-flare, helio-pass-lens` (lens); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-asset-compat, helio-mesh-api, helio-mesh-host, helio-pass-forward-lit, helio-pass-vg, helio-vg-build, helio-vg-format, helio-vg-stream` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
-## Render graph nodes
+### Render graph nodes
 
 Every pass the plugin's feature adds to the default pipeline is a node of `.rendergraph` assets, registered from its feature (`registrar.node`, so only while the plugin is enabled) with generated pins, an `Enabled` parameter and the default placement below. A graph naming one while `pulsar.water` is disabled fails validation with the plugin named. Test: `tests/graph_node.rs`; see Pulsar-Native's `.agents/RENDER_GRAPH.md` ("Plugin nodes").
 
@@ -50,18 +80,7 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.water_reactivity` | Water: TSR Reactivity | Transparent phase drawer, order 50 (builds only when the frame resolves temporally; runs only while the scene holds water) |
 | `helio.pass.water_spray` | Water: Spray | Transparent phase drawer, order 55: after the frame's media, so droplets are seen through the fog at their own distance (runs only while the scene holds water) |
 
-## Editing: rivers and boxes
-
-The water tools work on the selected object in Level Edit. With a spline, the toolbar sets the width and depth of a
-river along the curve, which is then previewed with handles, and **Make River** writes
-`water/rivers/<object>_<hash>.watersurface`, a new file for each shape so that undo finds the earlier ones, and gives
-the object a volume that draws it. After moving the spline's points, press
-**Rebuild River**. Water shows only where the surface is above what is under it, so a spline that lies on flat
-ground makes a river that cannot be seen: the toolbar says so. The surface is in the object's space by translation only, so rotating the object does not turn a
-river until it is rebuilt. With a bounded flat volume, handles on its box size it about its middle and one on the
-surface raises or lowers the water.
-
-## Waves and wind
+### Waves and wind
 
 `water_component::sea` keeps the waves of every volume: a wind sea that grows with
 how fast, how long and over how much water the wind blows (JONSWAP, the Coastal
@@ -108,7 +127,7 @@ the eye, the sand and floating bodies, gets the wave without its lip.
 Their crests throw spray (`spray.rs`), and `WetShorePass` (`wet.rs`) wets the ground that
 they run up, over the G-buffer. Both ask the shader code that the surface draws them by.
 
-## Sunlight on the surface
+### Sunlight on the surface
 
 What stands between a sun and the water takes the sun's glare, the light in the
 water and the light on its foam (`water_sun_visibility` in `surface.wgsl`), tinted
@@ -121,7 +140,7 @@ One loop over the suns (`water_suns`) asks this once for each and adds up all th
 sun gives: the drivers write every call out where it stands, so a ray traversal asked for
 in many places compiles as many times.
 
-## Flat surfaces
+### Flat surfaces
 
 Every placed flat volume draws its own surface, up to eight volumes
 (`MAX_SIM_VOLUMES`, mesh surfaces counted), at its rest height with its own
@@ -134,7 +153,7 @@ not seen through another). Shared by all of them: the ocean spectrum, the foam
 material, the shore map, the caustics field and the planar reflection capture
 (see `feature/OPTICS.md`).
 
-## Water on planets
+### Water on planets
 
 Where a planet pulls (`pulsar_gravity`), a volume's surface is round its centre
 (`water_component::waters`). An ocean goes all the way round, at its object's height,
@@ -158,7 +177,7 @@ the ground's up there (`water_turn`, `water_up` in `water_place.wgsl`).
 Round water reflects the sky and the screen: it has no plane to mirror the scene
 in. Its waves calm down towards its shores, as those of flat water do, and break there.
 
-## Surfaces given as meshes (rivers)
+### Surfaces given as meshes (rivers)
 
 A volume's surface is a flat rest height (an ocean, or a lake inside its box)
 unless `WaterVolumeComponent::surface_file` names a `.watersurface` file
@@ -183,7 +202,7 @@ Once a frame that is drawn, in the editor too, the scene subsystem
 was replaced, its new mesh under a new key, so the same pools and
 the same draw show it. A change uploads the whole mesh.
 
-## Water that gives light
+### Water that gives light
 
 A volume or a live surface with a `glow` gives that much light in each metre of itself, less what the water over it
 takes (`water_own_light`): lava, a slime. `crust` is how much of it dark plates keep that cool on the surface
@@ -191,7 +210,7 @@ takes (`water_own_light`): lava, a slime. `crust` is how much of it dark plates 
 `SurfaceLook::shines` says how much light that is a square metre, for whoever gives the scene a lamp for it: the
 surface itself lights nothing.
 
-## Water simulation and GPU profiling
+### Water simulation and GPU profiling
 
 The FFT ocean provides wind-driven waves. What happens in a water beyond them (a boat's
 wake, a splash, a hole dug in its bed) is not simulated here: whoever simulates it (the
@@ -205,7 +224,7 @@ The graph's `WaterSim` timing contains the `Water: FFT`, `Water: changes`,
 `Water: caustics`, and `Water: surface` GPU subscopes. The planar reflection
 runs in the earlier mirrored view and has separate view-graph timings.
 
-## Building and testing
+### Building and testing
 
 Like [Plugin_Physics](https://github.com/Far-Beyond-Pulsar/Plugin_Physics), this plugin's crates are members
 of Pulsar-Native's workspace: their dependencies are `workspace = true`, and
@@ -229,7 +248,7 @@ dependency-first: merge here, re-pin `plugins/vendor/water` in Pulsar-Native to
 this repository's `main`, then merge the Pulsar-Native PR (Pulsar-Native's
 `.agents/CRATES.md`, "Submodule pins").
 
-## Architecture
+### Architecture
 
 - [Every object kind is a plugin](https://github.com/Far-Beyond-Pulsar/Helio/blob/main/docs/architecture/plugin-migration.md): the
   rule, what Helio is, the plugin table and the "As built" notes of each
@@ -245,6 +264,6 @@ History before 2026-11-02 (when the plugin moved into Pulsar-Native) is in
 Helio's repository; this repository's history starts with that move
 (`git subtree split` of `plugins/vendor/water`).
 
-## License
+### License
 
 MIT, as the rest of Pulsar (`LICENSE.md`).
