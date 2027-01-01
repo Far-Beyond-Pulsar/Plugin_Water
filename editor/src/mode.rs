@@ -1,10 +1,10 @@
-//! The Water tool mode. With a spline selected: a river along it, previewed by
-//! its banks, sized by the toolbar or by the handles, and written by the
-//! toolbar's button. With a water volume selected: handles on the faces of its
-//! box and one on its surface.
+//! The water tools of Level Edit. With a spline selected: a river along it,
+//! sized and written by the toolbar; once there is a river or a size is chosen,
+//! its banks are previewed with handles. With a water volume selected: handles
+//! on the faces of its box and one on its surface.
 
-use engine_backend::scene::SceneWorldExt;
 use engine_backend::scene::pick::Surfaces;
+use engine_backend::scene::SceneWorldExt;
 use glam::{DQuat, DVec3};
 use gpui::MouseButton;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
@@ -170,6 +170,21 @@ fn make(state: &mut LevelEditorState, shape: Shape) {
     tool.chosen = None;
 }
 
+/// The samples of the selection's river, once there is one or a size was
+/// chosen for it: a spline that only might carry one shows no banks.
+fn banks<'a>(state: &LevelEditorState, picked: &'a Picked) -> Option<&'a Vec<DVec3>> {
+    let chosen = state
+        .editor
+        .plugins
+        .get::<WaterTool>()
+        .and_then(|tool| tool.chosen.as_ref())
+        .is_some_and(|chosen| chosen.object_id == picked.object_id);
+    picked
+        .river
+        .as_ref()
+        .filter(|_| chosen || !picked.surface_file().is_empty())
+}
+
 /// Whether the ground covers all of the river: it shows only where its surface
 /// is above what is under it.
 fn covered(state: &LevelEditorState, picked: &Picked) -> bool {
@@ -222,7 +237,7 @@ fn dots(state: &LevelEditorState, picked: &Picked) -> Vec<Dot<Grip>> {
         size: 9.0,
     };
     let mut dots = Vec::new();
-    if let Some(samples) = &picked.river {
+    if let Some(samples) = banks(state, picked) {
         let shape = shape(state, picked);
         let middle = samples.len() / 2;
         let at = samples[middle];
@@ -406,6 +421,15 @@ impl ToolMode for WaterMode {
         WATER_MODE
     }
 
+    // Not in the picker: it works on the selection in Level Edit.
+    fn listed(&self) -> bool {
+        false
+    }
+
+    fn applies_to_selection(&self, state: &LevelEditorState) -> bool {
+        selected(state).is_some_and(|picked| picked.river.is_some() || picked.volume.is_some())
+    }
+
     fn label(&self) -> String {
         rust_i18n::t!("Water.Mode.Name").to_string()
     }
@@ -496,7 +520,7 @@ impl ToolMode for WaterMode {
         let Some(picked) = selected(state) else {
             return overlay;
         };
-        if let Some(samples) = &picked.river {
+        if let Some(samples) = banks(state, &picked) {
             let half = f64::from(shape(state, &picked).width) * 0.5;
             for side in [-half, half] {
                 let bank = |i: usize| (samples[i] + river::across(samples, i) * side).to_array();
