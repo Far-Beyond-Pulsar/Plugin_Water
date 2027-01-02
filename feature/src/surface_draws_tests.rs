@@ -1155,7 +1155,6 @@ fn the_debug_views_show_depth_flow_waves_and_bounds() {
         4.0
     );
     // Where something changes the water its surface may change around it.
-    let mut row = row;
     row.glow_source[3] = 7.0;
     let changed = [ChangedWater {
         row: 6,

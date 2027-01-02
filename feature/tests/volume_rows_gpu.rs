@@ -7,6 +7,8 @@
 //! height was "under water": the underwater pass drew the whole picture with
 //! the zero row's empty medium, black.
 
+#![expect(clippy::disallowed_methods)]
+
 use wgpu::util::DeviceExt;
 
 const ROW_FLOATS: usize = 64;
@@ -319,7 +321,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         points.len() * 4,
         (points.len() as u32, 1),
     )?;
-    Some(words.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())
+    Some(
+        words
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect(),
+    )
 }
 
 /// [`row`] with caustics on (`caustics_params.x`, the row's word 28).
@@ -413,16 +420,36 @@ fn a_bed_below_a_lakes_box_is_still_lit_through_its_water() {
     let none = helio_pass_water_sim::MAX_SIM_VOLUMES;
     let rows = [
         // a pond high up, and a lake under it whose floor is at -5
-        lit(row([-10.0, 15.0, -10.0], [10.0, 25.0, 10.0], 20.0, true, None)),
-        lit(row([-10.0, -5.0, -10.0], [10.0, 5.0, 10.0], 0.0, true, None)),
+        lit(row(
+            [-10.0, 15.0, -10.0],
+            [10.0, 25.0, 10.0],
+            20.0,
+            true,
+            None,
+        )),
+        lit(row(
+            [-10.0, -5.0, -10.0],
+            [10.0, 5.0, 10.0],
+            0.0,
+            true,
+            None,
+        )),
     ];
-    let points = [[0.0, -4.0, 0.0, 0.0], [0.0, -30.0, 0.0, 0.0], [50.0, -30.0, 0.0, 0.0]];
+    let points = [
+        [0.0, -4.0, 0.0, 0.0],
+        [0.0, -30.0, 0.0, 0.0],
+        [50.0, -30.0, 0.0, 0.0],
+    ];
     let Some(picked) = pick(&rows, &points) else {
         return;
     };
     assert_eq!([picked[0][0], picked[0][3]], [1, 1], "in the box");
     assert_eq!([picked[1][0], picked[1][3]], [none, 1], "below the floor");
-    assert_eq!([picked[2][0], picked[2][3]], [none, none], "beside the lake");
+    assert_eq!(
+        [picked[2][0], picked[2][3]],
+        [none, none],
+        "beside the lake"
+    );
 }
 
 /// The eye is in the water it is under, waves and all, and in none over it: the

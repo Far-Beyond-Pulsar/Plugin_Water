@@ -122,8 +122,8 @@ mod tests {
 
     #[test]
     fn a_world_without_water_tells_its_players_nothing() {
-        let mut world = World::new();
-        clock::set(&mut world, 1.0);
+        let world = World::new();
+        clock::set(&world, 1.0);
         let mut said = 0;
         news(&world, true, &mut |_, _| said += 1);
         assert_eq!(said, 0);
