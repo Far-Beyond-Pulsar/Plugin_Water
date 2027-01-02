@@ -100,11 +100,11 @@ pub fn hear(world: &mut World, key: u64, piece: &[u8]) -> Result<bool, String> {
         clock::set(world, now);
         return Ok(true);
     }
-    let waters: Vec<Entity> = { world.query::<&WaterVolumeComponent>() }
-        .map(|(instance, _)| instance)
-        .collect();
     let is_it = |instance: &Entity| attachments::shared_key(world, *instance) == Some(key);
-    let Some(instance) = waters.into_iter().find(is_it) else {
+    let mut waters = world
+        .query::<&WaterVolumeComponent>()
+        .map(|(instance, _)| instance);
+    let Some(instance) = waters.find(is_it) else {
         // Nothing to take from a water that is not here.
         return Ok(piece.is_empty());
     };
