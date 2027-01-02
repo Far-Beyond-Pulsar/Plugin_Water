@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Water (pulsar.water): the water volume component, its rows, its row join and the plugin's Helio feature set (the water simulation and draw); the plugin's root crate registers them"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection", "serde"]
+
 [lib]
 name = "water_component"
 
@@ -14,7 +18,6 @@ default = ["gpu"]
 gpu = [
     "dep:bytemuck",
     "dep:wgpu",
-    "dep:helio",
     "dep:helio-feature-api",
     "dep:helio-scene-join",
     "dep:helio-pass-water-sim",
@@ -58,7 +61,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"], optional = true }
 wgpu = { workspace = true, optional = true }
-helio = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
 helio-water-api = { path = "../api", default-features = false }
