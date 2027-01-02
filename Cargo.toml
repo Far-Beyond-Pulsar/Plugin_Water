@@ -17,7 +17,6 @@ default = ["gpu"]
 gpu = [
     "dep:helio",
     "dep:helio-pass-water-sim",
-    "dep:helio-water-api",
     "water_component/gpu",
     "helio_component/gpu",
     "engine_backend/render",
@@ -41,7 +40,6 @@ helio-pass-water-sim = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
 water_component = { path = "component", default-features = false }
-helio-water-api = { workspace = true, optional = true }
 # The asset loader seam a volume's surface file loads through.
 helio_component = { workspace = true }
 water_editor = { workspace = true, optional = true }

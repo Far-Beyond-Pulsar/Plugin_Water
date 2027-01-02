@@ -3,17 +3,20 @@ name = "helio-pass-water-sim"
 version = "0.1.0"
 edition = "2021"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection"]
+
 [features]
 default = ["gpu"]
 gpu = []
 # Row components for standalone hosts (`host_rows`): examples and tests
 # enable it; engines derive the rows from their own components.
-host-rows = ["dep:helio-components", "dep:pulsar_scenedb_derive", "dep:serde_json"]
+host-rows = ["dep:helio-components", "dep:pulsar_scenedb_derive"]
 
 [dependencies]
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 helio-scene-join = { workspace = true }
 helio-light-api = { workspace = true }
 helio-mats = { workspace = true }
